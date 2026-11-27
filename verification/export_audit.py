@@ -8,6 +8,7 @@ import tempfile
 import zipfile
 
 from fixtures import ROOT, RUNS
+from run_suite import source_manifest
 
 
 def main(report_path):
@@ -16,22 +17,35 @@ def main(report_path):
     suite = json.loads(report_path.read_text(encoding="utf-8-sig"))
     if suite.get("stage") != "M0":
         raise ValueError("expected a real M0 suite report")
+    manifest = source_manifest()
+    if manifest != suite["source_sha256"]:
+        changed = sorted(name for name in manifest.keys() | suite["source_sha256"].keys()
+                         if manifest.get(name) != suite["source_sha256"].get(name))
+        raise ValueError(f"source changed after measurements: {changed}")
     directory = Path(tempfile.mkdtemp(prefix="m0-audit-", dir=RUNS))
-    source_paths = [ROOT / name for name in ("PHYSICS_SPEC.md", "ACCEPTANCE_CRITERIA.md",
-                                           "AGENTS.md", "FAILURE_LEDGER.md", "Cargo.toml", "Cargo.lock")]
-    for name in ("crates", "verification"):
-        source_paths.extend(path for path in (ROOT / name).rglob("*")
-                            if path.is_file() and path.suffix in (".rs", ".cu", ".toml", ".py", ".lj"))
-    manifest = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in sorted(source_paths)}
-    for name, digest in manifest.items():
-        measured = suite["source_sha256"].get(name)
-        if measured is not None and measured != digest:
-            raise ValueError(f"source changed after measurements: {name}")
+    source_paths = [ROOT / name for name in manifest]
+    measurements = {"suite.json": hashlib.sha256(report_path.read_bytes()).hexdigest()}
+    evidence_paths = []
+    for row in suite["checks"] + suite["diagnostics"]:
+        for field in ("stdout", "stderr"):
+            path = Path(row[field]) if field in row else None
+            if path is not None:
+                path = path.resolve(strict=True)
+                path.relative_to(report_path.parent)
+                evidence_paths.append((path, f"{row['name']}.{field}"))
+        if row["name"].startswith("storage-"):
+            path = report_path.parent / (row["name"] + ".usn.csv")
+            if path.is_file():
+                evidence_paths.append((path, path.name))
+    for path, name in evidence_paths:
+        measurements[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if head != suite["git_head"]:
+        raise ValueError("Git HEAD changed after measurements")
     request = {
         "stage": "M0", "git_head": head, "suite_report": str(report_path.resolve()),
         "suite_status": suite["status"], "source_sha256": manifest,
+        "measurement_sha256": measurements,
         "purpose": "independent derivation and source review, retain blocking findings",
         "required_review": [
             "Derive LJ force from the potential and check the sign and magnitude at r=sigma.",
@@ -60,12 +74,8 @@ def main(report_path):
         output.write(report_path, "measurements/suite.json")
         for path in source_paths:
             output.write(path, "source/" + path.relative_to(ROOT).as_posix())
-        for row in suite["checks"] + suite["diagnostics"]:
-            for field in ("stdout", "stderr"):
-                path = Path(row[field]) if field in row else None
-                if path is not None and path.is_file():
-                    path.resolve().relative_to(RUNS)
-                    output.write(path, f"measurements/{row['name']}.{field}")
+        for path, name in evidence_paths:
+            output.write(path, f"measurements/{name}")
     with zipfile.ZipFile(archive) as check:
         if check.testzip() is not None:
             raise ValueError("review archive CRC failure")

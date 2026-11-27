@@ -124,7 +124,9 @@ def main(args):
     RUNS.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="m0-suite-", dir=RUNS))
     report = {"stage": "M0", "started_utc": datetime.now(timezone.utc).isoformat(),
-              "run": str(run), "source_sha256": source_manifest(), "checks": [], "diagnostics": []}
+              "run": str(run), "source_sha256": source_manifest(), "checks": [], "diagnostics": [],
+              "storage_scope": "C: USN intervals retained; known artifact names checked; no process attribution"}
+    report["git_head"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report_path = run / "report.json"
     child_env = os.environ.copy()
     child_env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
@@ -154,7 +156,8 @@ def main(args):
             return
         row = command_result(run, f"storage-{name}",
                              [powershell, "-NoProfile", "-File", "verification/check-storage.ps1",
-                              "-StartUsn", storage_anchor, "-JournalId", storage_journal], child_env)
+                              "-StartUsn", storage_anchor, "-JournalId", storage_journal,
+                              "-EvidenceCsv", str(run / f"storage-{name}.usn.csv")], child_env)
         try:
             data = load_json(Path(row["stdout"]))
             if data["other_matches"]:
@@ -206,6 +209,9 @@ def main(args):
                                  "open_entries": entries})
     except (OSError, ValueError) as error:
         report["checks"].append({"name": "failure-ledger", "status": "BLOCKED", "error": str(error)})
+    final_manifest = source_manifest()
+    report["checks"].append({"name": "source-stability",
+                             "status": "PASS" if final_manifest == report["source_sha256"] else "FAIL"})
     statuses = {row["status"] for row in report["checks"]}
     if "FAIL" in statuses:
         report["status"] = "FAIL"
