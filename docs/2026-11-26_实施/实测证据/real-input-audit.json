@@ -1,0 +1,338 @@
+{
+  "scope": "read-only structural and neutral-molecule input audit",
+  "status": "REQUIRES_REVIEW",
+  "structural_consistency": true,
+  "neutrality_limit_e": "0.000001",
+  "neutral_molecule_policy": true,
+  "neutrality_within_limit": false,
+  "system_net_charge_e": "-0.00003481",
+  "defaults": {
+    "nbfunc": "1",
+    "comb_rule": "2",
+    "gen_pairs": "yes",
+    "fudge_lj": "1",
+    "fudge_qq": "1"
+  },
+  "molecules": {
+    "PM6-5": {
+      "atoms": 782,
+      "net_charge_e": "0.00000371",
+      "neutral_within_limit": false,
+      "functions": {
+        "bonds": {
+          "1": 831
+        },
+        "pairs": {
+          "1": 2066
+        },
+        "angles": {
+          "1": 1540
+        },
+        "dihedrals": {
+          "9": 2296,
+          "4": 178
+        }
+      }
+    },
+    "L8B": {
+      "atoms": 193,
+      "net_charge_e": "-9.3E-7",
+      "neutral_within_limit": true,
+      "functions": {
+        "bonds": {
+          "1": 204
+        },
+        "pairs": {
+          "1": 516
+        },
+        "angles": {
+          "1": 377
+        },
+        "dihedrals": {
+          "9": 614,
+          "4": 42
+        }
+      }
+    },
+    "DIO": {
+      "atoms": 26,
+      "net_charge_e": "0E-8",
+      "neutral_within_limit": true,
+      "functions": {
+        "bonds": {
+          "1": 25
+        },
+        "pairs": {
+          "1": 63
+        },
+        "angles": {
+          "1": 48
+        },
+        "dihedrals": {
+          "9": 63
+        }
+      }
+    },
+    "CF": {
+      "atoms": 5,
+      "net_charge_e": "0E-8",
+      "neutral_within_limit": true,
+      "functions": {
+        "bonds": {
+          "1": 4
+        },
+        "angles": {
+          "1": 6
+        }
+      }
+    }
+  },
+  "molecule_blocks": [
+    {
+      "name": "PM6-5",
+      "count": 40
+    },
+    {
+      "name": "CF",
+      "count": 2500
+    },
+    {
+      "name": "L8B",
+      "count": 197
+    },
+    {
+      "name": "DIO",
+      "count": 47
+    },
+    {
+      "name": "CF",
+      "count": 15000
+    }
+  ],
+  "geometry": {
+    "title": "PM6-5+L8B+DIO+CF",
+    "atoms": 158023,
+    "mismatch_count": 0,
+    "mismatch_examples": [],
+    "identity_examples": [
+      {
+        "stable_atom_id": 1,
+        "display_atom_number": 1,
+        "stable_molecule_id": 1,
+        "source_block": 0
+      },
+      {
+        "stable_atom_id": 100000,
+        "display_atom_number": 0,
+        "stable_molecule_id": 6180,
+        "source_block": 4
+      },
+      {
+        "stable_atom_id": 158023,
+        "display_atom_number": 58023,
+        "stable_molecule_id": 17784,
+        "source_block": 4
+      }
+    ],
+    "box": [
+      15.23018,
+      15.23104,
+      18.90179
+    ]
+  },
+  "effective_mdp": {
+    "include": "",
+    "define": "",
+    "integrator": "md",
+    "tinit": "0",
+    "dt": "0.002",
+    "nsteps": "100000",
+    "init-step": "0",
+    "simulation-part": "1",
+    "mts": "no",
+    "mass-repartition-factor": "1",
+    "comm-mode": "Linear",
+    "nstcomm": "100",
+    "comm-grps": "",
+    "bd-fric": "0",
+    "ld-seed": "-1",
+    "emtol": "10",
+    "emstep": "0.01",
+    "niter": "20",
+    "fcstep": "0",
+    "nstcgsteep": "1000",
+    "nbfgscorr": "10",
+    "rtpi": "0.05",
+    "nstxout": "0",
+    "nstvout": "0",
+    "nstfout": "0",
+    "nstlog": "10000",
+    "nstcalcenergy": "100",
+    "nstenergy": "10000",
+    "nstxout-compressed": "10000",
+    "compressed-x-precision": "1000",
+    "compressed-x-grps": "",
+    "energygrps": "",
+    "cutoff-scheme": "Verlet",
+    "nstlist": "100",
+    "pbc": "xy",
+    "periodic-molecules": "no",
+    "verlet-buffer-tolerance": "0.0025",
+    "verlet-buffer-pressure-tolerance": "0.5",
+    "rlist": "1.5",
+    "coulombtype": "PME",
+    "coulomb-modifier": "Potential-shift-Verlet",
+    "rcoulomb-switch": "0",
+    "rcoulomb": "1.5",
+    "epsilon-r": "1",
+    "epsilon-rf": "0",
+    "vdw-type": "Cut-off",
+    "vdw-modifier": "Potential-shift-Verlet",
+    "rvdw-switch": "0",
+    "rvdw": "1.5",
+    "dispcorr": "EnerPres",
+    "table-extension": "1",
+    "energygrp-table": "",
+    "fourierspacing": "0.12",
+    "fourier-nx": "0",
+    "fourier-ny": "0",
+    "fourier-nz": "0",
+    "pme-order": "4",
+    "ewald-rtol": "1e-05",
+    "ewald-rtol-lj": "0.001",
+    "lj-pme-comb-rule": "Geometric",
+    "ewald-geometry": "3dc",
+    "epsilon-surface": "0",
+    "implicit-solvent": "no",
+    "ensemble-temperature-setting": "auto",
+    "ensemble-temperature": "-1",
+    "tcoupl": "V-rescale",
+    "nsttcouple": "-1",
+    "nh-chain-length": "10",
+    "print-nose-hoover-chain-variables": "no",
+    "tc-grps": "system",
+    "tau-t": "0.5",
+    "ref-t": "300",
+    "pcoupl": "C-rescale",
+    "pcoupltype": "semiisotropic",
+    "nstpcouple": "-1",
+    "tau-p": "2.0",
+    "compressibility": "0 4.5e-5",
+    "ref-p": "1.0 1.0",
+    "refcoord-scaling": "No",
+    "qmmm": "no",
+    "qmmm-grps": "",
+    "annealing": "",
+    "annealing-npoints": "",
+    "annealing-time": "",
+    "annealing-temp": "",
+    "gen-vel": "no",
+    "gen-temp": "300",
+    "gen-seed": "-393301",
+    "constraints": "h-bonds",
+    "constraint-algorithm": "Lincs",
+    "continuation": "yes",
+    "shake-sor": "no",
+    "shake-tol": "0.0001",
+    "lincs-order": "4",
+    "lincs-iter": "1",
+    "lincs-warnangle": "30",
+    "morse": "no",
+    "energygrp-excl": "",
+    "nwall": "2",
+    "wall-type": "9-3",
+    "wall-r-linpot": "0.2",
+    "wall-atomtype": "WALL WALL",
+    "wall-density": "10 10",
+    "wall-ewald-zfac": "3",
+    "pull": "no",
+    "awh": "no",
+    "rotation": "no",
+    "imd-group": "",
+    "disre": "No",
+    "disre-weighting": "Conservative",
+    "disre-mixed": "no",
+    "disre-fc": "1000",
+    "disre-tau": "0",
+    "nstdisreout": "100",
+    "orire": "no",
+    "orire-fc": "0",
+    "orire-tau": "0",
+    "orire-fitgrp": "",
+    "nstorireout": "100",
+    "free-energy": "no",
+    "couple-moltype": "",
+    "couple-lambda0": "vdw-q",
+    "couple-lambda1": "vdw-q",
+    "couple-intramol": "no",
+    "init-lambda": "-1",
+    "init-lambda-state": "-1",
+    "delta-lambda": "0",
+    "nstdhdl": "50",
+    "fep-lambdas": "",
+    "mass-lambdas": "",
+    "coul-lambdas": "",
+    "vdw-lambdas": "",
+    "bonded-lambdas": "",
+    "restraint-lambdas": "",
+    "temperature-lambdas": "",
+    "calc-lambda-neighbors": "1",
+    "init-lambda-weights": "",
+    "init-lambda-counts": "",
+    "init-wl-histogram-counts": "",
+    "dhdl-print-energy": "no",
+    "sc-function": "beutler",
+    "sc-alpha": "0",
+    "sc-power": "1",
+    "sc-r-power": "6",
+    "sc-sigma": "0.3",
+    "sc-coul": "no",
+    "sc-gapsys-scale-linpoint-lj": "0.85",
+    "sc-gapsys-scale-linpoint-q": "0.3",
+    "sc-gapsys-sigma-lj": "0.3",
+    "separate-dhdl-file": "yes",
+    "dhdl-derivatives": "yes",
+    "dh-hist-size": "0",
+    "dh-hist-spacing": "0.1",
+    "acc-grps": "",
+    "accelerate": "",
+    "freezegrps": "",
+    "freezedim": "",
+    "cos-acceleration": "0",
+    "deform": "",
+    "deform-init-flow": "no",
+    "simulated-tempering": "no",
+    "simulated-tempering-scaling": "geometric",
+    "sim-temp-low": "300",
+    "sim-temp-high": "300",
+    "swapcoords": "no",
+    "adress": "no",
+    "user1-grps": "",
+    "user2-grps": "",
+    "userint1": "0",
+    "userint2": "0",
+    "userint3": "0",
+    "userint4": "0",
+    "userreal1": "0",
+    "userreal2": "0",
+    "userreal3": "0",
+    "userreal4": "0",
+    "electric-field-x": "0 0 0 0",
+    "electric-field-y": "0 0 0 0",
+    "electric-field-z": "0 0 0 0",
+    "density-guided-simulation-active": "false",
+    "qmmm-cp2k-active": "false",
+    "colvars-active": "false",
+    "nnpot-active": "false",
+    "fmm-backend": "inactive"
+  },
+  "source_sha256": {
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\evap_100.top": "8e90ee45ce7866287ab396809637feb0225abd3204f44b125ef5c84c85b3a920",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\PM6-5.itp": "edcb855958be68856050617c71fc49c0351e609ece74fd64137eee746ad53393",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\L8B.itp": "2f5a0f630cb5a3067f7da827f2b7efc7773cc1394ee49366680dc312ea2c2d3e",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\DIO.itp": "0592d6ccc924b672c3a50d803fcb4e94ac203b5cbfa49e7c78133b822c3e8208",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\CF.itp": "1288685ebb44729a111129fe35f6262d71cc08545e8333f24c6a3875b97fa0be",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\evap_100.gro": "4fd4bfe6f0769298d5d1c14ab47ca35a434b71f2d20e781406ae6de8e441e391",
+    "E:\\YDW\\Trae_gromacs_data\\003_sa02\\mdout.mdp": "854812c6881744befffeb9281e5366961ba1bbec8f506e4340396d72769f0fea"
+  }
+}
