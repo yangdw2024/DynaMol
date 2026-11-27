@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-24 America/Phoenix",
+  "checks": {
+    "all_plan_files_present": true,
+    "independent_engine_stated": true,
+    "phases_m0_to_m5_present": true,
+    "m0_clearly_planned_only": true,
+    "reference_comparison_marked_as_unverified": true,
+    "cpu_gpu_distinct": true,
+    "sample_cutoff_valid": true,
+    "sample_duration_correct": true,
+    "finite_difference_and_gromacs_proposed": true,
+    "correct_slab_description": true,
+    "c_temp_risk_acknowledged": true,
+    "initial_report_backup_present": true
+  },
+  "reports": [
+    {
+      "name": "00_初始状态与执行规则.md",
+      "sha256": "dbd25e684599c8f37326f975016330a60f901f557154811254f1150629230851"
+    },
+    {
+      "name": "01_DynaMol自主引擎开发路线.md",
+      "sha256": "fa18903b120333e484d29997ed586e4c3637f2c1c940dfe44c68bd4a6e7ec6d5"
+    },
+    {
+      "name": "02_M0实现与验收清单.md",
+      "sha256": "325cd82b21409a998e601b30c416b9f9c75e871eef3fc56757fe91d1da08d70e"
+    },
+    {
+      "name": "03_操作记录与交付核对.md",
+      "sha256": "a5fb1fb55272e02b2668702e71da4fd1d146f733496228755d2731d77b395961"
+    }
+  ],
+  "scope": "Plan consistency and file verification only; no engine implementation, execution, benchmark or scientific acceptance."
+}

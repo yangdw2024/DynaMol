@@ -1,0 +1,19 @@
+CARGO_HOME=D:\cargo
+CARGO_TARGET_DIR=E:\YDW\DynaMol\.cache\cargo_target
+CUDA_CACHE_PATH=E:\YDW\DynaMol\.cache\nv_compute
+RUSTUP_HOME=D:\rustup
+TEMP=E:\YDW\DynaMol\.cache\tmp
+TMP=E:\YDW\DynaMol\.cache\tmp
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-pc-windows-msvc
+release: 1.99.1
+LLVM version: 23.1.1
+cargo 1.99.1 (5f94df478 2026-08-27)
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Tue_Jun__9_14:30:19_Pacific_Daylight_Time_2026
+Cuda compilation tools, release 13.3, V13.3.73
+Build cuda_13.3.r13.3/compiler.38244171_0

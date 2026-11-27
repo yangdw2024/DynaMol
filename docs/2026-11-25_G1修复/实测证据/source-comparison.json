@@ -1,0 +1,252 @@
+{
+  "stage": "after final ledger and report updates",
+  "utc": "2026-11-27T02:29:17.6028864+00:00",
+  "entries": [
+    {
+      "path": "ACCEPTANCE_CRITERIA.md",
+      "before_sha256": "D30168E096088B7172C63D1947254A36EE071BB705D97738F877A165B05C722E",
+      "current_sha256": "D30168E096088B7172C63D1947254A36EE071BB705D97738F877A165B05C722E",
+      "changed": false
+    },
+    {
+      "path": "AGENTS.md",
+      "before_sha256": "B2D1B3203A81BA962A58DD561B4D5765E17F8275F671F210390A891CB920CB1F",
+      "current_sha256": "B2D1B3203A81BA962A58DD561B4D5765E17F8275F671F210390A891CB920CB1F",
+      "changed": false
+    },
+    {
+      "path": "Cargo.lock",
+      "before_sha256": "606EDD633BA39E8874830EA06FBEC7163932EAA94F121AF8FDE8A0CAF3970E1E",
+      "current_sha256": "606EDD633BA39E8874830EA06FBEC7163932EAA94F121AF8FDE8A0CAF3970E1E",
+      "changed": false
+    },
+    {
+      "path": "Cargo.toml",
+      "before_sha256": "1BEAB694D00A8539EE032F792792030A531847DB62466F27CF5451577C978921",
+      "current_sha256": "1BEAB694D00A8539EE032F792792030A531847DB62466F27CF5451577C978921",
+      "changed": false
+    },
+    {
+      "path": "FAILURE_LEDGER.md",
+      "before_sha256": "149FA54EACC2D1CB81004CED3AD58F3FC29A38DFB627428DFC6C374BEF3FC711",
+      "current_sha256": "CA71D25F19052723E0329685730B28C50CEE0A7E24F2970A69A137B02B2B8E1F",
+      "changed": true
+    },
+    {
+      "path": "PHYSICS_SPEC.md",
+      "before_sha256": "0FE30E6473CCA348D61306BF044F9C735F98B5E370DCF9E95C8EED87A1C48A25",
+      "current_sha256": "0FE30E6473CCA348D61306BF044F9C735F98B5E370DCF9E95C8EED87A1C48A25",
+      "changed": false
+    },
+    {
+      "path": "README.md",
+      "before_sha256": "037F4CCA70F33F86E07111A993F2E9047E3C060F2168D0418E1FB98F9A52F938",
+      "current_sha256": "12B0EE5C25B625689283B3102B78148A0E6FC409BA028F57737FD077122BDA8B",
+      "changed": true
+    },
+    {
+      "path": ".cargo\\config.toml",
+      "before_sha256": "9B10A4D0B8BE18273018E2CC300412F61CE6DD312DDC953127563827E03BF4E8",
+      "current_sha256": "9B10A4D0B8BE18273018E2CC300412F61CE6DD312DDC953127563827E03BF4E8",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cli\\Cargo.toml",
+      "before_sha256": "E5A65F751ADD93677844F5E5A349BE8334925144C900562EF4A69C152F1DC017",
+      "current_sha256": "E5A65F751ADD93677844F5E5A349BE8334925144C900562EF4A69C152F1DC017",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cli\\src\\lib.rs",
+      "before_sha256": "183B4CE06668F07E2D667F0722A81D6E9398053863A216F05B67DB699080DB25",
+      "current_sha256": "183B4CE06668F07E2D667F0722A81D6E9398053863A216F05B67DB699080DB25",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cli\\src\\main.rs",
+      "before_sha256": "3A2835330A826175454312D7D8DBFBAFA85AB7B08042FD34FF54337FE3F0AF20",
+      "current_sha256": "3A2835330A826175454312D7D8DBFBAFA85AB7B08042FD34FF54337FE3F0AF20",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cli\\src\\nve.rs",
+      "before_sha256": "B8AC902083618E5FDA35B0DC7098E72325DD247FB61021D0792549CC5D466BBB",
+      "current_sha256": "B8AC902083618E5FDA35B0DC7098E72325DD247FB61021D0792549CC5D466BBB",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-core\\Cargo.toml",
+      "before_sha256": "B6EA67380164B46A04CEAAA84BED30BA6F80986C2B4DAA76496DE364DF9C4ED0",
+      "current_sha256": "B6EA67380164B46A04CEAAA84BED30BA6F80986C2B4DAA76496DE364DF9C4ED0",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-core\\src\\lib.rs",
+      "before_sha256": "394A1B9FA116A70439F919EF4C8AF81B1585255506E72AEAE0DA57B20EB10879",
+      "current_sha256": "394A1B9FA116A70439F919EF4C8AF81B1585255506E72AEAE0DA57B20EB10879",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cpu\\Cargo.toml",
+      "before_sha256": "F38F1F5BAB965EA216E63010F8BAFF3EA1D9EAD446717CDD5BC605FEF1CD6A17",
+      "current_sha256": "F38F1F5BAB965EA216E63010F8BAFF3EA1D9EAD446717CDD5BC605FEF1CD6A17",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cpu\\src\\lib.rs",
+      "before_sha256": "61D74B4B9233F6A7FEBE1D8E5A6D68ECC2131040F0A2BDEB3E37BEC22C3FA756",
+      "current_sha256": "61D74B4B9233F6A7FEBE1D8E5A6D68ECC2131040F0A2BDEB3E37BEC22C3FA756",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-cpu\\src\\nve.rs",
+      "before_sha256": "22B8F1C270BA19289FFC01F069721E5FCCF1D466FD7361D811214E4BC5AB3DFE",
+      "current_sha256": "22B8F1C270BA19289FFC01F069721E5FCCF1D466FD7361D811214E4BC5AB3DFE",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-oracle\\Cargo.toml",
+      "before_sha256": "DF53E38CC6DECE1A704089CCD942ED196EAB407FFE87C1B952C08C4CE2976279",
+      "current_sha256": "DF53E38CC6DECE1A704089CCD942ED196EAB407FFE87C1B952C08C4CE2976279",
+      "changed": false
+    },
+    {
+      "path": "crates\\dynamol-oracle\\src\\lib.rs",
+      "before_sha256": "4B79CA5DBFAEFC54D96A80B59898ADD94EBE26D48B6ED4ABC0CF36F68A6E0E01",
+      "current_sha256": "4D10CD28A963B8596DF1497DEEE2E9B3B31647CD7BF747ED09ADD7192B8FCB58",
+      "changed": true
+    },
+    {
+      "path": "scripts\\enter-build.ps1",
+      "before_sha256": "09E1A69A978FF36D8FBB7BE23174F19DB0893B16D2160118F800712594F5FCDA",
+      "current_sha256": "09E1A69A978FF36D8FBB7BE23174F19DB0893B16D2160118F800712594F5FCDA",
+      "changed": false
+    },
+    {
+      "path": "verification\\build-gmx-double.sh",
+      "before_sha256": "EBEACE432C7DD62394A3FA88DCD6B87B43B1E5B647FAE0CA3502DF6B4D7EEE1A",
+      "current_sha256": "EBEACE432C7DD62394A3FA88DCD6B87B43B1E5B647FAE0CA3502DF6B4D7EEE1A",
+      "changed": false
+    },
+    {
+      "path": "verification\\Cargo.toml",
+      "before_sha256": "C6748690E6B1602DF9397386AF28D3DF3438C4F3A4C9D5E1BAAF69A28658ADCB",
+      "current_sha256": "C6748690E6B1602DF9397386AF28D3DF3438C4F3A4C9D5E1BAAF69A28658ADCB",
+      "changed": false
+    },
+    {
+      "path": "verification\\check_nve_frames.py",
+      "before_sha256": "EEAE25062431F8D8BC7A615426B3C44F5F368BE22B42FDA64893C508D2E0F18E",
+      "current_sha256": "EEAE25062431F8D8BC7A615426B3C44F5F368BE22B42FDA64893C508D2E0F18E",
+      "changed": false
+    },
+    {
+      "path": "verification\\check-storage.ps1",
+      "before_sha256": "97CC1DE1B5EF1F22557528529D1CBF808F1E36437EA13F6AF3C1302CAF957CB7",
+      "current_sha256": "97CC1DE1B5EF1F22557528529D1CBF808F1E36437EA13F6AF3C1302CAF957CB7",
+      "changed": false
+    },
+    {
+      "path": "verification\\compare_gromacs.py",
+      "before_sha256": "9B7A6C33527197AE468D4F98F3C2A25D76BDD649F31143FBA4637F02E44249A5",
+      "current_sha256": "4E3BD39C3BF3AFF6E51EA63F09931BAEB8D32E5A6E0F73C23A86B86C4D42C5D1",
+      "changed": true
+    },
+    {
+      "path": "verification\\compare_nve_steps.py",
+      "before_sha256": "5D04C08F829194AA0A7E80D16059757F9C8A255531AB20D730FA862C6002E650",
+      "current_sha256": "5D04C08F829194AA0A7E80D16059757F9C8A255531AB20D730FA862C6002E650",
+      "changed": false
+    },
+    {
+      "path": "verification\\diagnose_s2.py",
+      "before_sha256": "5FD759B186913306BF356211B89DB7CF66C482E2CC2389508482939AFD87D043",
+      "current_sha256": "5FD759B186913306BF356211B89DB7CF66C482E2CC2389508482939AFD87D043",
+      "changed": false
+    },
+    {
+      "path": "verification\\fixtures.py",
+      "before_sha256": "789B57FD6F30CCC5C1EA811316FCC9B0B462E695CB67CF08D461F82022CB4E2F",
+      "current_sha256": "789B57FD6F30CCC5C1EA811316FCC9B0B462E695CB67CF08D461F82022CB4E2F",
+      "changed": false
+    },
+    {
+      "path": "verification\\prepare_nve.py",
+      "before_sha256": "81697116F1173D98E2226FCEB2B53E35709CBC7891300DD0AB4AA73BB073C89B",
+      "current_sha256": "81697116F1173D98E2226FCEB2B53E35709CBC7891300DD0AB4AA73BB073C89B",
+      "changed": false
+    },
+    {
+      "path": "verification\\prove_s2_stencil.py",
+      "before_sha256": "1E253FD55784AAD4D6791CD113A2E41645AB24109DD5FD2DC6BC587DB01B679A",
+      "current_sha256": "1E253FD55784AAD4D6791CD113A2E41645AB24109DD5FD2DC6BC587DB01B679A",
+      "changed": false
+    },
+    {
+      "path": "verification\\study_fd_reference.py",
+      "before_sha256": "6CF11DE1B38CD37944D33A5D80397CA893B764041A9E75943D6C6113C2B5FE6E",
+      "current_sha256": "6CF11DE1B38CD37944D33A5D80397CA893B764041A9E75943D6C6113C2B5FE6E",
+      "changed": false
+    },
+    {
+      "path": "verification\\trace_force_rounding.py",
+      "before_sha256": "5FF1ACABA7AE4D53F0AB64A33024A658C7ACCD712A3981868EF4310946B2A44E",
+      "current_sha256": "5FF1ACABA7AE4D53F0AB64A33024A658C7ACCD712A3981868EF4310946B2A44E",
+      "changed": false
+    },
+    {
+      "path": "verification\\verify_l1.py",
+      "before_sha256": "7FBB7640F8EB882090B5EDBA9CA76C0A2DBDC5B7CE56024F1445CA49C824F1D0",
+      "current_sha256": "7FBB7640F8EB882090B5EDBA9CA76C0A2DBDC5B7CE56024F1445CA49C824F1D0",
+      "changed": false
+    },
+    {
+      "path": "verification\\verify_nve.py",
+      "before_sha256": "340BC6F0C4206ECD98A443D86FF9F8A8EAA04850CA0AEC753EC11E98A115920F",
+      "current_sha256": "340BC6F0C4206ECD98A443D86FF9F8A8EAA04850CA0AEC753EC11E98A115920F",
+      "changed": false
+    },
+    {
+      "path": "verification\\cuda-smoke\\add.cu",
+      "before_sha256": "74A8213FCF4DE2E8A8DA950FBF978DA3C6B7C928FE86CC28663B522BBA1CC853",
+      "current_sha256": "74A8213FCF4DE2E8A8DA950FBF978DA3C6B7C928FE86CC28663B522BBA1CC853",
+      "changed": false
+    },
+    {
+      "path": "verification\\cuda-smoke\\main.rs",
+      "before_sha256": "D2FB7CE57AA455E94E797B591D27B45AFF652FA134EB6B755B7782A0FDDAB6B8",
+      "current_sha256": "D2FB7CE57AA455E94E797B591D27B45AFF652FA134EB6B755B7782A0FDDAB6B8",
+      "changed": false
+    },
+    {
+      "path": "verification\\cuda-smoke\\run.ps1",
+      "before_sha256": "9D21A17ED481A2F7CF3E84076CB43C08157283048FD657A2985A29A775B3368B",
+      "current_sha256": "9D21A17ED481A2F7CF3E84076CB43C08157283048FD657A2985A29A775B3368B",
+      "changed": false
+    },
+    {
+      "path": "verification\\src\\bin\\native-stencil.rs",
+      "before_sha256": "6B3032A450A479402B58E826BFBBEA280B234823F3C77D14DC88ED52DE140B8E",
+      "current_sha256": "6B3032A450A479402B58E826BFBBEA280B234823F3C77D14DC88ED52DE140B8E",
+      "changed": false
+    },
+    {
+      "path": "verification\\src\\bin\\pair-forces.rs",
+      "before_sha256": "CD20500BF57EFAA129EDCBCA3BAD590CA7DA82BAE1AE4D3C67E1DD9AFDA196BD",
+      "current_sha256": "CD20500BF57EFAA129EDCBCA3BAD590CA7DA82BAE1AE4D3C67E1DD9AFDA196BD",
+      "changed": false
+    },
+    {
+      "path": "verification\\tests\\nve.rs",
+      "before_sha256": "5E3AD3D32ABCAFE5929816AFB88407C3B74B5C71BCECBF9F64BBA0B569663568",
+      "current_sha256": "5E3AD3D32ABCAFE5929816AFB88407C3B74B5C71BCECBF9F64BBA0B569663568",
+      "changed": false
+    },
+    {
+      "path": "verification\\tests\\single_point.rs",
+      "before_sha256": "C56D75694AA9171AA2C3266DEFA749F1C601D139DB74AE01FD06439EC5BE8E7A",
+      "current_sha256": "D103579486C1829AAF48504D658FB784E2B5B183282AE651BC8C375D33246A21",
+      "changed": true
+    }
+  ]
+}

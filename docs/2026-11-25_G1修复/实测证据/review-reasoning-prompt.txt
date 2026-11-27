@@ -1,0 +1,8 @@
+<|im_start|>system
+You are an independent numerical physics reviewer. Think carefully in at most 350 tokens, then give the final review in at most 150 words. Check signs, dimensions and the simple substitution q=1. /think<|im_end|>
+<|im_start|>user
+Review two changes. (1) U=4 eps[(sigma/r)^12-(sigma/r)^6], d=ri-rj, r2=d dot d. Oracle force now uses q=(sigma^2/r2)^3, t=4 eps q, F=6*t*(2*q-1)*d/r2, plus the same independently calculated radial switch correction G*d/r. Energy remains the original separate inverse powers. Pair virial is -0.5*d outer F. Derive F=-grad_i U, compute its magnitude and direction at r=sigma, and explain the numerical benefit of eliminating sqrt before high inverse powers. A prior response wrongly said F=0 at r=sigma despite 2*q-1=1.
+(2) An independent high-precision force reference is proposed, with D(h)=-[U(x+h)-U(x-h)]/(2h), R=[4D(h/2)-D(h)]/3. On every stencil the pair images are fixed and the LJ/switch polynomial branch is fixed. M5 bounds the fifth derivative of U on [-h,h]. Taylor yields D(h)=F-h^2 U'''/6+e_h with |e_h|<=M5*h^4/120, and |e_half|<=M5*h^4/1920. Is |R-F|<=M5*h^4/288 a valid conservative bound? Derive the coefficient. Production remains f64 and tolerance 1e-8. Frozen two-point testing still fails, so owner approval is needed to adopt R. Distinguish equivalence and truncation bounds from measured code errors. Do not claim any tests pass without data.
+<|im_end|>
+<|im_start|>assistant
+<think>

@@ -1,0 +1,118 @@
+{
+  "captured_at": "2026-11-24T04:02:55.7841149-07:00",
+  "repository_url": "https://github.com/MolSSI/heddlemd",
+  "repo": {
+    "full_name": "MolSSI/heddlemd",
+    "description": null,
+    "created_at": "2026-05-06T16:29:58Z",
+    "updated_at": "2026-11-24T10:33:00Z",
+    "pushed_at": "2026-10-15T04:07:21Z",
+    "default_branch": "main",
+    "stars": 4,
+    "forks": 3,
+    "archived": false,
+    "disabled": false,
+    "license": "BSD-3-Clause"
+  },
+  "recent_default_branch_commits": [
+    {
+      "sha": "0f061b2caffb6202ab0cf48cbc8ffc3330fe7dc9",
+      "url": "https://github.com/MolSSI/heddlemd/commit/0f061b2caffb6202ab0cf48cbc8ffc3330fe7dc9",
+      "committer_date_utc": "2026-10-15T04:03:44Z",
+      "author_date_utc": "2026-10-15T04:03:44Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Update Riprap template"
+    },
+    {
+      "sha": "ee26e63c80c84f815e36f015fbe0786c816e5647",
+      "url": "https://github.com/MolSSI/heddlemd/commit/ee26e63c80c84f815e36f015fbe0786c816e5647",
+      "committer_date_utc": "2026-07-27T13:35:25Z",
+      "author_date_utc": "2026-07-27T13:35:25Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Run copier update"
+    },
+    {
+      "sha": "0364c9e46971418abf7a4d62ce849ae39dcb90b8",
+      "url": "https://github.com/MolSSI/heddlemd/commit/0364c9e46971418abf7a4d62ce849ae39dcb90b8",
+      "committer_date_utc": "2026-07-25T14:25:39Z",
+      "author_date_utc": "2026-07-25T14:25:39Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add information about registry"
+    },
+    {
+      "sha": "4fe36b423354defadfde4bd33a9ff963e095f13b",
+      "url": "https://github.com/MolSSI/heddlemd/commit/4fe36b423354defadfde4bd33a9ff963e095f13b",
+      "committer_date_utc": "2026-07-22T21:18:50Z",
+      "author_date_utc": "2026-07-22T21:18:50Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Strengthen op-model protections"
+    },
+    {
+      "sha": "1cb9b24ea4d62e037ea7136bbbc43a4cd2735769",
+      "url": "https://github.com/MolSSI/heddlemd/commit/1cb9b24ea4d62e037ea7136bbbc43a4cd2735769",
+      "committer_date_utc": "2026-07-22T20:10:35Z",
+      "author_date_utc": "2026-07-22T20:10:35Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add op-model developer documentation"
+    },
+    {
+      "sha": "c23cd884dc66b7993ae08143b31156b6e4c68f8c",
+      "url": "https://github.com/MolSSI/heddlemd/commit/c23cd884dc66b7993ae08143b31156b6e4c68f8c",
+      "committer_date_utc": "2026-07-22T14:02:11Z",
+      "author_date_utc": "2026-07-22T14:02:11Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add more testing documentation"
+    },
+    {
+      "sha": "79c379e056b6287e5951f467293bd30e90ab7a71",
+      "url": "https://github.com/MolSSI/heddlemd/commit/79c379e056b6287e5951f467293bd30e90ab7a71",
+      "committer_date_utc": "2026-07-22T14:01:23Z",
+      "author_date_utc": "2026-07-22T14:01:23Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Fix bug in neighborlist test"
+    },
+    {
+      "sha": "ab2e0a34d754a7aace73ac246e32018206a32849",
+      "url": "https://github.com/MolSSI/heddlemd/commit/ab2e0a34d754a7aace73ac246e32018206a32849",
+      "committer_date_utc": "2026-07-22T02:37:36Z",
+      "author_date_utc": "2026-07-22T02:37:36Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add developer guide to the testing harness"
+    },
+    {
+      "sha": "390011623a4d116110956fa7bd19cbafa245f8d1",
+      "url": "https://github.com/MolSSI/heddlemd/commit/390011623a4d116110956fa7bd19cbafa245f8d1",
+      "committer_date_utc": "2026-07-22T02:13:14Z",
+      "author_date_utc": "2026-07-22T02:13:14Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Improve developer documentation"
+    },
+    {
+      "sha": "001ea264ede4d4e1eb1223ce5ced6739fa4b6522",
+      "url": "https://github.com/MolSSI/heddlemd/commit/001ea264ede4d4e1eb1223ce5ced6739fa4b6522",
+      "committer_date_utc": "2026-07-22T01:26:36Z",
+      "author_date_utc": "2026-07-22T01:26:36Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add schedule documentation page"
+    },
+    {
+      "sha": "0c20d7d43eca9fbfcc959da340daed6da1ddac89",
+      "url": "https://github.com/MolSSI/heddlemd/commit/0c20d7d43eca9fbfcc959da340daed6da1ddac89",
+      "committer_date_utc": "2026-07-22T00:53:42Z",
+      "author_date_utc": "2026-07-22T00:53:42Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Add introduction to developer section"
+    },
+    {
+      "sha": "d2baf884baffa61b94c0e87f73385ee82041726c",
+      "url": "https://github.com/MolSSI/heddlemd/commit/d2baf884baffa61b94c0e87f73385ee82041726c",
+      "committer_date_utc": "2026-07-21T21:47:54Z",
+      "author_date_utc": "2026-07-21T21:47:54Z",
+      "author_login": "taylor-a-barnes",
+      "subject": "Promote extending HeddleMD section to main documentation"
+    }
+  ],
+  "tags": [],
+  "releases": [],
+  "errors": []
+}

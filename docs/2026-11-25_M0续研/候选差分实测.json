@@ -1,0 +1,23 @@
+{
+  "status": "diagnostic only",
+  "systems": [
+    {
+      "system": "S0_DIMER",
+      "components": 6,
+      "two_point_relative": 6.948449332802358e-10,
+      "extrapolated_relative": 1.479509191012285e-14
+    },
+    {
+      "system": "S1_ORTHO_64",
+      "components": 192,
+      "two_point_relative": 5.232732472951696e-10,
+      "extrapolated_relative": 2.465308050382645e-13
+    },
+    {
+      "system": "S2_TRICLINIC_256",
+      "components": 768,
+      "two_point_relative": 1.966458265478797e-08,
+      "extrapolated_relative": 6.389990423792121e-12
+    }
+  ]
+}

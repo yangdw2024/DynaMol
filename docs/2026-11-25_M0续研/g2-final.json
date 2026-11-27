@@ -1,0 +1,92 @@
+{
+  "precision": "double",
+  "executable": "/mnt/e/YDW/DynaMol/.cache/gromacs-2026.3-double/build/bin/gmx_d",
+  "sha256": "72b96bdb3675b8f4a8678a7ab7d5fb1462bb4a5d8262e481bf439cb68e1e5cb3",
+  "runs": "/mnt/e/YDW/DynaMol/.cache/runs/g2-407h0ek3",
+  "cases": [
+    {
+      "fixture": "S1_ORTHO_64",
+      "modifier": "None",
+      "metrics": {
+        "energy_rel": 1.8378866488728782e-14,
+        "force_rmsd": 8.529296755913615e-14,
+        "force_max_abs": 6.212808045802376e-13,
+        "virial_max_rel": 4.56431339955954e-12
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 2.4726887204451486e-12,
+      "pressure_iso_abs_bar": 2.1316282072803006e-12
+    },
+    {
+      "fixture": "S1_ORTHO_64",
+      "modifier": "Potential-shift",
+      "metrics": {
+        "energy_rel": 2.4287203800189183e-14,
+        "force_rmsd": 8.529296755913615e-14,
+        "force_max_abs": 6.212808045802376e-13,
+        "virial_max_rel": 4.56431339955954e-12
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 2.4726887204451486e-12,
+      "pressure_iso_abs_bar": 2.1316282072803006e-12
+    },
+    {
+      "fixture": "S1_ORTHO_64",
+      "modifier": "Force-switch",
+      "metrics": {
+        "energy_rel": 1.1220865845245433e-14,
+        "force_rmsd": 8.566630216803678e-14,
+        "force_max_abs": 6.190603585309873e-13,
+        "virial_max_rel": 3.2855500985791826e-11
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 3.097966327914037e-12,
+      "pressure_iso_abs_bar": 2.1884716261411086e-12
+    },
+    {
+      "fixture": "S3_TRICLINIC_512",
+      "modifier": "None",
+      "metrics": {
+        "energy_rel": 1.3580516101015571e-14,
+        "force_rmsd": 1.171264745505307e-13,
+        "force_max_abs": 9.281464485866309e-13,
+        "virial_max_rel": 4.4858784269210625e-14
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 4.092726157978177e-12,
+      "pressure_iso_abs_bar": 3.637978807091713e-12
+    },
+    {
+      "fixture": "S3_TRICLINIC_512",
+      "modifier": "Potential-shift",
+      "metrics": {
+        "energy_rel": 1.6589200505105294e-14,
+        "force_rmsd": 1.171264745505307e-13,
+        "force_max_abs": 9.281464485866309e-13,
+        "virial_max_rel": 4.4858784269210625e-14
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 4.092726157978177e-12,
+      "pressure_iso_abs_bar": 3.637978807091713e-12
+    },
+    {
+      "fixture": "S3_TRICLINIC_512",
+      "modifier": "Force-switch",
+      "metrics": {
+        "energy_rel": 1.7743668537935634e-14,
+        "force_rmsd": 1.1741595418373232e-13,
+        "force_max_abs": 9.272582701669307e-13,
+        "virial_max_rel": 4.028254735159776e-14
+      },
+      "within_limits": true,
+      "reference_kinetic_kj_mol": 0.0,
+      "pressure_max_abs_bar": 4.206412995699793e-12,
+      "pressure_iso_abs_bar": 3.865352482534945e-12
+    }
+  ]
+}

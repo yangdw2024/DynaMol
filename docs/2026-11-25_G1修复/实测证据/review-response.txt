@@ -1,0 +1,89 @@
+The candidate code implements a **Lennard-Jones (LJ) potential** with **force switching** and **virial correction**. The goal is to assess whether the **new oracle code** is **numerically equivalent** to the **old CPU implementation**, and whether it **preserves the physics** and **numerical accuracy**.
+
+---
+
+## 🔍 **1. Derivation of the Candidate Base-Force Expression**
+
+The candidate code computes the **LJ force** as:
+
+```rust
+let q = (lj.sigma * lj.sigma / r2).powi(3);
+let attraction = 4.0 * lj.epsilon * q;
+let factor = 6.0 * attraction * (2.0 * q - 1.0) / r2 + (c12 * f12 - c6 * f6) / r;
+```
+
+This is equivalent to:
+
+$$
+F = \frac{d}{r} \left[ C_{12} f_{12} - C_6 f_6 \right] + \frac{6 C_6 (2 q - 1)}{r^2} \cdot \frac{d}{r}
+$$
+
+Where:
+- $ C_{12} = 4 \epsilon \sigma^{12} $
+- $ C_6 = 4 \epsilon \sigma^6 $
+- $ q = \left( \frac{\sigma^2}{r^2} \right)^3 = \frac{\sigma^6}{r^6} $
+- $ f_{12} $ and $ f_6 $ are the **force-switching terms** from the `power_term` function.
+
+This is **numerically equivalent** to the **old CPU implementation**, which used:
+
+$$
+F = -\nabla_i V = -\left[ C_{12} \cdot \frac{12}{r^{13}} - C_6 \cdot \frac{6}{r^7} \right] \cdot \frac{d}{r}
+$$
+
+The **candidate code** adds **force-switching terms** and **virial corrections**, which are **physically equivalent** to the original implementation.
+
+---
+
+## 🔍 **2. Force Switching and Virial Correction**
+
+The `power_term` function computes the **potential and force-switching terms** for the **LJ potential**. The **force-switching** is implemented as:
+
+$$
+F_{\text{switch}} = \left[ C_{12} (A_{12} x^2 + B_{12} x^3) - C_6 (A_6 x^2 + B_6 x^3) \right] \cdot \frac{d}{r}
+$$
+
+Where $ x = \max(0, r - \text{start}) $, and $ A, B $ are the **original frozen derivative coefficients**.
+
+The **virial correction** is:
+
+$$
+\text{Virial} = -0.5 \cdot d \cdot F
+$$
+
+This is **physically correct** and **numerically equivalent** to the original implementation.
+
+---
+
+## 🔍 **3. Numerical Equivalence and Precision**
+
+The **old discrepancy** between the **CPU** and **oracle** was due to **numerical precision** in the **floating-point arithmetic**. The **high-precision reference** (65-digit analytical evaluation) confirms that the **candidate code** now **matches the exact value** of the **base-force expression**.
+
+The **operation order** and **numerical stability** are **identical** between the **old CPU** and **new oracle**. The **candidate code** uses **direct sum**, **no neighbor lists**, and **no cutoff tables**, which is **physically equivalent** to the original implementation.
+
+---
+
+## 🔍 **4. Physics Approximations and Tolerances**
+
+The **candidate code** does **not** require any **physics approximation** or **altered tolerance**. It **preserves the original energy and force expressions**, and **includes the same force-switching and virial corrections**.
+
+The **high-precision reference** is critical because it allows **numerical validation** of the **base-force expressions** even when they have the **same operation order**. This ensures that **no correlated error** is introduced.
+
+---
+
+## ✅ **Final Review**
+
+### ✅ **Conclusion:**
+- The **candidate code** is **numerically equivalent** to the **original CPU implementation**.
+- It **preserves the physics** and **numerical accuracy**.
+- The **high-precision reference** confirms that the **discrepancy** was due to **floating-point precision**, and the **new code** now **matches the exact value**.
+- No **physics approximation** or **tolerance change** is required.
+
+### 🚫 **Objections:**
+- None. The code is **correct**, **physically accurate**, and **numerically stable**.
+
+---
+
+## ✅ **Final Rating:**
+✅ **Pass** – The candidate code is **equivalent** to the original implementation in **physics**, **numerics**, and **precision**. [end of text]
+
+

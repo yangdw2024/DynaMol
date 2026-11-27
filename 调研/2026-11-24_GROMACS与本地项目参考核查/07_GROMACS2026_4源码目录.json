@@ -1,0 +1,1334 @@
+{
+  "ref": "v2026.4",
+  "captured_at": "2026-11-24T04:12:59.3196029-07:00",
+  "directories": [
+    {
+      "path": "src/gromacs/mdrun",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/CMakeLists.txt"
+        },
+        {
+          "name": "binary_information.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/binary_information.cpp"
+        },
+        {
+          "name": "binary_information.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/binary_information.h"
+        },
+        {
+          "name": "isimulator.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/isimulator.h"
+        },
+        {
+          "name": "legacymdrunoptions.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/legacymdrunoptions.cpp"
+        },
+        {
+          "name": "legacymdrunoptions.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/legacymdrunoptions.h"
+        },
+        {
+          "name": "legacysimulator.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/legacysimulator.cpp"
+        },
+        {
+          "name": "legacysimulator.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/legacysimulator.h"
+        },
+        {
+          "name": "md.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/md.cpp"
+        },
+        {
+          "name": "mdmodules.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/mdmodules.cpp"
+        },
+        {
+          "name": "mdmodules.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/mdmodules.h"
+        },
+        {
+          "name": "membedholder.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/membedholder.cpp"
+        },
+        {
+          "name": "membedholder.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/membedholder.h"
+        },
+        {
+          "name": "mimic.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/mimic.cpp"
+        },
+        {
+          "name": "minimize.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/minimize.cpp"
+        },
+        {
+          "name": "minimize.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/minimize.h"
+        },
+        {
+          "name": "replicaexchange.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/replicaexchange.cpp"
+        },
+        {
+          "name": "replicaexchange.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/replicaexchange.h"
+        },
+        {
+          "name": "rerun.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/rerun.cpp"
+        },
+        {
+          "name": "runner.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/runner.cpp"
+        },
+        {
+          "name": "runner.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/runner.h"
+        },
+        {
+          "name": "shellfc.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/shellfc.cpp"
+        },
+        {
+          "name": "shellfc.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/shellfc.h"
+        },
+        {
+          "name": "simulationcontext.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationcontext.cpp"
+        },
+        {
+          "name": "simulationcontext.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationcontext.h"
+        },
+        {
+          "name": "simulationinput.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationinput.cpp"
+        },
+        {
+          "name": "simulationinput.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationinput.h"
+        },
+        {
+          "name": "simulationinputhandle.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationinputhandle.cpp"
+        },
+        {
+          "name": "simulationinputhandle.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulationinputhandle.h"
+        },
+        {
+          "name": "simulatorbuilder.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulatorbuilder.cpp"
+        },
+        {
+          "name": "simulatorbuilder.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/simulatorbuilder.h"
+        },
+        {
+          "name": "tpi.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/mdrun/tpi.cpp"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/modularsimulator",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/CMakeLists.txt"
+        },
+        {
+          "name": "andersentemperaturecoupling.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/andersentemperaturecoupling.cpp"
+        },
+        {
+          "name": "andersentemperaturecoupling.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/andersentemperaturecoupling.h"
+        },
+        {
+          "name": "checkpointhelper.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/checkpointhelper.cpp"
+        },
+        {
+          "name": "checkpointhelper.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/checkpointhelper.h"
+        },
+        {
+          "name": "compositesimulatorelement.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/compositesimulatorelement.cpp"
+        },
+        {
+          "name": "compositesimulatorelement.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/compositesimulatorelement.h"
+        },
+        {
+          "name": "computeglobalselement.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/computeglobalselement.cpp"
+        },
+        {
+          "name": "computeglobalselement.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/computeglobalselement.h"
+        },
+        {
+          "name": "constraintelement.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/constraintelement.cpp"
+        },
+        {
+          "name": "constraintelement.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/constraintelement.h"
+        },
+        {
+          "name": "domdechelper.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/domdechelper.cpp"
+        },
+        {
+          "name": "domdechelper.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/domdechelper.h"
+        },
+        {
+          "name": "energydata.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/energydata.cpp"
+        },
+        {
+          "name": "energydata.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/energydata.h"
+        },
+        {
+          "name": "expandedensembleelement.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/expandedensembleelement.cpp"
+        },
+        {
+          "name": "expandedensembleelement.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/expandedensembleelement.h"
+        },
+        {
+          "name": "firstorderpressurecoupling.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/firstorderpressurecoupling.cpp"
+        },
+        {
+          "name": "firstorderpressurecoupling.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/firstorderpressurecoupling.h"
+        },
+        {
+          "name": "forceelement.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/forceelement.cpp"
+        },
+        {
+          "name": "forceelement.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/forceelement.h"
+        },
+        {
+          "name": "freeenergyperturbationdata.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/freeenergyperturbationdata.cpp"
+        },
+        {
+          "name": "freeenergyperturbationdata.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/freeenergyperturbationdata.h"
+        },
+        {
+          "name": "modularsimulator.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/modularsimulator.cpp"
+        },
+        {
+          "name": "modularsimulator.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/modularsimulator.h"
+        },
+        {
+          "name": "modularsimulatorinterfaces.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/modularsimulatorinterfaces.h"
+        },
+        {
+          "name": "mttk.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/mttk.cpp"
+        },
+        {
+          "name": "mttk.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/mttk.h"
+        },
+        {
+          "name": "nosehooverchains.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/nosehooverchains.cpp"
+        },
+        {
+          "name": "nosehooverchains.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/nosehooverchains.h"
+        },
+        {
+          "name": "parrinellorahmanbarostat.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/parrinellorahmanbarostat.cpp"
+        },
+        {
+          "name": "parrinellorahmanbarostat.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/parrinellorahmanbarostat.h"
+        },
+        {
+          "name": "pmeloadbalancehelper.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/pmeloadbalancehelper.cpp"
+        },
+        {
+          "name": "pmeloadbalancehelper.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/pmeloadbalancehelper.h"
+        },
+        {
+          "name": "propagator.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/modularsimulator/propagator.cpp"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/nbnxm",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/CMakeLists.txt"
+        },
+        {
+          "name": "atomdata.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/atomdata.cpp"
+        },
+        {
+          "name": "atomdata.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/atomdata.h"
+        },
+        {
+          "name": "atompairlist.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/atompairlist.h"
+        },
+        {
+          "name": "benchmark",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/benchmark"
+        },
+        {
+          "name": "boundingbox.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/boundingbox.h"
+        },
+        {
+          "name": "boundingbox_simd.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/boundingbox_simd.h"
+        },
+        {
+          "name": "boundingboxdistance.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/boundingboxdistance.h"
+        },
+        {
+          "name": "clusterdistancekerneltype.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/clusterdistancekerneltype.h"
+        },
+        {
+          "name": "cuda",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/cuda"
+        },
+        {
+          "name": "exclusionchecker.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/exclusionchecker.cpp"
+        },
+        {
+          "name": "exclusionchecker.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/exclusionchecker.h"
+        },
+        {
+          "name": "freeenergydispatch.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/freeenergydispatch.cpp"
+        },
+        {
+          "name": "freeenergydispatch.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/freeenergydispatch.h"
+        },
+        {
+          "name": "freeenergykernel.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/freeenergykernel.cpp"
+        },
+        {
+          "name": "freeenergykernel.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/freeenergykernel.h"
+        },
+        {
+          "name": "gpu_common.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gpu_common.h"
+        },
+        {
+          "name": "gpu_common_utils.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gpu_common_utils.h"
+        },
+        {
+          "name": "gpu_data_mgmt.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gpu_data_mgmt.h"
+        },
+        {
+          "name": "gpu_jit_support.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gpu_jit_support.h"
+        },
+        {
+          "name": "gpu_types_common.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gpu_types_common.h"
+        },
+        {
+          "name": "grid.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/grid.cpp"
+        },
+        {
+          "name": "grid.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/grid.h"
+        },
+        {
+          "name": "gridset.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gridset.cpp"
+        },
+        {
+          "name": "gridset.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gridset.h"
+        },
+        {
+          "name": "gridsetdata.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/gridsetdata.h"
+        },
+        {
+          "name": "hip",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/hip"
+        },
+        {
+          "name": "kernel_common.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/kernel_common.cpp"
+        },
+        {
+          "name": "kernel_common.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/kernel_common.h"
+        },
+        {
+          "name": "kernel_file_generator",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/kernel_file_generator"
+        },
+        {
+          "name": "kerneldispatch.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/kerneldispatch.cpp"
+        },
+        {
+          "name": "kernels_reference",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/kernels_reference"
+        },
+        {
+          "name": "kernels_simd_2xmm",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/kernels_simd_2xmm"
+        },
+        {
+          "name": "kernels_simd_4xm",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/nbnxm/kernels_simd_4xm"
+        },
+        {
+          "name": "nbnxm.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/nbnxm/nbnxm.cpp"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/ewald",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/CMakeLists.txt"
+        },
+        {
+          "name": "calculate_spline_moduli.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/calculate_spline_moduli.cpp"
+        },
+        {
+          "name": "calculate_spline_moduli.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/calculate_spline_moduli.h"
+        },
+        {
+          "name": "ewald.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/ewald.cpp"
+        },
+        {
+          "name": "ewald.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/ewald.h"
+        },
+        {
+          "name": "ewald_utils.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/ewald_utils.cpp"
+        },
+        {
+          "name": "ewald_utils.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/ewald_utils.h"
+        },
+        {
+          "name": "long_range_correction.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/long_range_correction.cpp"
+        },
+        {
+          "name": "long_range_correction.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/long_range_correction.h"
+        },
+        {
+          "name": "pme.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme.cpp"
+        },
+        {
+          "name": "pme.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme.h"
+        },
+        {
+          "name": "pme_coordinate_receiver_gpu.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_coordinate_receiver_gpu.h"
+        },
+        {
+          "name": "pme_coordinate_receiver_gpu_impl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_coordinate_receiver_gpu_impl.cpp"
+        },
+        {
+          "name": "pme_coordinate_receiver_gpu_impl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_coordinate_receiver_gpu_impl.h"
+        },
+        {
+          "name": "pme_coordinate_receiver_gpu_impl_gpu.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_coordinate_receiver_gpu_impl_gpu.cpp"
+        },
+        {
+          "name": "pme_force_sender_gpu.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu.h"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl.cpp"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl.h"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl_gpu.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl_gpu.cpp"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl_gpu.cu",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl_gpu.cu"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl_gpu_hip.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl_gpu_hip.cpp"
+        },
+        {
+          "name": "pme_force_sender_gpu_impl_gpu_sycl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_force_sender_gpu_impl_gpu_sycl.cpp"
+        },
+        {
+          "name": "pme_gather.clh",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather.clh"
+        },
+        {
+          "name": "pme_gather.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather.cpp"
+        },
+        {
+          "name": "pme_gather.cu",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather.cu"
+        },
+        {
+          "name": "pme_gather.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather.h"
+        },
+        {
+          "name": "pme_gather_hip.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather_hip.cpp"
+        },
+        {
+          "name": "pme_gather_sycl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather_sycl.cpp"
+        },
+        {
+          "name": "pme_gather_sycl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gather_sycl.h"
+        },
+        {
+          "name": "pme_gpu.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu.cpp"
+        },
+        {
+          "name": "pme_gpu_calculate_splines.clh",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu_calculate_splines.clh"
+        },
+        {
+          "name": "pme_gpu_calculate_splines.cuh",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu_calculate_splines.cuh"
+        },
+        {
+          "name": "pme_gpu_calculate_splines.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu_calculate_splines.h"
+        },
+        {
+          "name": "pme_gpu_calculate_splines_hip.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu_calculate_splines_hip.h"
+        },
+        {
+          "name": "pme_gpu_calculate_splines_sycl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/ewald/pme_gpu_calculate_splines_sycl.h"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/listed_forces",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/CMakeLists.txt"
+        },
+        {
+          "name": "bonded.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/bonded.cpp"
+        },
+        {
+          "name": "bonded.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/bonded.h"
+        },
+        {
+          "name": "disre.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/disre.cpp"
+        },
+        {
+          "name": "disre.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/disre.h"
+        },
+        {
+          "name": "listed_forces.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces.cpp"
+        },
+        {
+          "name": "listed_forces.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces.h"
+        },
+        {
+          "name": "listed_forces_gpu.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu.h"
+        },
+        {
+          "name": "listed_forces_gpu_impl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_impl.cpp"
+        },
+        {
+          "name": "listed_forces_gpu_impl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_impl.h"
+        },
+        {
+          "name": "listed_forces_gpu_impl_gpu.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_impl_gpu.cpp"
+        },
+        {
+          "name": "listed_forces_gpu_internal.cu",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_internal.cu"
+        },
+        {
+          "name": "listed_forces_gpu_internal_hip.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_internal_hip.cpp"
+        },
+        {
+          "name": "listed_forces_gpu_internal_shared.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_internal_shared.h"
+        },
+        {
+          "name": "listed_forces_gpu_internal_sycl.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_forces_gpu_internal_sycl.cpp"
+        },
+        {
+          "name": "listed_internal.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_internal.cpp"
+        },
+        {
+          "name": "listed_internal.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/listed_internal.h"
+        },
+        {
+          "name": "manage_threading.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/manage_threading.cpp"
+        },
+        {
+          "name": "manage_threading.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/manage_threading.h"
+        },
+        {
+          "name": "orires.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/orires.cpp"
+        },
+        {
+          "name": "orires.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/orires.h"
+        },
+        {
+          "name": "pairs.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/pairs.cpp"
+        },
+        {
+          "name": "pairs.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/pairs.h"
+        },
+        {
+          "name": "position_restraints.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/position_restraints.cpp"
+        },
+        {
+          "name": "position_restraints.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/position_restraints.h"
+        },
+        {
+          "name": "restcbt.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/restcbt.cpp"
+        },
+        {
+          "name": "restcbt.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/restcbt.h"
+        },
+        {
+          "name": "tests",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/listed_forces/tests"
+        },
+        {
+          "name": "utilities.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/listed_forces/utilities.h"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/gmxpreprocess",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/CMakeLists.txt"
+        },
+        {
+          "name": "add_par.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/add_par.cpp"
+        },
+        {
+          "name": "add_par.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/add_par.h"
+        },
+        {
+          "name": "calch.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/calch.cpp"
+        },
+        {
+          "name": "calch.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/calch.h"
+        },
+        {
+          "name": "compute_io.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/compute_io.cpp"
+        },
+        {
+          "name": "compute_io.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/compute_io.h"
+        },
+        {
+          "name": "convparm.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/convparm.cpp"
+        },
+        {
+          "name": "convparm.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/convparm.h"
+        },
+        {
+          "name": "editconf.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/editconf.cpp"
+        },
+        {
+          "name": "editconf.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/editconf.h"
+        },
+        {
+          "name": "fflibutil.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/fflibutil.cpp"
+        },
+        {
+          "name": "fflibutil.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/fflibutil.h"
+        },
+        {
+          "name": "gen_ad.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_ad.cpp"
+        },
+        {
+          "name": "gen_ad.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_ad.h"
+        },
+        {
+          "name": "gen_maxwell_velocities.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_maxwell_velocities.cpp"
+        },
+        {
+          "name": "gen_maxwell_velocities.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_maxwell_velocities.h"
+        },
+        {
+          "name": "gen_vsite.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_vsite.cpp"
+        },
+        {
+          "name": "gen_vsite.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gen_vsite.h"
+        },
+        {
+          "name": "genconf.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genconf.cpp"
+        },
+        {
+          "name": "genconf.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genconf.h"
+        },
+        {
+          "name": "genhydro.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genhydro.cpp"
+        },
+        {
+          "name": "genhydro.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genhydro.h"
+        },
+        {
+          "name": "genion.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genion.cpp"
+        },
+        {
+          "name": "genion.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genion.h"
+        },
+        {
+          "name": "genrestr.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genrestr.cpp"
+        },
+        {
+          "name": "genrestr.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/genrestr.h"
+        },
+        {
+          "name": "gmxcpp.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gmxcpp.cpp"
+        },
+        {
+          "name": "gmxcpp.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gmxcpp.h"
+        },
+        {
+          "name": "gpp_atomtype.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_atomtype.cpp"
+        },
+        {
+          "name": "gpp_atomtype.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_atomtype.h"
+        },
+        {
+          "name": "gpp_bond_atomtype.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_bond_atomtype.cpp"
+        },
+        {
+          "name": "gpp_bond_atomtype.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_bond_atomtype.h"
+        },
+        {
+          "name": "gpp_nextnb.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_nextnb.cpp"
+        },
+        {
+          "name": "gpp_nextnb.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/gmxpreprocess/gpp_nextnb.h"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/topology",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/CMakeLists.txt"
+        },
+        {
+          "name": "atomprop.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/atomprop.cpp"
+        },
+        {
+          "name": "atoms.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/atoms.cpp"
+        },
+        {
+          "name": "atomsbuilder.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/atomsbuilder.cpp"
+        },
+        {
+          "name": "block.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/block.cpp"
+        },
+        {
+          "name": "embedded_system_preprocessing.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/embedded_system_preprocessing.cpp"
+        },
+        {
+          "name": "exclusionblocks.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/exclusionblocks.cpp"
+        },
+        {
+          "name": "forcefieldparameters.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/forcefieldparameters.cpp"
+        },
+        {
+          "name": "idef.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/idef.cpp"
+        },
+        {
+          "name": "ifunc.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/ifunc.cpp"
+        },
+        {
+          "name": "include",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/topology/include"
+        },
+        {
+          "name": "index.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/index.cpp"
+        },
+        {
+          "name": "invblock.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/invblock.cpp"
+        },
+        {
+          "name": "mtop_atomloops.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/mtop_atomloops.cpp"
+        },
+        {
+          "name": "mtop_util.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/mtop_util.cpp"
+        },
+        {
+          "name": "residuetypes.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/residuetypes.cpp"
+        },
+        {
+          "name": "symtab.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/symtab.cpp"
+        },
+        {
+          "name": "tests",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/topology/tests"
+        },
+        {
+          "name": "topology.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/topology.cpp"
+        },
+        {
+          "name": "topsort.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/topology/topsort.cpp"
+        }
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/fileio",
+      "entries": [
+        {
+          "name": "CMakeLists.txt",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/CMakeLists.txt"
+        },
+        {
+          "name": "checkpoint.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/checkpoint.cpp"
+        },
+        {
+          "name": "checkpoint.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/checkpoint.h"
+        },
+        {
+          "name": "confio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/confio.cpp"
+        },
+        {
+          "name": "enxio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/enxio.cpp"
+        },
+        {
+          "name": "enxio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/enxio.h"
+        },
+        {
+          "name": "espio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/espio.cpp"
+        },
+        {
+          "name": "espio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/espio.h"
+        },
+        {
+          "name": "filetypes.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/filetypes.cpp"
+        },
+        {
+          "name": "g96io.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/g96io.cpp"
+        },
+        {
+          "name": "g96io.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/g96io.h"
+        },
+        {
+          "name": "gmxfio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/gmxfio.cpp"
+        },
+        {
+          "name": "gmxfio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/gmxfio.h"
+        },
+        {
+          "name": "gmxfio_impl.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/gmxfio_impl.h"
+        },
+        {
+          "name": "gmxfio_xdr.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/gmxfio_xdr.cpp"
+        },
+        {
+          "name": "gmxfio_xdr.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/gmxfio_xdr.h"
+        },
+        {
+          "name": "groio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/groio.cpp"
+        },
+        {
+          "name": "groio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/groio.h"
+        },
+        {
+          "name": "h5md",
+          "type": "dir",
+          "url": "https://github.com/gromacs/gromacs/tree/v2026.4/src/gromacs/fileio/h5md"
+        },
+        {
+          "name": "libxdrf.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/libxdrf.cpp"
+        },
+        {
+          "name": "matio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/matio.cpp"
+        },
+        {
+          "name": "matio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/matio.h"
+        },
+        {
+          "name": "md5.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/md5.cpp"
+        },
+        {
+          "name": "md5.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/md5.h"
+        },
+        {
+          "name": "mrcdensitymap.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcdensitymap.cpp"
+        },
+        {
+          "name": "mrcdensitymap.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcdensitymap.h"
+        },
+        {
+          "name": "mrcdensitymapheader.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcdensitymapheader.cpp"
+        },
+        {
+          "name": "mrcdensitymapheader.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcdensitymapheader.h"
+        },
+        {
+          "name": "mrcserializer.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcserializer.cpp"
+        },
+        {
+          "name": "mrcserializer.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mrcserializer.h"
+        },
+        {
+          "name": "mtxio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mtxio.cpp"
+        },
+        {
+          "name": "mtxio.h",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/mtxio.h"
+        },
+        {
+          "name": "oenv.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/oenv.cpp"
+        },
+        {
+          "name": "pdbio.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/pdbio.cpp"
+        },
+        {
+          "name": "readinp.cpp",
+          "type": "file",
+          "url": "https://github.com/gromacs/gromacs/blob/v2026.4/src/gromacs/fileio/readinp.cpp"
+        }
+      ],
+      "error": null
+    }
+  ]
+}

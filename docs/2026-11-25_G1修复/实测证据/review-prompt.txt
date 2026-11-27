@@ -1,0 +1,88 @@
+<|im_start|>system
+You are an independent numerical physics reviewer. Audit the supplied change. Derive the equations yourself. Give a concise final review, with objections if any. /no_think<|im_end|>
+<|im_start|>user
+We implement V(r)=4 epsilon[(sigma/r)^12-(sigma/r)^6]. d=ri-rj after periodic image selection. Required force is -grad_i V. The oracle originally calculated C12*(12*r^-13)*d/r-C6*(6*r^-7)*d/r with Cn=4 epsilon sigma^n, plus independent force-switch polynomials. For two fixed particles r=0.2449816863 nm, old CPU and oracle x forces are 9142.14227980237047 and 9142.14227980237229. An 85 decimal digit analytic evaluation of exact binary64 inputs gives 9142.14227980236815033913556.
+Candidate oracle computes r2=sum(dk^2), q=(sigma*sigma/r2)^3, t=4*epsilon*q, factor=6*t*(2*q-1)/r2, F=factor*d. For force switch, it adds [C12*(A12*x^2+B12*x^3)-C6*(A6*x^2+B6*x^3)]*d/r, x=max(0,r-start). A/B are the original frozen derivative coefficients. It preserves the original energy implementation using Cn*r^-n and switching energy polynomial. CPU still uses a grid and 27-image search, oracle still uses independent O(N^2) pairs and back-substitution image selection. They share no neighbor or cutoff lookup. Their base-force algebra is now equivalent and same evaluation order. An independent 65-digit analytical reference is being used for all forces to check for correlated error.
+Derive the candidate base-force expression and assess equivalence including force switch and virial -0.5*d outer F. Identify the numerical root of the old discrepancy. Does the code require any physics approximation or altered tolerance? Explain how the high precision reference helps when the two base-force expressions have matching operation order. Do not claim any unrun test passes. Review the actual new oracle code below.//! Independent direct sum. No bins, neighbor lists or production cutoff tables.
+use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
+
+/// Outside the cutoff no image contributes. Since 2 rc < each diagonal,
+/// at most one z plane, then one y row, then one x site can contribute.
+/// Back substitution finds that candidate even for very skewed cells.
+fn candidate(cell: Cell, mut d: Vec3) -> Vec3 {
+    for k in (0..3).rev() {
+        let n = (d[k] / cell.diagonal[k]).round();
+        let mut image = [0.0; 3];
+        image[k] = n;
+        let shift = cell.cartesian(image);
+        for a in 0..=k {
+            d[a] -= shift[a];
+        }
+    }
+    d
+}
+
+/// Signed-power energy and the added radial force from switching.
+/// The unmodified LJ force is evaluated directly from r squared below.
+fn power_term(p: i32, r: f64, rc: f64, modifier: Modifier) -> (f64, f64) {
+    let n = f64::from(p);
+    let base = r.powi(-p);
+    match modifier {
+        Modifier::Plain => (base, 0.0),
+        Modifier::PotentialShift => (base - rc.powi(-p), 0.0),
+        Modifier::ForceSwitch { start } => {
+            let width = rc - start;
+            let a = -n * ((n + 4.0) * rc - (n + 1.0) * start) / (rc.powi(p + 2) * width.powi(2));
+            let b = n * ((n + 3.0) * rc - (n + 1.0) * start) / (rc.powi(p + 2) * width.powi(3));
+            let c = rc.powi(-p) - a * width.powi(3) / 3.0 - b * width.powi(4) / 4.0;
+            let x = (r - start).max(0.0);
+            (
+                base - c - a * x.powi(3) / 3.0 - b * x.powi(4) / 4.0,
+                a * x * x + b * x.powi(3),
+            )
+        }
+    }
+}
+
+pub fn evaluate(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
+    let cell = validate(cell, positions, lj)?;
+    let mut out = SinglePoint::zeros(positions.len());
+    let c6 = 4.0 * lj.epsilon * lj.sigma.powi(6);
+    let c12 = 4.0 * lj.epsilon * lj.sigma.powi(12);
+    for (i, ri) in positions.iter().enumerate() {
+        for (j, rj) in positions.iter().enumerate().skip(i + 1) {
+            let d = candidate(cell, std::array::from_fn(|k| ri[k] - rj[k]));
+            let r2 = d.iter().map(|v| v * v).sum::<f64>();
+            let r = r2.sqrt();
+            if r >= lj.cutoff {
+                continue;
+            }
+            if r == 0.0 {
+                return Err(format!("overlapping atoms {i} and {j}"));
+            }
+            let (u6, f6) = power_term(6, r, lj.cutoff, lj.modifier);
+            let (u12, f12) = power_term(12, r, lj.cutoff, lj.modifier);
+            out.energy += c12 * u12 - c6 * u6;
+            // q = (sigma/r)^6. Avoid raising a rounded sqrt(r2) to high powers.
+            let q = (lj.sigma * lj.sigma / r2).powi(3);
+            let attraction = 4.0 * lj.epsilon * q;
+            let factor = 6.0 * attraction * (2.0 * q - 1.0) / r2 + (c12 * f12 - c6 * f6) / r;
+            for k in 0..3 {
+                let force = factor * d[k];
+                out.forces[i][k] += force;
+                out.forces[j][k] -= force;
+                for (l, x) in d.iter().enumerate() {
+                    out.virial[l][k] -= 0.5 * x * force;
+                }
+            }
+        }
+    }
+    out.checked()
+}
+
+/no_think<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

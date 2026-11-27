@@ -1,0 +1,4 @@
+add.cu
+tmpxft_00007b70_00000000-7_add.cudafe1.cpp
+elements=1031 max_abs_error=0.0
+device=NVIDIA GeForce RTX 5060 Ti compute=12.0

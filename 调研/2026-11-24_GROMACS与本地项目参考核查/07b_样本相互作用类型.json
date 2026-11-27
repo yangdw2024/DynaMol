@@ -1,0 +1,57 @@
+{
+  "scope": "Counts listed GROMACS function-type identifiers; does not validate the physical force field.",
+  "files": {
+    "PM6-5.itp": {
+      "bonds": {
+        "1": 831
+      },
+      "pairs": {
+        "1": 2066
+      },
+      "angles": {
+        "1": 1540
+      },
+      "dihedrals": {
+        "4": 178,
+        "9": 2296
+      }
+    },
+    "L8B.itp": {
+      "bonds": {
+        "1": 204
+      },
+      "pairs": {
+        "1": 516
+      },
+      "angles": {
+        "1": 377
+      },
+      "dihedrals": {
+        "4": 42,
+        "9": 614
+      }
+    },
+    "DIO.itp": {
+      "bonds": {
+        "1": 25
+      },
+      "pairs": {
+        "1": 63
+      },
+      "angles": {
+        "1": 48
+      },
+      "dihedrals": {
+        "9": 63
+      }
+    },
+    "CF.itp": {
+      "bonds": {
+        "1": 4
+      },
+      "angles": {
+        "1": 6
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+
+
+The tables demonstrate that the candidate method achieves relative errors within the specified 1e-8 limit for both precision levels (65 and 85), with consistent relative_error values. However, they cannot establish convergence or robustness across diverse systems. The central extrapolation (4D(h/2) - D(h))/3 shows promising sub-1e-13 error levels, but the official two-point test (h=1e-6) and the f64 backend force limit of 1e-12 remain binding. The native backend discrepancy of ~1.8e-12 is acceptable. Adopting the candidate method is conditionally supported, provided the two-point test and force limit are maintained. [end of text]
+
+

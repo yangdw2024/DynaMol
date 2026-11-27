@@ -1,0 +1,184 @@
+“截至 2026 年，分子动力学（Molecular Dynamics，MD）领域已经形成了相当成熟的软件生态。除了你目前使用的 **GROMACS**，还有 **LAMMPS、OpenMM、AMBER、NAMD、CHARMM、Desmond、HOOMD-blue、CP2K** 等重要软件。
+
+不过，它们的定位差异很大：有些擅长生物大分子，有些专门研究材料与聚合物，还有一些支持量子力学分子动力学和机器学习势函数。
+
+## **一、目前主流的分子动力学软件**
+
+以下按研究方向分类，而不是简单按照性能排名。
+
+| 软件         | 主要研究领域           | 核心优势                     | 开源情况       |
+| ---------- | ---------------- | ------------------------ | ---------- |
+| GROMACS    | 生物分子、有机分子、聚合物    | 高性能、GPU 加速、轨迹分析成熟        | 开源         |
+| LAMMPS     | 材料、聚合物、软物质、粗粒化体系 | 势函数丰富、扩展性强               | 开源         |
+| OpenMM     | 生物分子、自定义分子模拟     | Python 接口友好、GPU 加速、可编程性强 | 开源         |
+| AMBER      | 蛋白质、核酸、药物分子      | 成熟的生物分子力场与 GPU 模拟        | 部分免费，部分需许可 |
+| NAMD       | 大规模生物分子          | 大规模并行、GPU 加速             | 源码可用，有许可条件 |
+| CHARMM     | 生物分子、膜体系         | 力场与模拟方法体系成熟              | 依许可使用      |
+| Desmond    | 生物分子、药物、材料       | GPU 高性能、商业工作流集成          | 商业/学术许可    |
+| HOOMD-blue | 软物质、胶体、粗粒化聚合物    | GPU 原生设计、Python 控制       | 开源         |
+| CP2K       | 材料、化学反应、界面       | 从头算分子动力学、电子结构计算          | 开源         |
+| GPUMD      | 材料、热输运、机器学习势     | GPU 计算、NEP 势函数           | 开源         |
+| DL_POLY    | 凝聚态、材料、分子体系      | 通用经典分子动力学与并行计算           | 依版本许可      |
+
+这些定位可以从 GROMACS、LAMMPS、OpenMM、HOOMD-blue、CP2K 等项目的官方文档得到确认。
+
+[image](https://www.google.com/s2/favicons?domain=https://www.gromacs.org\&sz=32)
+
+gromacs.org+6
+
+
+
+## **二、最值得关注的六款软件**
+
+[Protein Simulations](https://images.openai.com/static-rsc-4/whHRXK5mMTnkS9RUgKr3QUSQWp5_JcrTqGJxJgoEk5YydTZgOtz__6aIJ28rmTxpJCQP0Ix9wZWTxvZMUzs71ENttlIzjpERIC4ADHHLWQNpCXJnvm66dht0SUZKX84N0eU4EfvKeXBM00S3Qh86LrbHyoef9S4cIMBxyT93umY?purpose=inline)
+
+**1. GROMACS — 高性能经典分子动力学**
+
+适合有机分子共混、溶剂、聚合物及生物分子模拟。优势是计算引擎优化成熟，内置 RDF、MSD、回转半径、能量等分析工具。2026 年已有 2026.4 版本。
+
+[image](https://www.google.com/s2/favicons?domain=https://www.gromacs.org\&sz=32)
+
+gromacs.org
+
+
+
+[Kremer–Grest Bead–Spring Polymer Model - XJTLU WuResearchGroup Wiki](https://images.openai.com/static-rsc-4/tB3UthFsMuqGRG2-lre6k_ZEWJs2UpOs1L7C69jpKB46sPBGV07Wtak9XtkKdvIk4FnhDgSK7EW-GoEj60_V0M-QCa3H6HWmLpRUZl9WoUwMDNBCo4KDx0bBxsTgkuJwuYpzZxLWm6L4g78EjVerH-FH-BaCbfe2a-GGsz2ix3c?purpose=inline)
+
+**2. LAMMPS — 材料模拟与可扩展性**
+
+非常适合聚合物结晶、相分离、粗粒化、纳米材料及多尺度模拟。对于需要增加特殊势函数、实现新模型的研究人员尤其有价值。
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.lammps.org\&sz=32)
+
+LAMMPS documentation
+
+
+
+[Introduction to Molecular Dynamics simulations with OpenMM — Python tutorial  documentation](https://images.openai.com/static-rsc-4/0OmjLlVPpMi3VZEQdf9kgG2AZw1_0bRctN1IOKW6kK14iWsOOCnZbRsRZfQy8YKHU7QCATWIpqNKYRsgumNyt7mPLBEObcRvQjKtGG9kQGDaHHiiuFq07QJGZvaR4iK6ZBuGTW8xDwVdNU1QCegNJpm7E5Bn848xaVDSPyexLDg?purpose=inline)
+
+**3. OpenMM — Python 可编程模拟引擎**
+
+最大特色是可以通过 Python 定义模拟体系、力、积分器与计算流程。适合作为科研自动化系统、分子模拟平台以及自定义算法开发的基础。
+
+[image](https://www.google.com/s2/favicons?domain=https://openmm.org\&sz=32)
+
+OpenMM
+
+
+
+[Visualizing analyses with fresnel — freud 1.2.2 documentation](https://images.openai.com/static-rsc-4/pM-AebK5BCBFwyX0JDJ576az2rAM7z1dYH3VKhzQ2IPtAk6h252mPPaBvmtvCivEQlmzfLMcxQIdw5v_msRQcl6lklbgRAIYDcpFj5AOCGMaZHZJqcaoiF4btJE1DSdgUXT6pb2QeW9pXMc8IFw9c2gu-UJHohfyN39F95T7NrM?purpose=inline)
+
+**4. HOOMD-blue — GPU 与粗粒化研究**
+
+侧重粒子系统、软物质、聚合物和粗粒化模拟。适合研究较大空间尺度下的相分离、聚集与结构演化。
+
+[image](https://www.google.com/s2/favicons?domain=https://hoomd-blue.readthedocs.io\&sz=32)
+
+HOOMD-blue
+
+
+
+[science \[CP2K Open Source Molecular Dynamics \]](https://images.openai.com/static-rsc-4/pbOgSWgSa6_e585-by-QudCBs2IQ0IN8Mi6c7JTrNDtYuvKP4_CKoYWSHgN3sKQI_I7hV21F2PFQDbHK_nraLu_zr2BPrj8mIRauk1LsFX803eagjsiOhIYl1S3SdMbZGnDwujN656Uv33k0k9n9bc_zWMgqtt3bRcOWZyFM_-k?purpose=inline)
+
+**5. CP2K — 从头算分子动力学**
+
+可以利用电子结构计算获得原子受力，而不是完全依靠预先参数化的经典力场。适合研究化学反应、局域界面相互作用及电子结构效应，但计算成本通常明显更高。
+
+[image](https://www.google.com/s2/favicons?domain=https://manual.cp2k.org\&sz=32)
+
+CP2K documentation
+
+
+
+[智演科技（锦州）有限公司](https://images.openai.com/static-rsc-4/pSGI-hws1y77R5ZqHaY-nDrx_3rsJ7G_9AqWjcqZdZkcUrumiQiqRWeugiB1RMnG-Gmp-pPHt-kpxJU0Q1mPDwLw0zIErDgqBiU3INGIdZraPQ8dhvJt7iTQ9dF33IjysXDgcLhcs-ZJYhxPUuelJgNW5msl35aBFRGAJrQlJjM?purpose=inline)
+
+**6. GPUMD — GPU 与机器学习势**
+
+对材料热输运、多体势函数和 NEP 机器学习势很有价值。但对于复杂有机共混体系，需要先确认势函数及相应模拟能力是否适用。
+
+[image](https://www.google.com/s2/favicons?domain=https://gpumd.org\&sz=32)
+
+GPUMD documentation
+
+
+
+## **三、它们在技术架构上有什么区别？**
+
+如果从软件工程角度比较，以下几款尤其值得关注：
+
+| 软件         | 核心实现         | 使用者主要通过什么控制      | 开发特点          |
+| ---------- | ------------ | ---------------- | ------------- |
+| GROMACS    | C/C++        | 命令行、MDP 配置文件     | 高度优化的模拟内核     |
+| LAMMPS     | C++          | 输入脚本、Python 接口   | 模块化、适合扩展新势函数  |
+| OpenMM     | C++ / CUDA 等 | Python / C++ API | 适合嵌入其他软件      |
+| HOOMD-blue | C++ / GPU 后端 | Python API       | 面向 GPU 的可编程模拟 |
+| CP2K       | Fortran 等    | 文本输入文件           | 电子结构与动力学耦合    |
+
+这里需要特别强调：**软件的计算性能、可扩展性、计算准确性是三个不同维度。**
+
+例如，GROMACS 通常可以非常高效地模拟大规模分子系统，但模拟结果是否可靠，仍取决于力场参数、初始模型、时间步长、系综和采样是否合理。
+
+## **四、结合你的有机太阳能电池研究，应该如何选择？**
+
+你目前研究 PM6 与非富勒烯受体的分子堆积、相互作用及共混形貌，涉及结晶行为、相分离和成膜过程。
+
+我建议按研究尺度构建软件组合，而不是简单替换现有的 GROMACS。
+
+适合 OSC 形貌研究的多尺度模拟路线
+
+**量子化学 / DFT**
+
+CalChem / Q-Chem / CP2K
+
+分子电子结构、相互作用能、力场参数依据
+
+**全原子分子动力学（AA-MD）**
+
+GROMACS / LAMMPS / OpenMM
+
+分子堆积、界面结构、扩散、局域聚集
+
+**粗粒化分子动力学（CG-MD）**
+
+LAMMPS / HOOMD-blue / GROMACS
+
+较大尺度相分离、网络结构、形貌演化
+
+**介观动力学与形貌模型**
+
+相场、动力学 Monte Carlo 等模型
+
+结晶与相分离竞争、成膜过程、长时间尺度演化
+
+示意的是多尺度研究层级，并不代表这些软件之间可以直接无损转换数据；跨尺度衔接需要参数映射、验证和模型校准。
+
+如果只考虑当前研究工作的价值：
+
+- **GROMACS：继续作为主力。** 你已有成熟的模拟流程和分析脚本，不需要为了换软件而重复建模。
+- **LAMMPS：优先学习的第二套引擎。** 重点探索聚合物结晶、相分离、粗粒化及特殊相互作用势。
+- **OpenMM：如果你准备开发自己的分子模拟工作台，非常值得研究。** Python 接口便于集成自动化工作流。
+- **HOOMD-blue：适合向更大尺度的形貌演化研究扩展。**
+- **CP2K：适合局域界面电子结构及从头算动力学研究。**
+
+另外，近年来机器学习分子动力学发展很快。DeePMD-kit、MACE、NequIP 等机器学习势工具，可以与模拟引擎结合使用；它们并不完全等同于独立的通用分子动力学软件。
+
+[image](https://www.google.com/s2/favicons?domain=https://www.lammps.org\&sz=32)
+
+LAMMPS+1
+
+
+
+## **五、官方资源**
+
+| 软件         | 官网或文档                                                             |
+| ---------- | ----------------------------------------------------------------- |
+| GROMACS    | [gromacs.org](https://www.gromacs.org/?utm_source=chatgpt.com)    |
+| LAMMPS     | [lammps.org](https://www.lammps.org/?utm_source=chatgpt.com)      |
+| OpenMM     | [openmm.org](https://openmm.org/?utm_source=chatgpt.com)          |
+| HOOMD-blue | [官方文档](https://hoomd-blue.readthedocs.io/?utm_source=chatgpt.com) |
+| CP2K       | [cp2k.org](https://www.cp2k.org/?utm_source=chatgpt.com)          |
+| GPUMD      | [gpumd.org](https://gpumd.org/?utm_source=chatgpt.com)            |
+
+**我的综合判断：** 如果你的目标是开展有机太阳能电池形貌研究，最值得形成长期技术能力的组合是 **GROMACS + LAMMPS + Python**，并根据具体课题逐步加入粗粒化方法和机器学习势。
+
+如果你的另一个目标是未来将分子动力学功能集成到正在开发的 MolForge Studio，那么应重点研究 **OpenMM 的接口设计、LAMMPS 的模块化架构，以及 GROMACS 的高性能计算实现**。这三个软件分别代表了非常有参考价值的工程设计方向。”

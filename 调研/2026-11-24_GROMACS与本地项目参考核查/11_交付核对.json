@@ -1,0 +1,97 @@
+{
+  "date": "2026-11-24 America/Phoenix",
+  "checks": {
+    "all_artifacts_present": true,
+    "five_paths_mentioned": true,
+    "sample_count_correct": true,
+    "gui_normalized_differences_zero": true,
+    "risk_scopes_present": true,
+    "independent_engine_and_3dc_recorded": true,
+    "heddle_claims_qualified": true
+  },
+  "artifacts": [
+    {
+      "name": "01_规划与执行规则.md",
+      "exists": true
+    },
+    {
+      "name": "02_初始状态.md",
+      "exists": true
+    },
+    {
+      "name": "04_HeddleMD公开仓库元数据.json",
+      "exists": true
+    },
+    {
+      "name": "04b_HeddleMD路径与末次提交.json",
+      "exists": true
+    },
+    {
+      "name": "05_样本只读核查结果.json",
+      "exists": true
+    },
+    {
+      "name": "06_重复溶剂条目合成核查.json",
+      "exists": true
+    },
+    {
+      "name": "07_两份GUI源码比对.json",
+      "exists": true
+    },
+    {
+      "name": "07b_样本相互作用类型.json",
+      "exists": true
+    },
+    {
+      "name": "08_蒸发拓扑风险与合成复现.md",
+      "exists": true
+    },
+    {
+      "name": "09_GROMACS与本地项目综合调研.md",
+      "exists": true
+    },
+    {
+      "name": "10_操作与证据记录.md",
+      "exists": true
+    }
+  ],
+  "sample_file_hashes": [
+    {
+      "name": "evap_100.top",
+      "matches": true
+    },
+    {
+      "name": "npt_sa01.mdp",
+      "matches": true
+    },
+    {
+      "name": "npt_sa01.log",
+      "matches": true
+    },
+    {
+      "name": "evap_100.gro",
+      "matches": true
+    },
+    {
+      "name": "npt_sa01.gro",
+      "matches": true
+    },
+    {
+      "name": "PM6-5.itp",
+      "matches": true
+    },
+    {
+      "name": "CF.itp",
+      "matches": true
+    },
+    {
+      "name": "L8B.itp",
+      "matches": true
+    },
+    {
+      "name": "DIO.itp",
+      "matches": true
+    }
+  ],
+  "limits": "Structural and evidence checks only; no MD run or GUI end-to-end validation."
+}

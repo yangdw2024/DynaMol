@@ -1,0 +1,7 @@
+{
+  "frames": 6,
+  "atoms": 512,
+  "max_abs_position_nm": 5.329070518200751e-15,
+  "max_abs_velocity_nm_ps": 1.27675647831893e-15,
+  "run": "/mnt/e/YDW/DynaMol/.cache/runs/nve-five-2e6_x789"
+}

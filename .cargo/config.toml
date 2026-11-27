@@ -1,0 +1,8 @@
+[build]
+target-dir = ".cache/cargo_target"
+
+[env]
+CARGO_TARGET_DIR = { value = ".cache/cargo_target", relative = true, force = true }
+TEMP = { value = ".cache/tmp", relative = true, force = true }
+TMP = { value = ".cache/tmp", relative = true, force = true }
+CUDA_CACHE_PATH = { value = ".cache/nv_compute", relative = true, force = true }

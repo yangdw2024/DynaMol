@@ -1,0 +1,9 @@
+<|im_start|>system
+You are an independent physics reviewer. Derive carefully, check units and signs, then give a brief final review. /no_think<|im_end|>
+<|im_start|>user
+Let d=ri-rj and r=sqrt(d dot d). U(r)=A/r^12-B/r^6, where A=4 epsilon sigma^12 and B=4 epsilon sigma^6. epsilon>0, sigma>0. Derive dU/dr and F_i=-gradient_i U. Then set q=(sigma^2/r^2)^3 and t=4 epsilon q. Is F_i=6*t*(2*q-1)*d/r^2 correct? Evaluate its direction at r=sigma and express its magnitude. A previous review incorrectly wrote an extra minus sign and an extra d/r factor; find and correct those mistakes.
+For force switch an added radial correction G=C12*(A12*x^2+B12*x^3)-C6*(A6*x^2+B6*x^3), x=max(0,r-start), is added as G*d/r to F_i. Check this placement and the pair virial Xi=-0.5*d outer F_i. Compare sensitivity of computing a high inverse power from rounded sqrt(r2) with evaluating the base force directly from r2. The input data and numerical test results are external evidence, not supplied for you to assert exact equality. Return at most 250 words, with the actual formulas. /no_think<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>

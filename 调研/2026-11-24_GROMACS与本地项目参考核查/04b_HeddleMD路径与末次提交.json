@@ -1,0 +1,103 @@
+{
+  "captured_at": "2026-11-24T04:03:30.6083935-07:00",
+  "latest_commits_by_path": [
+    {
+      "path": "src",
+      "sha": "4fe36b423354defadfde4bd33a9ff963e095f13b",
+      "date_utc": "2026-07-22T21:18:50Z",
+      "subject": "Strengthen op-model protections",
+      "url": "https://github.com/MolSSI/heddlemd/commit/4fe36b423354defadfde4bd33a9ff963e095f13b"
+    },
+    {
+      "path": "kernels",
+      "sha": "631936ef1657c660847cc730444b14a470fb0d7a",
+      "date_utc": "2026-07-20T19:58:08Z",
+      "subject": "Enforce consistency in coordinate wrapping",
+      "url": "https://github.com/MolSSI/heddlemd/commit/631936ef1657c660847cc730444b14a470fb0d7a"
+    },
+    {
+      "path": "tests",
+      "sha": "4fe36b423354defadfde4bd33a9ff963e095f13b",
+      "date_utc": "2026-07-22T21:18:50Z",
+      "subject": "Strengthen op-model protections",
+      "url": "https://github.com/MolSSI/heddlemd/commit/4fe36b423354defadfde4bd33a9ff963e095f13b"
+    },
+    {
+      "path": "docs",
+      "sha": "ab2e0a34d754a7aace73ac246e32018206a32849",
+      "date_utc": "2026-07-22T02:37:36Z",
+      "subject": "Add developer guide to the testing harness",
+      "url": "https://github.com/MolSSI/heddlemd/commit/ab2e0a34d754a7aace73ac246e32018206a32849"
+    },
+    {
+      "path": "README.md",
+      "sha": "d2baf884baffa61b94c0e87f73385ee82041726c",
+      "date_utc": "2026-07-21T21:47:54Z",
+      "subject": "Promote extending HeddleMD section to main documentation",
+      "url": "https://github.com/MolSSI/heddlemd/commit/d2baf884baffa61b94c0e87f73385ee82041726c"
+    }
+  ],
+  "last_commit_files": [
+    {
+      "path": ".copier-answers.yml",
+      "status": "modified",
+      "additions": 6,
+      "deletions": 2
+    },
+    {
+      "path": ".gitattributes",
+      "status": "modified",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": ".opencode/plugins/check-container.js",
+      "status": "modified",
+      "additions": 32,
+      "deletions": 8
+    },
+    {
+      "path": ".riprap/managed/container/Agent.Containerfile",
+      "status": "modified",
+      "additions": 14,
+      "deletions": 0
+    },
+    {
+      "path": ".riprap/managed/container/AgentLabels.Containerfile",
+      "status": "modified",
+      "additions": 8,
+      "deletions": 1
+    },
+    {
+      "path": ".riprap/managed/container/Containerfile",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": ".riprap/managed/launch/agent-build.ps1",
+      "status": "modified",
+      "additions": 36,
+      "deletions": 4
+    },
+    {
+      "path": ".riprap/managed/launch/agent-build.sh",
+      "status": "modified",
+      "additions": 35,
+      "deletions": 8
+    },
+    {
+      "path": ".riprap/managed/launch/rr.bat",
+      "status": "modified",
+      "additions": 35,
+      "deletions": 22
+    },
+    {
+      "path": ".riprap/managed/launch/rr.sh",
+      "status": "modified",
+      "additions": 36,
+      "deletions": 13
+    }
+  ],
+  "errors": []
+}

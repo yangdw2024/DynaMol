@@ -1,0 +1,6 @@
+# FL-003, original S2 atoms 224 and 255. Preserve binary64 input parsing.
+4.8 4.8 2.4 2.16 -1.95 2.04
+0.34 0.997 1
+switch 0.8
+4.49459 0.59388 0.26256
+4.73599 0.59117 0.22091

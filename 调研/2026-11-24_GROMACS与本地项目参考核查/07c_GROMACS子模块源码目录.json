@@ -1,0 +1,100 @@
+{
+  "ref": "v2026.4",
+  "directories": [
+    {
+      "path": "src/gromacs/nbnxm/cuda",
+      "entries": [
+        ".clang-tidy",
+        "CMakeLists.txt",
+        "nbfe_cuda.cu",
+        "nbfe_cuda_kernel.cuh",
+        "nbfe_cuda_kernel_F.cu",
+        "nbfe_cuda_kernel_VF.cu",
+        "nbfe_cuda_kernels.cuh",
+        "nbfe_foreign_cuda_kernel.cuh",
+        "nbfe_foreign_cuda_kernel_V.cu",
+        "nbfe_foreign_cuda_kernels.cuh",
+        "nbnxm_cuda.cu",
+        "nbnxm_cuda.h",
+        "nbnxm_cuda_data_mgmt.cu",
+        "nbnxm_cuda_kernel.cuh",
+        "nbnxm_cuda_kernel_F_noprune.cu",
+        "nbnxm_cuda_kernel_F_prune.cu",
+        "nbnxm_cuda_kernel_VF_noprune.cu",
+        "nbnxm_cuda_kernel_VF_prune.cu",
+        "nbnxm_cuda_kernel_pruneonly.cu",
+        "nbnxm_cuda_kernel_pruneonly.cuh",
+        "nbnxm_cuda_kernel_sci_sort.cuh",
+        "nbnxm_cuda_kernel_utils.cuh",
+        "nbnxm_cuda_kernels.cuh",
+        "nbnxm_cuda_types.h",
+        "nbnxm_gpu_buffer_ops_internal.cu"
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/nbnxm/kernels_reference",
+      "entries": [
+        "kernel_gpu_ref.cpp",
+        "kernel_gpu_ref.h",
+        "kernel_ref_1x1.cpp",
+        "kernel_ref_1x1.h",
+        "kernel_ref_4x4.cpp",
+        "kernel_ref_4x4.h",
+        "kernel_ref_includes.h",
+        "kernel_ref_inner.h",
+        "kernel_ref_outer.h",
+        "kernel_ref_prune.cpp",
+        "kernel_ref_prune.h"
+      ],
+      "error": null
+    },
+    {
+      "path": "src/gromacs/modularsimulator/tests",
+      "entries": [],
+      "error": "Response status code does not indicate success: 404 (Not Found)."
+    },
+    {
+      "path": "src/gromacs/gmxpreprocess/tests",
+      "entries": [
+        ".clang-tidy",
+        "A.g96",
+        "A.gro",
+        "A.ndx",
+        "A.pdb",
+        "B.pdb",
+        "C.pdb",
+        "CMakeLists.txt",
+        "D.pdb",
+        "E.pdb",
+        "chainTer.pdb",
+        "convparm.cpp",
+        "cyc-prot.pdb",
+        "cyc-rna.pdb",
+        "directives-cmap.gro",
+        "directives-cmap.top",
+        "directives.gro",
+        "directives.top",
+        "editconf.cpp",
+        "fragments.pdb",
+        "gen_maxwell_velocities.cpp",
+        "genconf.cpp",
+        "genion.cpp",
+        "genrestr.cpp",
+        "gpp_atomtype.cpp",
+        "gpp_bond_atomtype.cpp",
+        "grompp_directives.cpp",
+        "insert_molecules.cpp",
+        "massrepartitioning.cpp",
+        "mixed_solvent.gro",
+        "monomer.pdb",
+        "mult-cyc-pep-1.pdb",
+        "mult-cyc-pep-2.pdb",
+        "pdb2gmx.cpp",
+        "peptide-and-other.pdb"
+      ],
+      "error": null
+    }
+  ],
+  "captured_at": "2026-11-24T04:16:59.8755015-07:00"
+}

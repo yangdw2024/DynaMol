@@ -1,0 +1,110 @@
+[
+  {
+    "system": "S0_DIMER",
+    "atoms": 2,
+    "metrics": {
+      "oracle_energy_rel": 1.1480757682737563e-16,
+      "oracle_force_max_abs": 0.0,
+      "force_fd_max_rel": 6.948337005611132e-10,
+      "virial_fd_max_rel": 9.512603920633271e-11,
+      "net_force_norm": 0.0,
+      "native_force_fd_max_rel": 7.694097261430664e-10,
+      "native_virial_fd_max_rel": 1.46154243236109e-09
+    },
+    "worst_fd_component": [
+      1,
+      0
+    ],
+    "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-nzh8_704\\S0_DIMER",
+    "worst_native_force_component": [
+      1,
+      0
+    ],
+    "worst_native_virial_component": [
+      0,
+      1
+    ],
+    "f64_energy_quantization_floor": {
+      "worst_force_rel": 1.3879463314147992e-11,
+      "component": [
+        0,
+        2
+      ]
+    },
+    "native_checks_within_limits": true,
+    "decimal_stencil_within_limits": true,
+    "passed": true
+  },
+  {
+    "system": "S1_ORTHO_64",
+    "atoms": 64,
+    "metrics": {
+      "oracle_energy_rel": 0.0,
+      "oracle_force_max_abs": 4.440892098500626e-16,
+      "force_fd_max_rel": 5.227496036129015e-10,
+      "virial_fd_max_rel": 2.1543007623505898e-10,
+      "net_force_norm": 6.217159877798829e-15,
+      "native_force_fd_max_rel": 3.469192688087726e-08,
+      "native_virial_fd_max_rel": 6.969949237035418e-08
+    },
+    "worst_fd_component": [
+      52,
+      1
+    ],
+    "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-nzh8_704\\S1_ORTHO_64",
+    "worst_native_force_component": [
+      38,
+      0
+    ],
+    "worst_native_virial_component": [
+      0,
+      1
+    ],
+    "f64_energy_quantization_floor": {
+      "worst_force_rel": 1.8186514358697645e-08,
+      "component": [
+        52,
+        2
+      ]
+    },
+    "native_checks_within_limits": false,
+    "decimal_stencil_within_limits": true,
+    "passed": false
+  },
+  {
+    "system": "S2_TRICLINIC_256",
+    "atoms": 256,
+    "metrics": {
+      "oracle_energy_rel": 2.02660040854623e-15,
+      "oracle_force_max_abs": 4.6629367034256575e-15,
+      "force_fd_max_rel": 1.9666846980391463e-08,
+      "virial_fd_max_rel": 3.457623575657322e-11,
+      "net_force_norm": 2.9763430943344627e-12,
+      "native_force_fd_max_rel": 1.1873378237221006e-06,
+      "native_virial_fd_max_rel": 5.574651901685833e-08
+    },
+    "worst_fd_component": [
+      227,
+      1
+    ],
+    "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-nzh8_704\\S2_TRICLINIC_256",
+    "worst_native_force_component": [
+      227,
+      1
+    ],
+    "worst_native_virial_component": [
+      0,
+      1
+    ],
+    "f64_energy_quantization_floor": {
+      "worst_force_rel": 1.1873378237221006e-06,
+      "component": [
+        227,
+        1
+      ]
+    },
+    "native_checks_within_limits": false,
+    "decimal_stencil_within_limits": false,
+    "passed": false
+  }
+]

@@ -1,0 +1,189 @@
+//! f64 single-point engine with periodic fractional-space cell lists.
+pub mod nve;
+use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
+use std::collections::HashMap;
+
+struct Grid {
+    count: [i64; 3],
+    keys: Vec<[i64; 3]>,
+    bins: HashMap<[i64; 3], Vec<usize>>,
+}
+
+impl Grid {
+    fn new(cell: Cell, positions: &[Vec3], cutoff: f64) -> Self {
+        // For any in-cutoff Cartesian displacement, fractional component k
+        // is bounded by rc * norm(row k of H^-1). One bin halo suffices.
+        let inverse_columns: [Vec3; 3] = std::array::from_fn(|k| {
+            let mut e = [0.0; 3];
+            e[k] = 1.0;
+            cell.fractional(e)
+        });
+        let count = std::array::from_fn(|k| {
+            let norm = inverse_columns
+                .iter()
+                .map(|v| v[k] * v[k])
+                .sum::<f64>()
+                .sqrt();
+            (1.0 / (norm * cutoff))
+                .floor()
+                .clamp(1.0, positions.len() as f64) as i64
+        });
+        let mut bins = HashMap::<_, Vec<_>>::new();
+        let mut keys = Vec::with_capacity(positions.len());
+        for (i, r) in positions.iter().enumerate() {
+            let s = cell.fractional(*r);
+            let key = std::array::from_fn(|k| {
+                (((s[k] - s[k].floor()) * count[k] as f64) as i64).min(count[k] - 1)
+            });
+            bins.entry(key).or_default().push(i);
+            keys.push(key);
+        }
+        Self { count, keys, bins }
+    }
+
+    fn neighbors(&self, i: usize, candidates: &mut Vec<usize>) {
+        let mut bins = [[0_i64; 3]; 27];
+        let mut slot = 0;
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    bins[slot] = std::array::from_fn(|k| {
+                        (self.keys[i][k] + [x, y, z][k]).rem_euclid(self.count[k])
+                    });
+                    slot += 1;
+                }
+            }
+        }
+        bins.sort_unstable();
+        candidates.clear();
+        for (idx, key) in bins.iter().enumerate() {
+            if idx > 0 && bins[idx - 1] == *key {
+                continue;
+            }
+            if let Some(atoms) = self.bins.get(key) {
+                candidates.extend(atoms.iter().copied().filter(|&j| j > i));
+            }
+        }
+        candidates.sort_unstable();
+    }
+}
+
+fn image(cell: Cell, d: Vec3) -> Vec3 {
+    let center = cell.fractional(d).map(f64::round);
+    let base = cell.cartesian(center);
+    let initial: Vec3 = std::array::from_fn(|k| d[k] - base[k]);
+    if cell.tilt == [0.0; 3] {
+        return initial;
+    }
+    let mut best = initial;
+    let mut best_sq = best.iter().map(|x| x * x).sum::<f64>();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                let shift = cell.cartesian([x as f64, y as f64, z as f64]);
+                let v: Vec3 = std::array::from_fn(|k| initial[k] - shift[k]);
+                let sq = v.iter().map(|a| a * a).sum();
+                if sq < best_sq {
+                    best_sq = sq;
+                    best = v;
+                }
+            }
+        }
+    }
+    best
+}
+
+// Combined polynomial correction for the two signed LJ powers.
+// Stores the radial-force coefficients and the constant energy shift.
+struct Potential {
+    lj: Lj,
+    start: f64,
+    a: f64,
+    b: f64,
+    shift: f64,
+}
+
+impl Potential {
+    fn new(lj: Lj) -> Self {
+        let rc = lj.cutoff;
+        let mut p = Self {
+            lj,
+            start: rc,
+            a: 0.0,
+            b: 0.0,
+            shift: 0.0,
+        };
+        if matches!(lj.modifier, Modifier::Plain) {
+            return p;
+        }
+        let ratio6 = (lj.sigma / rc).powi(6);
+        p.shift = 4.0 * lj.epsilon * ratio6 * (ratio6 - 1.0);
+        if let Modifier::ForceSwitch { start } = lj.modifier {
+            p.start = start;
+            let w = rc - start;
+            for (n, u) in [
+                (12.0, 4.0 * lj.epsilon * ratio6 * ratio6),
+                (6.0, -4.0 * lj.epsilon * ratio6),
+            ] {
+                // Enforce F(rc)=0 and F'(rc)=0 for the signed power.
+                let f = n * u / rc;
+                let slope = -(n + 1.0) * f / rc;
+                p.a += (w * slope - 3.0 * f) / (w * w);
+                p.b += (2.0 * f - w * slope) / w.powi(3);
+            }
+            p.shift -= p.a * w.powi(3) / 3.0 + p.b * w.powi(4) / 4.0;
+        }
+        p
+    }
+
+    fn value(&self, r2: f64) -> (f64, f64) {
+        let r = r2.sqrt();
+        let q = (self.lj.sigma * self.lj.sigma / r2).powi(3);
+        let u6 = 4.0 * self.lj.epsilon * q;
+        let x = (r - self.start).max(0.0);
+        let u = u6 * (q - 1.0) - self.shift - x.powi(3) * (self.a / 3.0 + x * self.b / 4.0);
+        let factor = 6.0 * u6 * (2.0 * q - 1.0) / r2 + x * x * (self.a + x * self.b) / r;
+        (u, factor)
+    }
+}
+
+pub fn evaluate(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
+    let cell = validate(cell, positions, lj)?;
+    let grid = Grid::new(cell, positions, lj.cutoff);
+    let potential = Potential::new(lj);
+    let mut out = SinglePoint::zeros(positions.len());
+    // Neumaier summation retains low terms when attractive and repulsive energies cancel.
+    let mut energy_correction = 0.0;
+    let mut candidates = Vec::new();
+    for (i, ri) in positions.iter().enumerate() {
+        grid.neighbors(i, &mut candidates);
+        for &j in &candidates {
+            let d = image(cell, std::array::from_fn(|k| ri[k] - positions[j][k]));
+            let r2: f64 = d.iter().map(|x| x * x).sum();
+            if r2 >= lj.cutoff * lj.cutoff {
+                continue;
+            }
+            if r2 == 0.0 {
+                return Err(format!("overlapping atoms {i} and {j}"));
+            }
+            let (u, factor) = potential.value(r2);
+            let next = out.energy + u;
+            energy_correction += if out.energy.abs() >= u.abs() {
+                (out.energy - next) + u
+            } else {
+                (u - next) + out.energy
+            };
+            out.energy = next;
+            let force = d.map(|x| factor * x);
+            for (k, &f) in force.iter().enumerate() {
+                out.forces[i][k] += f;
+                out.forces[j][k] -= f;
+                for (row, &offset) in out.virial.iter_mut().zip(&d) {
+                    row[k] -= 0.5 * offset * f;
+                }
+            }
+        }
+    }
+    out.energy += energy_correction;
+    out.checked()
+}

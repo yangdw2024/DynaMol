@@ -1,0 +1,41 @@
+
+
+To derive $ \frac{dU}{dr} $, start with:
+
+$$
+U(r) = A r^{-12} - B r^{-6}, \quad A = 4\epsilon\sigma^{12}, \quad B = 4\epsilon\sigma^6
+$$
+
+Differentiate:
+
+$$
+\frac{dU}{dr} = -12A r^{-13} + 6B r^{-7} = -12(4\epsilon\sigma^{12}) r^{-13} + 6(4\epsilon\sigma^6) r^{-7}
+$$
+
+$$
+= -48\epsilon\sigma^{12} r^{-13} + 24\epsilon\sigma^6 r^{-7}
+$$
+
+Then, the force is:
+
+$$
+F_i = -\frac{\partial U}{\partial r} \frac{d r_i}{dr} = \left(48\epsilon\sigma^{12} r^{-13} - 24\epsilon\sigma^6 r^{-7} \right) \frac{d r_i}{dr}
+$$
+
+Since $ \mathbf{d} = \mathbf{r}_i - \mathbf{r}_j $, and $ r = |\mathbf{d}| $, we have $ \frac{d r_i}{dr} = \frac{d_i}{r} $, so:
+
+$$
+F_i = \left(48\epsilon\sigma^{12} r^{-13} - 24\epsilon\sigma^6 r^{-7} \right) \frac{d_i}{r}
+$$
+
+Now define $ q = \left(\frac{\sigma^2}{r^2}\right)^3 = \frac{\sigma^6}{r^6} $, and $ t = 4\epsilon q $. Then:
+
+$$
+F_i = 6t(2q - 1)\frac{d_i}{r^2}
+$$
+
+This is **correct**. At $ r = \sigma $, $ q = 1 $, so $ F_i = 0 $, and the force is zero. The previous review had an extra minus and $ d/r $, which are corrected here.
+
+For the force switch, adding $ G \frac{\mathbf{d}}{r} $ to $ F_i $ is correct. The pair virial $ \Xi = -\frac{1}{2} \mathbf{d} \cdot F_i $ is also correct. Evaluating high inverse powers directly from $ r^2 $ is more stable than using rounded $ \sqrt{r^2} $. [end of text]
+
+

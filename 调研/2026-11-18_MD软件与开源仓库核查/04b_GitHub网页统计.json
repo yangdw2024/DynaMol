@@ -1,0 +1,55 @@
+{
+  "captured_at_local": "2026-11-18T21:38:30.1347771+08:00",
+  "method": "GitHub public repository HTML embedded stargazerCount and forksCount",
+  "entries": [
+    {
+      "repository": "cp2k/cp2k",
+      "url": "https://github.com/cp2k/cp2k",
+      "status": 200,
+      "stars": 1244,
+      "forks": 523
+    },
+    {
+      "repository": "brucefan1983/GPUMD",
+      "url": "https://github.com/brucefan1983/GPUMD",
+      "status": 200,
+      "stars": 867,
+      "forks": 221
+    },
+    {
+      "repository": "deepmodeling/deepmd-kit",
+      "url": "https://github.com/deepmodeling/deepmd-kit",
+      "status": 200,
+      "stars": 2086,
+      "forks": 667
+    },
+    {
+      "repository": "ACEsuit/mace",
+      "url": "https://github.com/ACEsuit/mace",
+      "status": 200,
+      "stars": 1423,
+      "forks": 518
+    },
+    {
+      "repository": "mir-group/nequip",
+      "url": "https://github.com/mir-group/nequip",
+      "status": 200,
+      "stars": 976,
+      "forks": 220
+    },
+    {
+      "repository": "Amber-MD/AmberClassic",
+      "url": "https://github.com/Amber-MD/AmberClassic",
+      "status": 200,
+      "stars": 26,
+      "forks": 7
+    },
+    {
+      "repository": "Amber-MD/cpptraj",
+      "url": "https://github.com/Amber-MD/cpptraj",
+      "status": 200,
+      "stars": 171,
+      "forks": 75
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+{
+  "scope": "Read-only structural label and count check; not a force-field or numerical validation.",
+  "top_blocks_in_order": [
+    {
+      "name": "PM6-5",
+      "molecules": 40
+    },
+    {
+      "name": "CF",
+      "molecules": 2500
+    },
+    {
+      "name": "L8B",
+      "molecules": 197
+    },
+    {
+      "name": "DIO",
+      "molecules": 47
+    },
+    {
+      "name": "CF",
+      "molecules": 15000
+    }
+  ],
+  "molecule_types": [
+    {
+      "file": "PM6-5.itp",
+      "name": "PM6-5",
+      "atom_count": 782,
+      "partial_charge_nonzero": 782,
+      "charge_sum": 3.71e-06,
+      "sections": {
+        "bonds": 831,
+        "pairs": 2066,
+        "angles": 1540,
+        "dihedrals": 2474
+      },
+      "directives": []
+    },
+    {
+      "file": "CF.itp",
+      "name": "CF",
+      "atom_count": 5,
+      "partial_charge_nonzero": 5,
+      "charge_sum": -0.0,
+      "sections": {
+        "bonds": 4,
+        "angles": 6
+      },
+      "directives": []
+    },
+    {
+      "file": "L8B.itp",
+      "name": "L8B",
+      "atom_count": 193,
+      "partial_charge_nonzero": 193,
+      "charge_sum": -9.3e-07,
+      "sections": {
+        "bonds": 204,
+        "pairs": 516,
+        "angles": 377,
+        "dihedrals": 656
+      },
+      "directives": []
+    },
+    {
+      "file": "DIO.itp",
+      "name": "DIO",
+      "atom_count": 26,
+      "partial_charge_nonzero": 26,
+      "charge_sum": 0.0,
+      "sections": {
+        "bonds": 25,
+        "pairs": 63,
+        "angles": 48,
+        "dihedrals": 63
+      },
+      "directives": []
+    }
+  ],
+  "top_expected_atoms": 158023,
+  "gro_checks": [
+    {
+      "file": "evap_100.gro",
+      "atom_header": 158023,
+      "lines_read": 158023,
+      "velocity_lines": 158023,
+      "atom_label_mismatch_count": 0,
+      "first_mismatches": [],
+      "cf_block_z": [
+        {
+          "block": 2,
+          "molecules": 2500,
+          "min_mean_z_nm": 0.8078000000000001,
+          "max_mean_z_nm": 15.3946
+        },
+        {
+          "block": 5,
+          "molecules": 15000,
+          "min_mean_z_nm": 0.9798,
+          "max_mean_z_nm": 18.5002
+        }
+      ],
+      "title": "PM6-5+L8B+DIO+CF",
+      "box_line": "15.23018  15.23104  18.90179",
+      "extra_nonempty_lines": 0,
+      "expected_atom_count": 158023,
+      "header_matches_top_count": true
+    },
+    {
+      "file": "npt_sa01.gro",
+      "atom_header": 158023,
+      "lines_read": 158023,
+      "velocity_lines": 158023,
+      "atom_label_mismatch_count": 0,
+      "first_mismatches": [],
+      "cf_block_z": [
+        {
+          "block": 2,
+          "molecules": 2500,
+          "min_mean_z_nm": 0.25980000000000003,
+          "max_mean_z_nm": 14.289599999999998
+        },
+        {
+          "block": 5,
+          "molecules": 15000,
+          "min_mean_z_nm": 0.2802,
+          "max_mean_z_nm": 16.427
+        }
+      ],
+      "title": "PM6-5+L8B+DIO+CF",
+      "box_line": "15.23018  15.23104  16.77294",
+      "extra_nonempty_lines": 0,
+      "expected_atom_count": 158023,
+      "header_matches_top_count": true
+    }
+  ],
+  "sha256": {
+    "evap_100.top": "8e90ee45ce7866287ab396809637feb0225abd3204f44b125ef5c84c85b3a920",
+    "npt_sa01.mdp": "ac04fdc3f9c7dfc5dc76d8d050bb59991c9ad0f25c5533c0eafd998ecf1aac67",
+    "npt_sa01.log": "e8180562edc2d4a318ea4fe287885a028e143f2bcfd2f4ac288b981a6ff12d58",
+    "evap_100.gro": "4fd4bfe6f0769298d5d1c14ab47ca35a434b71f2d20e781406ae6de8e441e391",
+    "npt_sa01.gro": "ad3e7212ec7f87d3dae3dbfc63dae0eb7a04f3c8a324c4526de6f016904dd86b",
+    "PM6-5.itp": "edcb855958be68856050617c71fc49c0351e609ece74fd64137eee746ad53393",
+    "CF.itp": "1288685ebb44729a111129fe35f6262d71cc08545e8333f24c6a3875b97fa0be",
+    "L8B.itp": "2f5a0f630cb5a3067f7da827f2b7efc7773cc1394ee49366680dc312ea2c2d3e",
+    "DIO.itp": "0592d6ccc924b672c3a50d803fcb4e94ac203b5cbfa49e7c78133b822c3e8208"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "journal_id": "0x01dccd4de0f22cac",
+  "start_usn": 10028285640,
+  "end_usn": 10028367744,
+  "records": 731,
+  "matching_file_names": [
+    "DYNAMOL_CLI-60FB01BCD340B9E9.-F5D3583A.pf",
+    "DYNAMOL_CORE-3D3B96F717497BE1-BC7C8C43.pf",
+    "DYNAMOL_CPU-4D5624D6C2F7D510.-B13572BD.pf",
+    "DYNAMOL_ORACLE-4615FC59F2653E-F5A5FEC8.pf",
+    "DYNAMOL-9078EDD9FCEBBBE7.EXE-E450B805.pf",
+    "DYNAMOL.EXE-1A718EAB.pf",
+    "NATIVE_STENCIL-A13B64AFBCA497-7846B945.pf",
+    "NATIVE-STENCIL.EXE-44EF5025.pf"
+  ],
+  "windows_prefetch": [
+    "DYNAMOL_CLI-60FB01BCD340B9E9.-F5D3583A.pf",
+    "DYNAMOL_CORE-3D3B96F717497BE1-BC7C8C43.pf",
+    "DYNAMOL_CPU-4D5624D6C2F7D510.-B13572BD.pf",
+    "DYNAMOL_ORACLE-4615FC59F2653E-F5A5FEC8.pf",
+    "DYNAMOL-9078EDD9FCEBBBE7.EXE-E450B805.pf",
+    "DYNAMOL.EXE-1A718EAB.pf",
+    "NATIVE_STENCIL-A13B64AFBCA497-7846B945.pf",
+    "NATIVE-STENCIL.EXE-44EF5025.pf"
+  ],
+  "other_matches": [],
+  "locations": {
+    "CARGO_TARGET_DIR": "E:\\YDW\\DynaMol\\.cache\\cargo_target",
+    "TEMP": "E:\\YDW\\DynaMol\\.cache\\tmp",
+    "TMP": "E:\\YDW\\DynaMol\\.cache\\tmp",
+    "CUDA_CACHE_PATH": "E:\\YDW\\DynaMol\\.cache\\nv_compute",
+    "CARGO_HOME": "D:\\cargo",
+    "RUSTUP_HOME": "D:\\rustup"
+  },
+  "scope": "C: NTFS known build and trajectory names, no process attribution"
+}

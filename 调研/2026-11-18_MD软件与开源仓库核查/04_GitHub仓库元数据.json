@@ -1,0 +1,86 @@
+{
+  "captured_at_local": "2026-11-18T21:36:22.8805011+08:00",
+  "method": "GitHub public REST API repository metadata and releases/latest",
+  "entries": [
+    {
+      "repository": "gromacs/gromacs",
+      "url": "https://github.com/gromacs/gromacs",
+      "description": "Public/backup repository of the GROMACS molecular simulation toolkit. Please do not mine the metadata blindly; we use https://gitlab.com/gromacs/gromacs for code review and issue tracking.",
+      "stars": 979,
+      "forks": 421,
+      "pushed_at_utc": "2026-11-17T23:31:22Z",
+      "default_branch": "main",
+      "license_api": "LGPL-2.1",
+      "latest_github_release": null,
+      "release_published_at_utc": null,
+      "release_url": null
+    },
+    {
+      "repository": "lammps/lammps",
+      "url": "https://github.com/lammps/lammps",
+      "description": "Public development project of the LAMMPS MD software package  ",
+      "stars": 3136,
+      "forks": 2081,
+      "pushed_at_utc": "2026-11-16T03:29:40Z",
+      "default_branch": "develop",
+      "license_api": "GPL-2.0",
+      "latest_github_release": "stable_30Sep2026_update1",
+      "release_published_at_utc": "2026-11-01T19:08:30Z",
+      "release_url": "https://github.com/lammps/lammps/releases/tag/stable_30Sep2026_update1"
+    },
+    {
+      "repository": "openmm/openmm",
+      "url": "https://github.com/openmm/openmm",
+      "description": "OpenMM is a toolkit for molecular simulation using high performance GPU code. ",
+      "stars": 2042,
+      "forks": 665,
+      "pushed_at_utc": "2026-11-17T19:37:07Z",
+      "default_branch": "master",
+      "license_api": null,
+      "latest_github_release": "8.6.1",
+      "release_published_at_utc": "2026-09-11T19:31:55Z",
+      "release_url": "https://github.com/openmm/openmm/releases/tag/8.6.1"
+    },
+    {
+      "repository": "glotzerlab/hoomd-blue",
+      "url": "https://github.com/glotzerlab/hoomd-blue",
+      "description": "Molecular dynamics and Monte Carlo soft matter simulation on GPUs.",
+      "stars": 459,
+      "forks": 175,
+      "pushed_at_utc": "2026-11-16T19:01:02Z",
+      "default_branch": "trunk",
+      "license_api": "BSD-3-Clause",
+      "latest_github_release": null,
+      "release_published_at_utc": null,
+      "release_url": null
+    },
+    {
+      "repository": "cp2k/cp2k",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "brucefan1983/GPUMD",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "deepmodeling/deepmd-kit",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "ACEsuit/mace",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "mir-group/nequip",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "Amber-MD/AmberClassic",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    },
+    {
+      "repository": "Amber-MD/cpptraj",
+      "error": "Response status code does not indicate success: 403 (rate limit exceeded)."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "method": "Read-only recursive file content comparison; excludes Git and common Python caches; CRLF/LF normalized only for recognized text files.",
+  "gui_file_count": 152,
+  "master_file_count": 152,
+  "same_raw_count": 2,
+  "line_endings_only_count": 149,
+  "different_count": 1,
+  "different_files": [
+    "LICENSE"
+  ],
+  "only_gui_count": 0,
+  "only_gui": [],
+  "only_master_count": 0,
+  "only_master": []
+}

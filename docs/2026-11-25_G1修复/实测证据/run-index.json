@@ -1,0 +1,34 @@
+{
+  "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z",
+  "executable_sha256": "e845aabe93833a2301d42b820e0d4a6930dc2c18b1f11e0258cb9ec388d31f3a",
+  "tests": {
+    "unit_integration_count": 7,
+    "g1_original_passed": false,
+    "backend_force_agreement_passed": true,
+    "analytical_cases": 30,
+    "gromacs_cases": 12,
+    "nve_passed": true,
+    "order": 1.9965522125080557,
+    "normalized_drift_per_ps": 5.576212730679809e-10,
+    "final_momentum": 4.592179217017196e-12
+  },
+  "evidence": {
+    "g1-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\g1-final.json",
+    "analytical-reference-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\analytical-reference-final.json",
+    "g2-cpu-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\g2-cpu-final.json",
+    "g2-oracle-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\g2-oracle-final.json",
+    "g3-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\g3-final.json",
+    "nve-frames-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\nve-frames-final.json",
+    "fd-original-proof.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\fd-original-proof.json",
+    "fd-truncation-bound.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\fd-truncation-bound.json",
+    "fd-proposal.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\fd-proposal.json",
+    "fd-precision.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\fd-precision.json",
+    "restore-check.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\restore-check.json",
+    "storage-final.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\storage-final.json",
+    "frozen-and-cpu-integrity.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\frozen-and-cpu-integrity.json",
+    "repulsive-pair-before-after.json": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\repulsive-pair-before-after.json",
+    "full-rebuild-test.log": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\full-rebuild-test.log",
+    "final-clippy.log": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\final-clippy.log",
+    "cuda-smoke-final.log": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\cuda-smoke-final.log"
+  }
+}

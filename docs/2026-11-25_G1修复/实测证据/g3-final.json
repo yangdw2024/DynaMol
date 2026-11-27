@@ -1,0 +1,79 @@
+{
+  "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g3-nve-exn6czjt",
+  "prep": {
+    "temperature_blocks": [
+      {
+        "mean_T_K": 99.68317031347736,
+        "mean_U": -2509.8890852165873
+      },
+      {
+        "mean_T_K": 99.62340999265857,
+        "mean_U": -2510.495933327162
+      },
+      {
+        "mean_T_K": 99.78016545205755,
+        "mean_U": -2508.491937046792
+      },
+      {
+        "mean_T_K": 100.29634758901534,
+        "mean_U": -2512.7536060354596
+      }
+    ],
+    "msd_nm2_at_10ps": [
+      10.0,
+      0.17574
+    ],
+    "initial_temperature_K": 103.69155274290964,
+    "source": "/mnt/e/YDW/DynaMol/.cache/runs/g3-equil-01",
+    "initial_sha256": {
+      "initial.lj": "32317d379327cf10df2643fece5417a8869e61e68e2a11184049ef48de32f5df",
+      "initial.vel": "3f8e7357bfb8c5c6ceebd1f39984c31bcef88a4d8f507b40a2b4862afc227e44"
+    }
+  },
+  "executable_sha256": "e845aabe93833a2301d42b820e0d4a6930dc2c18b1f11e0258cb9ec388d31f3a",
+  "results": [
+    {
+      "dt_ps": 0.002,
+      "steps": 5000,
+      "energy_std": 0.0016904694422721304,
+      "slope_kj_mol_ps": 1.877858184480112e-05,
+      "normalized_drift_per_ps": 1.4732839287911346e-08,
+      "initial_momentum": 1.3360296747326437e-13,
+      "final_momentum": 2.310431305227747e-12
+    },
+    {
+      "dt_ps": 0.001,
+      "steps": 10000,
+      "energy_std": 0.000432621326674503,
+      "slope_kj_mol_ps": -9.057346570731955e-06,
+      "normalized_drift_per_ps": 7.105990883888394e-09,
+      "initial_momentum": 1.3360296747326437e-13,
+      "final_momentum": 1.4132224905981334e-12
+    },
+    {
+      "dt_ps": 0.0005,
+      "steps": 20000,
+      "energy_std": 0.0001061605394992131,
+      "slope_kj_mol_ps": 3.1164171571193065e-06,
+      "normalized_drift_per_ps": 2.4450021577449194e-09,
+      "initial_momentum": 1.3360296747326437e-13,
+      "final_momentum": 3.0851100187225615e-12
+    },
+    {
+      "dt_ps": 0.001,
+      "steps": 100000,
+      "energy_std": 0.00041688621662513693,
+      "slope_kj_mol_ps": 7.107480445606476e-07,
+      "normalized_drift_per_ps": 5.576212730679809e-10,
+      "initial_momentum": 1.3360296747326437e-13,
+      "final_momentum": 4.592179217017196e-12
+    }
+  ],
+  "order": 1.9965522125080557,
+  "checks": {
+    "order": true,
+    "drift": true,
+    "momentum": true
+  },
+  "passed": true
+}

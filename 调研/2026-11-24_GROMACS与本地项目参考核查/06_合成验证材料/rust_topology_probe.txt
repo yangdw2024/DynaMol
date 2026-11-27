@@ -1,0 +1,10 @@
+Input CF blocks: [2, 3]; desired remaining total: 4
+Output topology:
+[ molecules ]
+PM6 1
+CF           4
+L8B 1
+CF           4
+
+Output CF block counts: [4, 4]; total: 8
+TOTAL_MATCHES_EXPECTATION=false

@@ -1,0 +1,25 @@
+{
+  "atom": 255,
+  "axis": 0,
+  "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-pair-trace-v526yisa",
+  "analytic": "8945.3958646245702713454893685341580430954519803960623193560933359",
+  "largest_pair": {
+    "j": 224,
+    "r": 0.24498168625429992,
+    "analytic": 9142.142279802369,
+    "cpu_pair_error": 2.31688409146407e-12,
+    "oracle_pair_error": 4.135873495009926e-12
+  },
+  "cpu": {
+    "final": 8945.395864624577,
+    "pair_errors_sum": 4.825180694789523e-12,
+    "accumulation_error": 2.2741788988545238e-12,
+    "correctly_summed_pairs": 8945.395864624576
+  },
+  "oracle": {
+    "final": 8945.39586462458,
+    "pair_errors_sum": 6.758004668767392e-12,
+    "accumulation_error": 2.1603443284225112e-12,
+    "correctly_summed_pairs": 8945.395864624577
+  }
+}

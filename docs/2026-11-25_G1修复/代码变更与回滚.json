@@ -1,0 +1,68 @@
+{
+  "scope": "source snapshot and current changes",
+  "run": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z",
+  "restore_candidate": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\restore-check",
+  "verified_before_files": 41,
+  "entries": [
+    {
+      "path": "crates/dynamol-oracle/src/lib.rs",
+      "before_sha256": "4b79ca5dbfaefc54d96a80b59898add94ebe26d48b6ed4abc0cf36f68a6e0e01",
+      "current_sha256": "4d10cd28a963b8596df1497deee2e9b3b31647cd7bf747ed09add7192b8fcb58",
+      "before_copy": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\before\\crates\\dynamol-oracle\\src\\lib.rs"
+    },
+    {
+      "path": "verification/tests/single_point.rs",
+      "before_sha256": "c56d75694aa9171aa2c3266defa749f1c601d139db74ae01fd06439ec5be8e7a",
+      "current_sha256": "d103579486c1829aaf48504d658fb784e2b5b183282ae651bc8c375d33246a21",
+      "before_copy": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\before\\verification\\tests\\single_point.rs"
+    },
+    {
+      "path": "verification/compare_gromacs.py",
+      "before_sha256": "9b7a6c33527197ae468d4f98f3c2a25d76bdd649f31143fba4637f02e44249a5",
+      "current_sha256": "4e3bd39c3bf3aff6e51ea63f09931baeb8d32e5a6e0f73c23a86b86c4d42c5d1",
+      "before_copy": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\before\\verification\\compare_gromacs.py"
+    },
+    {
+      "path": "verification/check_lj_reference.py",
+      "before_sha256": null,
+      "current_sha256": "a35ed8bbb9d8a2dd50f22e0b1e52430265a8f0d4555c65668609752a86626c5a",
+      "before_copy": null
+    },
+    {
+      "path": "verification/bound_fd_reference.py",
+      "before_sha256": null,
+      "current_sha256": "6f79e677dd325f7bf22b2ff186e5b46018ac237ec67856af1a335cb672a54fb6",
+      "before_copy": null
+    },
+    {
+      "path": "verification/fixtures/repulsive_pair.lj",
+      "before_sha256": null,
+      "current_sha256": "db89d741f0d6ef8fc121f7f7fe4321934f4ca216161f06de5124bc61598d64e8",
+      "before_copy": null
+    },
+    {
+      "path": "README.md",
+      "before_sha256": "037f4cca70f33f86e07111a993f2e9047e3c060f2168d0418e1fb98f9a52f938",
+      "current_sha256": "12b0ee5c25b625689283b3102b78148a0e6fc409ba028f57737fd077122bda8b",
+      "before_copy": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\before\\README.md"
+    },
+    {
+      "path": "FAILURE_LEDGER.md",
+      "before_sha256": "149fa54eacc2d1cb81004ced3ad58f3fc29a38dfb627428dfc6c374bef3fc711",
+      "current_sha256": "ca71d25f19052723e0329685730b28c50cee0a7e24f2970a69a137b02b2b8e1f",
+      "before_copy": "E:\\YDW\\DynaMol\\.cache\\runs\\g1-repair-20261126T065108Z\\before\\FAILURE_LEDGER.md"
+    },
+    {
+      "path": "docs/2026-11-25_G1修复/计划与操作记录.md",
+      "before_sha256": null,
+      "current_sha256": "7483d27db5f194315e52e8f606954c7b85d2e874bd11603723cc815154ef86e4",
+      "before_copy": null
+    },
+    {
+      "path": "docs/2026-11-25_G1修复/实测与待批方案.md",
+      "before_sha256": null,
+      "current_sha256": "84f1d1651c6545a0e4fd416522d8619e3cd9cfd1ad80613004b0361a4c0e32cf",
+      "before_copy": null
+    }
+  ]
+}
