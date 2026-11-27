@@ -7,6 +7,7 @@
 | `cuda-f64` | 全对扫描的双精度诊断，最多 4096 原子 |
 | `cuda-tiled-f64` | 4×4 空间分簇，GPU 双精度求能量、力和维里 |
 | `cuda-tiled-mixed` | 同一分簇和 f64 几何截断，FP32 短程力，排斥区补偿，2³² 定点合力 |
+| `cuda-softcore` | 接收额外的 `alpha lambda` 参数，计算同一分簇上的双精度软核 LJ |
 
 分簇表由主机按空间格建立。GPU 以固定顺序计算每个原子的合力，输出按输入编号排列。混合精度核检查单对力和有符号合力累加，失败时返回错误及原子索引。固定盒 NVE 的坐标、速度、质量和合力由 GPU 保持，邻居表重建时按位移回传坐标。
 
@@ -29,6 +30,8 @@ python -B verification/verify_cuda.py --backend cuda-tiled-f64
 
 `dynamol nve --deterministic` 选择混合精度驻留积分，`--cuda-f64` 选择双精度 GPU 路径。后续参数沿用 CPU NVE 的几何、质量速度文件、步长、步数和新输出目录。可在输入路径前加 `--frames-every N` 调整坐标采样频率。复现程序 `verification/verify_cuda_nve.py` 检查短轨迹、跨周期面、重建及 5000 步末态。详情见 [驻留积分记录](2026-11-27_M1驻留积分.md)。
 
+`dynamol minimize --softcore <input.lj> <max-attempts> <new-output-dir> [alpha lambda]` 运行限位移的最速下降，成功时写出可直接交给标准 NVE 的 `minimized.lj`。在固定 1 万粒子 0.04 nm 近距用例中，16 次尝试后最大标准力约为 865.63 kJ/(mol·nm)，所得构型续跑 2 ps。解析对照、GROMACS 实测与命令见 [软核最小化记录](2026-11-27_M1软核最小化.md)。
+
 ## 后续工作
 
-M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。下一步按规范实现软核最小化，用 0.04 nm 近距构型验证能否在 500 步内进入可正常积分的力范围。随后准备平衡态大体系的百万步 NVE 和 RDF，并实测三种分簇尺寸、显存和吞吐。
+M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。下一步准备平衡态 10 万粒子体系和参考轨迹，核对百万步 NVE 与 RDF，并在同条件下实测分簇尺寸、显存和吞吐。

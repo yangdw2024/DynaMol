@@ -2,6 +2,8 @@
 mod buffered;
 mod clusters;
 pub mod nve;
+mod softcore;
+pub use softcore::evaluate_softcore;
 
 use clusters::{Clusters, Neighbor};
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
@@ -54,7 +56,7 @@ unsafe extern "C" {
         neighbor_count: u32,
         shifts: *const f64,
         parameters: *const f64,
-        mixed: u32,
+        interaction: u32,
         results: *mut f64,
         error: *mut TiledError,
     ) -> i32;
@@ -183,7 +185,29 @@ fn evaluate_tiled(
 ) -> Result<SinglePoint, String> {
     let cell = validate(cell, positions, lj)?;
     let potential = tiled_parameters(cell, lj, mixed)?;
-    let layout = Clusters::build(cell, positions, lj.cutoff)?;
+    let interaction = if mixed {
+        TiledInteraction::Mixed
+    } else {
+        TiledInteraction::Standard
+    };
+    evaluate_tiled_parameters(cell, positions, lj.cutoff, &potential, interaction)
+}
+
+#[repr(u32)]
+enum TiledInteraction {
+    Standard = 0,
+    Mixed = 1,
+    SoftCore = 2,
+}
+
+fn evaluate_tiled_parameters(
+    cell: Cell,
+    positions: &[Vec3],
+    cutoff: f64,
+    potential: &[f64],
+    interaction: TiledInteraction,
+) -> Result<SinglePoint, String> {
+    let layout = Clusters::build(cell, positions, cutoff)?;
     let mut rows = vec![[0.0; 13]; layout.ids.len()];
     let mut error = TiledError::default();
     // The layout owns every input pointer and this call synchronizes before returning.
@@ -197,7 +221,7 @@ fn evaluate_tiled(
             layout.neighbors.len() as u32,
             layout.shifts.as_ptr().cast(),
             potential.as_ptr(),
-            u32::from(mixed),
+            interaction as u32,
             rows.as_mut_ptr().cast(),
             &mut error,
         )

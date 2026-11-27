@@ -1,3 +1,5 @@
+#[cfg(feature = "cuda")]
+mod minimize;
 mod nve;
 use std::{env, path::Path, process::ExitCode};
 
@@ -6,7 +8,13 @@ fn run() -> Result<(), String> {
     if args.first().is_some_and(|s| s == "nve") {
         return nve::run(&args[1..]).map_err(|e| e.to_string());
     }
-    let [op, backend, path] = args.as_slice() else {
+    if args.first().is_some_and(|s| s == "minimize") {
+        #[cfg(feature = "cuda")]
+        return minimize::run(&args[1..]).map_err(|e| e.to_string());
+        #[cfg(not(feature = "cuda"))]
+        return Err("CUDA soft-core minimization requires building with --features cuda".into());
+    }
+    let [op, backend, path, options @ ..] = args.as_slice() else {
         return Err(
             "usage: dynamol point <cpu|oracle|cuda-f64|cuda-tiled-f64|cuda-tiled-mixed> <input.lj>"
                 .into(),
@@ -16,22 +24,27 @@ fn run() -> Result<(), String> {
         return Err(format!("unknown operation {op}"));
     }
     let (cell, positions, lj) = dynamol_cli::load(Path::new(path))?;
-    let evaluate = match backend.as_str() {
-        "cpu" => dynamol_cpu::evaluate,
-        "oracle" => dynamol_oracle::evaluate,
+    let out = match (backend.as_str(), options) {
+        ("cpu", []) => dynamol_cpu::evaluate(cell, &positions, lj),
+        ("oracle", []) => dynamol_oracle::evaluate(cell, &positions, lj),
         #[cfg(feature = "cuda")]
-        "cuda-f64" => dynamol_cuda::evaluate_f64,
+        ("cuda-f64", []) => dynamol_cuda::evaluate_f64(cell, &positions, lj),
         #[cfg(feature = "cuda")]
-        "cuda-tiled-f64" => dynamol_cuda::evaluate_tiled_f64,
+        ("cuda-tiled-f64", []) => dynamol_cuda::evaluate_tiled_f64(cell, &positions, lj),
         #[cfg(feature = "cuda")]
-        "cuda-tiled-mixed" => dynamol_cuda::evaluate_tiled_mixed,
+        ("cuda-tiled-mixed", []) => dynamol_cuda::evaluate_tiled_mixed(cell, &positions, lj),
+        #[cfg(feature = "cuda")]
+        ("cuda-softcore", [alpha, lambda]) => dynamol_cuda::evaluate_softcore(
+            cell, &positions, lj, alpha.parse().map_err(|_| "invalid soft-core alpha")?,
+            lambda.parse().map_err(|_| "invalid soft-core lambda")?,
+        ),
+        ("cuda-softcore", _) => return Err("usage: dynamol point cuda-softcore <input.lj> <alpha> <lambda> (requires --features cuda)".into()),
         _ => {
             return Err(format!(
-                "unknown point backend {backend}; CUDA backends require --features cuda"
+                "unknown point backend or arguments: {backend}; CUDA backends require --features cuda"
             ));
         }
-    };
-    let out = evaluate(cell, &positions, lj)?;
+    }?;
     println!("energy {:.17e}", out.energy);
     for (i, [x, y, z]) in out.forces.iter().enumerate() {
         println!("force {i} {x:.17e} {y:.17e} {z:.17e}");

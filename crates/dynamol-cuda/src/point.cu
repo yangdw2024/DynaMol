@@ -63,6 +63,20 @@ __device__ Interaction lj_f64(const double* p, double r2) {
     return {energy, factor};
 }
 
+__device__ Interaction softcore_f64(const double* p, double r2) {
+    const double sigma2 = p[6] * p[6];
+    const double t = r2 / sigma2;
+    const double inv = 1.0 / (p[13] + t * t * t);
+    const double scale = 4.0 * p[7];  // epsilon is scaled by lambda on the host.
+    const double r = sqrt(r2);
+    const double x = fmax(0.0, r - p[9]);
+    const double energy = scale * inv * (inv - 1.0) - p[12] - x * x * x * (p[10] / 3.0 + x * p[11] / 4.0);
+    // (r/sigma)^6 / r^2 = (r^2/sigma^2)^2 / sigma^2, including at r=0.
+    double factor = 6.0 * scale * (t * t / sigma2) * inv * inv * (2.0 * inv - 1.0);
+    if (x > 0.0) factor += x * x * (p[10] + x * p[11]) / r;
+    return {energy, factor};
+}
+
 __device__ void minimum_image(const double* p, const double* raw, double* best) {
     double center[3];
     center[2] = raw[2] / p[2];
@@ -276,7 +290,7 @@ __device__ bool resident_ready(TiledError* error, const unsigned* rebuild) {
     return ready != 0;
 }
 
-template <bool mixed, bool resident = false>
+template <bool mixed, bool resident = false, bool softened = false>
 __global__ void tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
                             const Neighbor* neighbors, const double* shifts, const double* p,
                             unsigned first, unsigned end, double* output, TiledError* error,
@@ -318,7 +332,10 @@ __global__ void tiled_point(const double* coordinates, const int* ids, const Nei
             const double r2 = norm2(d);
             if (!isfinite(r2)) { tiled_error(error, 2, id, other_id); return; }
             if (r2 >= cutoff2) continue;
-            if (r2 == 0.0) { tiled_error(error, 1, min(id, other_id), max(id, other_id)); return; }
+            if (r2 == 0.0 && !softened) {
+                tiled_error(error, 1, min(id, other_id), max(id, other_id));
+                return;
+            }
             double energy, force[3];
             if constexpr (mixed) {
                 // Check image and cutoff in f64, then round the short-range
@@ -336,7 +353,7 @@ __global__ void tiled_point(const double* coordinates, const int* ids, const Nei
                         : pair.factor.leading * static_cast<float>(d[k]);
                 }
             } else {
-                const Interaction pair = lj_f64(p, r2);
+                const Interaction pair = softened ? softcore_f64(p, r2) : lj_f64(p, r2);
                 energy = pair.energy;
                 for (int k = 0; k < 3; ++k) force[k] = pair.radial_factor * d[k];
             }
@@ -386,8 +403,9 @@ unsigned tiled_end(const NeighborRange* ranges, unsigned begin, unsigned cluster
 
 extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
                                        unsigned clusters, const Neighbor* neighbors, unsigned neighbor_count,
-                                       const double* shifts, const double* parameters, unsigned mixed,
+                                       const double* shifts, const double* parameters, unsigned interaction,
                                        double* results, TiledError* error) {
+    if (interaction > 2) return cudaErrorInvalidValue;
     DeviceBuffer<double> positions, images, potential, output;
     DeviceBuffer<int> stable_ids;
     DeviceBuffer<NeighborRange> candidate_ranges;
@@ -400,7 +418,7 @@ extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* id
     if (status == cudaSuccess) status = candidate_ranges.upload(ranges, clusters);
     if (status == cudaSuccess) status = candidate_neighbors.upload(neighbors, neighbor_count);
     if (status == cudaSuccess) status = images.upload(shifts, 27 * 3);
-    if (status == cudaSuccess) status = potential.upload(parameters, 13);
+    if (status == cudaSuccess) status = potential.upload(parameters, interaction == 2 ? 14 : 13);
     if (status == cudaSuccess) status = output.allocate(slots * 13);
     if (status == cudaSuccess) status = device_error.allocate(1);
     if (status == cudaSuccess) status = cudaMemset(device_error.data, 0, sizeof(TiledError));
@@ -410,7 +428,9 @@ extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* id
         if (begin == end) { status = cudaErrorInvalidConfiguration; break; }
         const unsigned first_slot = begin * cluster_width, end_slot = end * cluster_width;
         const unsigned blocks = (end_slot - first_slot + 127) / 128;
-        auto kernel = mixed ? tiled_point<true> : tiled_point<false>;
+        auto kernel = tiled_point<false>;
+        if (interaction == 1) kernel = tiled_point<true>;
+        if (interaction == 2) kernel = tiled_point<false, false, true>;
         kernel<<<blocks, 128>>>(positions.data, stable_ids.data, candidate_ranges.data, candidate_neighbors.data,
                                 images.data, potential.data, first_slot, end_slot, output.data, device_error.data, nullptr, nullptr);
         status = cudaGetLastError();

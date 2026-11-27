@@ -25,12 +25,13 @@ def call(exe, folder, label, args, selection=None):
     return p.stdout
 
 
-def inputs(folder, system, modifier, cutoff=1, switch_start=0.8):
+def inputs(folder, system, modifier, cutoff=1, switch_start=0.8, decimal_places=5):
     ax,by,cz,bx,cx,cy = system.box
     gro = ["DynaMol G2 synthetic neutral LJ",str(len(system.xyz))]
     for i, (x,y,z) in enumerate(system.xyz, 1):
         display = i % 100_000
-        gro.append(f"{display:5}ARGON{'AR':>5}{display:5}{x:10.5f}{y:10.5f}{z:10.5f}")
+        xyz = "".join(f"{value:{decimal_places + 5}.{decimal_places}f}" for value in (x, y, z))
+        gro.append(f"{display:5}ARGON{'AR':>5}{display:5}{xyz}")
     gro.append(" ".join(map(str,(ax,by,cz,0,0,bx,0,cx,cy))))
     (folder/"frame.gro").write_text("\n".join(gro)+"\n",encoding="ascii")
     (folder/"system.top").write_text(f"""[ defaults ]
