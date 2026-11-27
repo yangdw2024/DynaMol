@@ -32,7 +32,7 @@
     "M0": "UNACCEPTED",
     "M1": "UNACCEPTED"
   },
-  "independent_physics_audit": "BLOCKED: account login required, no qualified opinion received",
+  "independent_physics_audit": "UNCONFIGURED: mistaken Ark workflow cancelled; continue engineering in current ChatGPT/Codex conversation; no qualified independent-vendor opinion received",
   "read_only_real_input_audit": {
     "status": "REQUIRES_REVIEW",
     "atoms": 158023,
@@ -65,5 +65,17 @@
     "rust_tests": 7,
     "candidate": "E:\\YDW\\DynaMol\\.cache\\runs\\implementation-20261127T032350Z\\restore-check",
     "evidence_scope": "Actual terminal execution; source restored into a new candidate and all 46 hashes verified"
+  },
+  "audit_channel_correction": {
+    "action": "Cancelled mistaken Ark audit-channel setup after user correction",
+    "user_current_service": "ChatGPT membership, current ChatGPT/Codex conversation",
+    "deletion_status": "REJECTED_BY_AUTOMATIC_SAFETY_CHECK",
+    "rejection_message": "blocked by policy",
+    "isolated_copy": "E:\\YDW\\DynaMol\\.cache\\private\\arkcli-profile",
+    "copy_retained": true,
+    "copy_will_be_reused": false,
+    "original_configuration_modified": false,
+    "model_inference_requests_sent": 0,
+    "independent_audit_channel": "UNCONFIGURED"
   }
 }
