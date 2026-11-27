@@ -1,9 +1,18 @@
-//! Isolated f64 CUDA single-point diagnostic for small systems.
-//!
-//! This direct-sum kernel establishes the device boundary and safety behavior.
-//! The production M1 mixed-precision and clustered kernels have separate gates.
+//! CUDA Lennard-Jones single-point diagnostics for the M1 worktree.
+mod clusters;
+
+use clusters::{Clusters, Neighbor};
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 use std::ffi::{CStr, c_char};
+
+#[repr(C)]
+#[derive(Default)]
+struct TiledError {
+    flags: u32,
+    reason: u32,
+    i: i32,
+    j: i32,
+}
 
 unsafe extern "C" {
     fn dynamol_cuda_point_f64(
@@ -13,6 +22,19 @@ unsafe extern "C" {
         results: *mut f64,
         flags: *mut u32,
         pair: *mut i32,
+    ) -> i32;
+    fn dynamol_cuda_tiled_point(
+        coordinates: *const f64,
+        ids: *const i32,
+        ranges: *const [u32; 2],
+        clusters: u32,
+        neighbors: *const Neighbor,
+        neighbor_count: u32,
+        shifts: *const f64,
+        parameters: *const f64,
+        mixed: u32,
+        results: *mut f64,
+        error: *mut TiledError,
     ) -> i32;
     fn cudaGetErrorString(status: i32) -> *const c_char;
 }
@@ -73,10 +95,7 @@ pub fn evaluate_f64(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoin
             pair.as_mut_ptr(),
         )
     };
-    if status != 0 {
-        let message = unsafe { CStr::from_ptr(cudaGetErrorString(status)) }.to_string_lossy();
-        return Err(format!("CUDA runtime {status}: {message}"));
-    }
+    check_runtime(status)?;
     if flags != 0 {
         let label = if flags & 4 != 0 {
             "ERR_FORCE_OVERFLOW"
@@ -90,9 +109,24 @@ pub fn evaluate_f64(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoin
             pair[0], pair[1]
         ));
     }
-    let mut output = SinglePoint::zeros(positions.len());
+    assemble(positions.len(), rows.iter().enumerate())
+}
+
+fn check_runtime(status: i32) -> Result<(), String> {
+    if status == 0 {
+        return Ok(());
+    }
+    let message = unsafe { CStr::from_ptr(cudaGetErrorString(status)) }.to_string_lossy();
+    Err(format!("CUDA runtime {status}: {message}"))
+}
+
+fn assemble<'a>(
+    count: usize,
+    rows: impl Iterator<Item = (usize, &'a [f64; 13])>,
+) -> Result<SinglePoint, String> {
+    let mut output = SinglePoint::zeros(count);
     let mut correction = 0.0;
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows {
         let next = output.energy + row[0];
         correction += if output.energy.abs() >= row[0].abs() {
             (output.energy - next) + row[0]
@@ -109,4 +143,81 @@ pub fn evaluate_f64(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoin
     }
     output.energy += correction;
     output.checked()
+}
+
+pub fn evaluate_tiled_f64(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
+    evaluate_tiled(cell, positions, lj, false)
+}
+
+pub fn evaluate_tiled_mixed(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
+    evaluate_tiled(cell, positions, lj, true)
+}
+
+fn evaluate_tiled(
+    cell: Cell,
+    positions: &[Vec3],
+    lj: Lj,
+    mixed: bool,
+) -> Result<SinglePoint, String> {
+    let cell = validate(cell, positions, lj)?;
+    let potential = parameters(cell, lj)?;
+    let cutoff2 = lj.cutoff * lj.cutoff;
+    let sigma2 = lj.sigma * lj.sigma;
+    if cutoff2 == 0.0 || sigma2 == 0.0 {
+        return Err("unrepresentable CUDA squared cutoff or sigma".into());
+    }
+    if mixed
+        && [
+            sigma2,
+            4.0 * lj.epsilon,
+            cutoff2,
+            potential[9],
+            potential[10],
+            potential[11],
+            potential[12],
+        ]
+        .iter()
+        .any(|&value| !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0))
+    {
+        return Err("unrepresentable f32 CUDA potential parameters".into());
+    }
+    let layout = Clusters::build(cell, positions, lj.cutoff)?;
+    let mut rows = vec![[0.0; 13]; layout.ids.len()];
+    let mut error = TiledError::default();
+    // The layout owns every input pointer and this call synchronizes before returning.
+    let status = unsafe {
+        dynamol_cuda_tiled_point(
+            layout.positions.as_ptr().cast(),
+            layout.ids.as_ptr(),
+            layout.ranges.as_ptr(),
+            layout.ranges.len() as u32,
+            layout.neighbors.as_ptr(),
+            layout.neighbors.len() as u32,
+            layout.shifts.as_ptr().cast(),
+            potential.as_ptr(),
+            u32::from(mixed),
+            rows.as_mut_ptr().cast(),
+            &mut error,
+        )
+    };
+    check_runtime(status)?;
+    if error.flags != 0 {
+        let label = match error.reason {
+            1 => "ERR_OVERLAP",
+            4 => "ERR_FORCE_OVERFLOW pair guard",
+            8 => "ERR_FORCE_OVERFLOW int64 accumulation",
+            _ => "ERR_NONFINITE",
+        };
+        return Err(format!(
+            "{label} flags={} atoms={},{}",
+            error.flags, error.i, error.j
+        ));
+    }
+    assemble(
+        positions.len(),
+        rows.iter()
+            .zip(layout.ids)
+            .filter(|(_, id)| *id >= 0)
+            .map(|(row, id)| (id as usize, row)),
+    )
 }

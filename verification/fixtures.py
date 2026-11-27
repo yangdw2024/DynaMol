@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 from random import Random
+import math
 import os
 import subprocess
 
@@ -52,18 +53,32 @@ def executable():
     return (target / "release/dynamol.exe").resolve(strict=True)
 
 
-def point(folder, system, modifier, backend):
-    path = folder / "input.lj"
-    text = [" ".join(map(str, system.box)), "0.34 0.997 1", modifier]
+def write_point(path, system, modifier, lj=(0.34, 0.997, 1)):
+    text = [" ".join(map(str, system.box)), " ".join(map(str, lj)), modifier]
     text.extend(" ".join(map(str, p)) for p in system.xyz)
     path.write_text("\n".join(text) + "\n", encoding="ascii")
-    output = subprocess.check_output([executable(), "point", backend, path.name], cwd=folder, text=True)
-    (folder / (backend + ".txt")).write_text(output, encoding="ascii")
+
+
+def parse_point(output, atoms):
     rows = [line.split() for line in output.splitlines()]
     energy, = [float(r[1]) for r in rows if r[0] == "energy"]
-    def vectors(kind):
-        return [list(map(float, r[2:])) for r in rows if r[0] == kind]
-    forces, virial = vectors("force"), vectors("virial")
-    if len(forces) != len(system.xyz) or len(virial) != 3:
-        raise ValueError("incomplete single-point output")
+
+    def vectors(kind, count):
+        selected = [row for row in rows if row[0] == kind]
+        if len(selected) != count or any(len(row) != 5 or int(row[1]) != index
+                                         for index, row in enumerate(selected)):
+            raise ValueError(f"invalid single-point {kind} rows or indices")
+        return [list(map(float, row[2:])) for row in selected]
+
+    forces, virial = vectors("force", atoms), vectors("virial", 3)
+    if not math.isfinite(energy) or not all(math.isfinite(x) for row in forces + virial for x in row):
+        raise ValueError("nonfinite single-point output")
     return energy, forces, virial
+
+
+def point(folder, system, modifier, backend):
+    path = folder / "input.lj"
+    write_point(path, system, modifier)
+    output = subprocess.check_output([executable(), "point", backend, path.name], cwd=folder, text=True)
+    (folder / (backend + ".txt")).write_text(output, encoding="ascii")
+    return parse_point(output, len(system.xyz))

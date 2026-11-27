@@ -7,7 +7,10 @@ fn run() -> Result<(), String> {
         return nve::run(&args[1..]).map_err(|e| e.to_string());
     }
     let [op, backend, path] = args.as_slice() else {
-        return Err("usage: dynamol point <cpu|oracle|cuda-f64> <input.lj>".into());
+        return Err(
+            "usage: dynamol point <cpu|oracle|cuda-f64|cuda-tiled-f64|cuda-tiled-mixed> <input.lj>"
+                .into(),
+        );
     };
     if op != "point" {
         return Err(format!("unknown operation {op}"));
@@ -18,7 +21,15 @@ fn run() -> Result<(), String> {
         "oracle" => dynamol_oracle::evaluate,
         #[cfg(feature = "cuda")]
         "cuda-f64" => dynamol_cuda::evaluate_f64,
-        _ => return Err("expected cpu, oracle, or cuda-f64 (build with --features cuda)".into()),
+        #[cfg(feature = "cuda")]
+        "cuda-tiled-f64" => dynamol_cuda::evaluate_tiled_f64,
+        #[cfg(feature = "cuda")]
+        "cuda-tiled-mixed" => dynamol_cuda::evaluate_tiled_mixed,
+        _ => {
+            return Err(format!(
+                "unknown point backend {backend}; CUDA backends require --features cuda"
+            ));
+        }
     };
     let out = evaluate(cell, &positions, lj)?;
     println!("energy {:.17e}", out.energy);

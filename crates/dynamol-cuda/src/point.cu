@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 
@@ -6,6 +7,10 @@ template <typename T> struct DeviceBuffer {
     T* data = nullptr;
     cudaError_t allocate(size_t count) {
         return cudaMalloc(reinterpret_cast<void**>(&data), count * sizeof(T));
+    }
+    cudaError_t upload(const T* host, size_t count) {
+        cudaError_t status = allocate(count);
+        return status == cudaSuccess ? cudaMemcpy(data, host, count * sizeof(T), cudaMemcpyHostToDevice) : status;
     }
     cudaError_t release() {
         if (data == nullptr) return cudaSuccess;
@@ -32,6 +37,22 @@ __device__ void cartesian(const double* p, const double* v, double* r) {
 
 __device__ double norm2(const double* v) {
     return v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+}
+
+struct Interaction {
+    double energy;
+    double radial_factor;
+};
+
+__device__ Interaction lj_f64(const double* p, double r2) {
+    double r = sqrt(r2);
+    double ratio2 = p[6] * p[6] / r2;
+    double q = ratio2 * ratio2 * ratio2;
+    double u6 = 4.0 * p[7] * q;
+    double x = fmax(0.0, r - p[9]);
+    double energy = u6 * (q - 1.0) - p[12] - x * x * x * (p[10] / 3.0 + x * p[11] / 4.0);
+    double factor = 6.0 * u6 * (2.0 * q - 1.0) / r2 + x * x * (p[10] + x * p[11]) / r;
+    return {energy, factor};
 }
 
 __device__ void minimum_image(const double* p, const double* raw, double* best) {
@@ -77,13 +98,7 @@ __global__ void point_f64(const double* coordinates, int count, const double* p,
         if (!isfinite(r2)) { flag_error(flags, pair, 2, i, j); return; }
         if (r2 >= p[8] * p[8]) continue;
         if (r2 == 0.0) { flag_error(flags, pair, 1, i, j); return; }
-        double r = sqrt(r2);
-        double ratio2 = p[6] * p[6] / r2;
-        double q = ratio2 * ratio2 * ratio2;
-        double u6 = 4.0 * p[7] * q;
-        double x = fmax(0.0, r - p[9]);
-        double energy = u6 * (q - 1.0) - p[12] - x * x * x * (p[10] / 3.0 + x * p[11] / 4.0);
-        double factor = 6.0 * u6 * (2.0 * q - 1.0) / r2 + x * x * (p[10] + x * p[11]) / r;
+        auto [energy, factor] = lj_f64(p, r2);
         if (!isfinite(energy) || !isfinite(factor)) { flag_error(flags, pair, 2, i, j); return; }
         row[0] += 0.5 * energy;
         for (int k = 0; k < 3; ++k) {
@@ -126,6 +141,254 @@ extern "C" int dynamol_cuda_point_f64(const double* coordinates, int count, cons
     if (status == cudaSuccess) status = cudaMemcpy(pair, error_pair.data, 2 * sizeof(int), cudaMemcpyDeviceToHost);
     if (status == cudaSuccess && *flags == 0) status = cudaMemcpy(results, output.data, static_cast<size_t>(count) * 13 * sizeof(double), cudaMemcpyDeviceToHost);
     cudaError_t releases[] = {error_pair.release(), status_flags.release(), output.release(), potential.release(), positions.release()};
+    for (cudaError_t release : releases) {
+        if (status == cudaSuccess) status = release;
+    }
+    return static_cast<int>(status);
+}
+
+struct Neighbor {
+    unsigned cluster;
+    unsigned image;
+};
+
+struct NeighborRange {
+    unsigned first;
+    unsigned end;
+};
+
+struct TiledError {
+    unsigned flags;
+    unsigned reason;
+    int i;
+    int j;
+};
+
+static_assert(sizeof(Neighbor) == 8 && sizeof(NeighborRange) == 8 && sizeof(TiledError) == 16);
+static constexpr unsigned cluster_width = 4;
+static constexpr double force_scale = 4294967296.0;
+static constexpr double guard = 1.0e9;
+
+__device__ void tiled_error(TiledError* error, unsigned reason, int i, int j) {
+    if (atomicOr(&error->flags, reason) == 0) {
+        error->reason = reason;
+        error->i = i;
+        error->j = j;
+    }
+}
+
+__device__ bool accumulate_force(long long& sum, double force) {
+    // The caller has checked finiteness and |force| <= 1e9 before conversion.
+    long long delta = __double2ll_rn(force * force_scale);
+    if ((delta > 0 && sum > LLONG_MAX - delta) || (delta < 0 && sum < LLONG_MIN - delta)) {
+        return false;
+    }
+    sum += delta;
+    return true;
+}
+
+struct SplitFloat {
+    float leading;
+    float trailing;
+
+    __device__ static SplitFloat from_double(double value) {
+        const float rounded = static_cast<float>(value);
+        return {rounded, static_cast<float>(value - static_cast<double>(rounded))};
+    }
+
+    __device__ static SplitFloat normalize(float leading, float trailing) {
+        const float sum = leading + trailing;
+        return {sum, trailing - (sum - leading)};
+    }
+
+    __device__ SplitFloat operator*(SplitFloat other) const {
+        const float top = leading * other.leading;
+        const float residual = fmaf(leading, other.leading, -top)
+                               + (leading * other.trailing + trailing * other.leading);
+        return normalize(top, residual);
+    }
+
+    __device__ SplitFloat operator/(SplitFloat other) const {
+        const float top = leading / other.leading;
+        const float residual = fmaf(-top, other.leading, leading) + (trailing - top * other.trailing);
+        return normalize(top, residual / other.leading);
+    }
+};
+
+struct MixedPair {
+    float energy;
+    SplitFloat factor;
+    bool compensated;
+};
+
+struct MixedInteraction {
+    SplitFloat sigma2;
+    SplitFloat epsilon24;
+    float epsilon4;
+    float start;
+    float a;
+    float b;
+    float shift;
+
+    __device__ explicit MixedInteraction(const double* p)
+        : sigma2(SplitFloat::from_double(p[6] * p[6])), epsilon24(SplitFloat::from_double(24.0 * p[7])),
+          epsilon4(static_cast<float>(4.0 * p[7])),
+          start(static_cast<float>(p[9])), a(static_cast<float>(p[10])), b(static_cast<float>(p[11])),
+          shift(static_cast<float>(p[12])) {}
+
+    __device__ MixedPair evaluate(double distance2, float r2) const {
+        const float x = fmaxf(0.0f, sqrtf(r2) - start);
+        const float switch_energy = shift + x * x * x * (a / 3.0f + x * b / 4.0f);
+        const float switch_force = x * x * (a + x * b) * rsqrtf(r2);
+        if (r2 < sigma2.leading) {
+            // Strong repulsion amplifies early f32 rounding through (sigma/r)^12.
+            // Keep the residual in a second f32 until the Cartesian force is rounded.
+            const SplitFloat squared = SplitFloat::from_double(distance2);
+            const SplitFloat ratio = sigma2 / squared;
+            const SplitFloat q = ratio * ratio * ratio;
+            const float twice_q = 2.0f * q.leading;
+            const SplitFloat repulsive = SplitFloat::normalize(twice_q, 2.0f * q.trailing - 1.0f);
+            const SplitFloat factor = (epsilon24 * q * repulsive) / squared;
+            return {epsilon4 * q.leading * (q.leading - 1.0f) - switch_energy,
+                    SplitFloat::normalize(factor.leading, factor.trailing + switch_force), true};
+        }
+        const float ratio = sigma2.leading / r2;
+        const float q = ratio * ratio * ratio;
+        const float u6 = epsilon4 * q;
+        const float factor = (6.0f * u6) * (2.0f * q - 1.0f) / r2 + switch_force;
+        return {u6 * (q - 1.0f) - switch_energy, {factor, 0.0f}, false};
+    }
+};
+
+template <bool mixed>
+__global__ void tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
+                            const Neighbor* neighbors, const double* shifts, const double* p,
+                            unsigned first, unsigned end, double* output, TiledError* error) {
+    unsigned atom = first + blockIdx.x * blockDim.x + threadIdx.x;
+    if (atom >= end) return;
+    double* result = output + 13 * static_cast<size_t>(atom);
+    const int id = ids[atom];
+    if (id < 0) {
+        for (int k = 0; k < 13; ++k) result[k] = 0.0;
+        return;
+    }
+    const double* position = coordinates + 3 * static_cast<size_t>(atom);
+    const NeighborRange range = ranges[atom / cluster_width];
+    const double cutoff2 = p[8] * p[8];
+    const MixedInteraction mixed_lj(p);
+    double row[13] = {};
+    [[maybe_unused]] long long fixed[3] = {};
+    for (unsigned entry = range.first; entry < range.end; ++entry) {
+        const Neighbor neighbor = neighbors[entry];
+        const double* shift = shifts + 3 * neighbor.image;
+        const unsigned start = neighbor.cluster * cluster_width;
+        for (unsigned other = start; other < start + cluster_width; ++other) {
+            const int other_id = ids[other];
+            if (other_id < 0 || other == atom) continue;
+            const double* other_pos = coordinates + 3 * static_cast<size_t>(other);
+            double d[3];
+            for (int k = 0; k < 3; ++k) d[k] = (position[k] - other_pos[k]) - shift[k];
+            const double r2 = norm2(d);
+            if (!isfinite(r2)) { tiled_error(error, 2, id, other_id); return; }
+            if (r2 >= cutoff2) continue;
+            if (r2 == 0.0) { tiled_error(error, 1, min(id, other_id), max(id, other_id)); return; }
+            double energy, force[3];
+            if constexpr (mixed) {
+                // Check image and cutoff in f64, then round the short-range
+                // squared distance and displacement once for f32 arithmetic.
+                const float single_r2 = static_cast<float>(r2);
+                if (single_r2 == 0.0f || !isfinite(single_r2)) {
+                    tiled_error(error, 2, id, other_id);
+                    return;
+                }
+                const MixedPair pair = mixed_lj.evaluate(r2, single_r2);
+                energy = pair.energy;
+                for (int k = 0; k < 3; ++k) {
+                    force[k] = pair.compensated
+                        ? (pair.factor * SplitFloat::from_double(d[k])).leading
+                        : pair.factor.leading * static_cast<float>(d[k]);
+                }
+            } else {
+                const Interaction pair = lj_f64(p, r2);
+                energy = pair.energy;
+                for (int k = 0; k < 3; ++k) force[k] = pair.radial_factor * d[k];
+            }
+            row[0] += 0.5 * energy;
+            for (int k = 0; k < 3; ++k) {
+                const double component = force[k];
+                if (!isfinite(component) || fabs(component) > guard) {
+                    tiled_error(error, 4, min(id, other_id), max(id, other_id));
+                    return;
+                }
+                if constexpr (mixed) {
+                    if (!accumulate_force(fixed[k], component)) {
+                        tiled_error(error, 8, id, other_id);
+                        return;
+                    }
+                } else {
+                    row[1 + k] += component;
+                }
+                // Two directions per physical pair. The pair virial itself is -1/2 r ⊗ F.
+                for (int a = 0; a < 3; ++a) row[4 + 3 * a + k] -= 0.25 * d[a] * component;
+            }
+        }
+    }
+    if constexpr (mixed) {
+        for (int k = 0; k < 3; ++k) row[1 + k] = static_cast<double>(fixed[k]) / force_scale;
+    }
+    for (int k = 0; k < 13; ++k) {
+        if (!isfinite(row[k])) { tiled_error(error, 2, id, id); return; }
+        result[k] = row[k];
+    }
+}
+
+extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
+                                       unsigned clusters, const Neighbor* neighbors, unsigned neighbor_count,
+                                       const double* shifts, const double* parameters, unsigned mixed,
+                                       double* results, TiledError* error) {
+    DeviceBuffer<double> positions, images, potential, output;
+    DeviceBuffer<int> stable_ids;
+    DeviceBuffer<NeighborRange> candidate_ranges;
+    DeviceBuffer<Neighbor> candidate_neighbors;
+    DeviceBuffer<TiledError> device_error;
+    const size_t slots = static_cast<size_t>(clusters) * cluster_width;
+    cudaError_t status = cudaSetDevice(0);
+    if (status == cudaSuccess) status = positions.upload(coordinates, slots * 3);
+    if (status == cudaSuccess) status = stable_ids.upload(ids, slots);
+    if (status == cudaSuccess) status = candidate_ranges.upload(ranges, clusters);
+    if (status == cudaSuccess) status = candidate_neighbors.upload(neighbors, neighbor_count);
+    if (status == cudaSuccess) status = images.upload(shifts, 27 * 3);
+    if (status == cudaSuccess) status = potential.upload(parameters, 13);
+    if (status == cudaSuccess) status = output.allocate(slots * 13);
+    if (status == cudaSuccess) status = device_error.allocate(1);
+    if (status == cudaSuccess) status = cudaMemset(device_error.data, 0, sizeof(TiledError));
+
+    // Split single-point work into bounded launches for desktop display GPUs.
+    constexpr unsigned neighbors_per_launch = (8u * 1024u * 1024u) / (cluster_width * cluster_width);
+    for (unsigned begin = 0; status == cudaSuccess && begin < clusters;) {
+        unsigned end = begin;
+        unsigned visits = 0;
+        for (; end < clusters; ++end) {
+            const unsigned next = ranges[end].end - ranges[end].first;
+            if (next > neighbors_per_launch - visits) break;
+            visits += next;
+        }
+        if (begin == end) { status = cudaErrorInvalidConfiguration; break; }
+        const unsigned first_slot = begin * cluster_width, end_slot = end * cluster_width;
+        const unsigned blocks = (end_slot - first_slot + 127) / 128;
+        auto kernel = mixed ? tiled_point<true> : tiled_point<false>;
+        kernel<<<blocks, 128>>>(positions.data, stable_ids.data, candidate_ranges.data, candidate_neighbors.data,
+                                images.data, potential.data, first_slot, end_slot, output.data, device_error.data);
+        status = cudaGetLastError();
+        if (status == cudaSuccess) status = cudaMemcpy(error, device_error.data, sizeof(TiledError), cudaMemcpyDeviceToHost);
+        if (status == cudaSuccess && error->flags != 0) break;
+        begin = end;
+    }
+    if (status == cudaSuccess && error->flags == 0) {
+        status = cudaMemcpy(results, output.data, slots * 13 * sizeof(double), cudaMemcpyDeviceToHost);
+    }
+    cudaError_t releases[] = {device_error.release(), output.release(), potential.release(), images.release(),
+                              candidate_neighbors.release(), candidate_ranges.release(), stable_ids.release(), positions.release()};
     for (cudaError_t release : releases) {
         if (status == cudaSuccess) status = release;
     }

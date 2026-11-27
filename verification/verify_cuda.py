@@ -1,8 +1,5 @@
-"""Small-system diagnostics for the isolated f64 CUDA prototype.
-
-This report does not adjudicate the M1 10K/100K, mixed-precision, trajectory,
-or performance gates. It leaves the current frozen M0 acceptance untouched.
-"""
+"""Small-system analytical diagnostics for the f64 CUDA single-point paths."""
+import argparse
 from decimal import Decimal, localcontext
 import hashlib
 import json
@@ -35,21 +32,20 @@ def metrics(value, reference_value):
     }
 
 
-def case(run, name, mode):
+def case(run, name, mode, backend):
     system = fixture(name)
     folder = run / f"{name}_{mode}"
     folder.mkdir()
     modifier = "switch 0.8" if mode == "switch" else mode
-    gpu = point(folder, system, modifier, "cuda-f64")
-    output_hashes = [hashlib.sha256((folder / "cuda-f64.txt").read_bytes()).hexdigest()]
+    gpu = point(folder, system, modifier, backend)
+    first = (folder / f"{backend}.txt").read_text(encoding="ascii").encode("ascii")
+    output_hashes = [hashlib.sha256(first).hexdigest()]
     for repeat in (2, 3):
-        output = subprocess.check_output([executable(), "point", "cuda-f64", "input.lj"],
+        output = subprocess.check_output([executable(), "point", backend, "input.lj"],
                                          cwd=folder)
-        (folder / f"cuda-f64-repeat-{repeat}.txt").write_bytes(output)
+        (folder / f"{backend}-repeat-{repeat}.txt").write_bytes(output)
         # point() normalizes native newlines before retaining its first output.
         normalized = output.decode("ascii").replace("\r\n", "\n").encode("ascii")
-        first = (folder / "cuda-f64.txt").read_text(encoding="ascii").encode("ascii")
-        output_hashes[0] = hashlib.sha256(first).hexdigest()
         output_hashes.append(hashlib.sha256(normalized).hexdigest())
     comparisons = {backend: metrics(gpu, point(folder, system, modifier, backend))
                    for backend in ("cpu", "oracle")}
@@ -75,7 +71,7 @@ def case(run, name, mode):
             "three_static_output_sha256": output_hashes, "passed": passed}
 
 
-def failures(run):
+def failures(run, backend):
     rows = []
     for name, radius, expected in (("overlap", 0.0, "ERR_OVERLAP"),
                                    ("near_pair", 0.04, "ERR_FORCE_OVERFLOW")):
@@ -84,7 +80,7 @@ def failures(run):
         path = folder / "input.lj"
         path.write_text(f"3 3 3 0 0 0\n0.34 0.997 1\nplain\n0 0 0\n{radius} 0 0\n",
                         encoding="ascii")
-        process = subprocess.run([executable(), "point", "cuda-f64", path.name],
+        process = subprocess.run([executable(), "point", backend, path.name],
                                  cwd=folder, capture_output=True, text=True)
         (folder / "stdout.txt").write_text(process.stdout, encoding="ascii")
         (folder / "stderr.txt").write_text(process.stderr, encoding="ascii")
@@ -96,20 +92,23 @@ def failures(run):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("cuda-f64", "cuda-tiled-f64"), default="cuda-f64")
+    args = parser.parse_args()
     RUNS.mkdir(parents=True, exist_ok=True)
-    run = Path(tempfile.mkdtemp(prefix="cuda-f64-", dir=RUNS))
+    run = Path(tempfile.mkdtemp(prefix=args.backend + "-", dir=RUNS))
     with localcontext() as context:
         context.prec = 65
-        cases = [case(run, name, mode)
+        cases = [case(run, name, mode, args.backend)
                  for name in ("S0_DIMER", "S1_ORTHO_64", "S2_TRICLINIC_256", "S3_TRICLINIC_512")
                  for mode in ("plain", "shift", "switch")]
-    safety = failures(run)
-    report = {"scope": "isolated small-system f64 CUDA prototype", "run": str(run),
+    safety = failures(run, args.backend)
+    report = {"scope": "isolated small-system f64 CUDA prototype", "run": str(run), "backend": args.backend,
               "executable_sha256": hashlib.sha256(executable().read_bytes()).hexdigest(),
               "source_sha256": source_manifest(),
               "cases": cases, "safety": safety,
               "m0_acceptance": "unaccepted; original G1 and OPEN ledger remain authoritative",
-              "m1_acceptance": "not assessed; no 10K/100K, mixed precision or trajectory gates run",
+              "m1_acceptance": "not assessed by this small-system report",
               "passed": all(row["passed"] for row in cases + safety)}
     output = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
     (run / "report.json").write_text(output, encoding="utf-8")
