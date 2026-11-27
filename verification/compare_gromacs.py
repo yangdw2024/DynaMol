@@ -119,7 +119,7 @@ def compare(exe,folder,name,modifier,local,backend="cpu"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gmx",default="gmx")
-    parser.add_argument("--backend", choices=("cpu", "oracle"), default="cpu")
+    parser.add_argument("--backend", choices=("cpu", "oracle", "cuda-f64"), default="cpu")
     args = parser.parse_args()
     path = shutil.which(args.gmx)
     if path is None:

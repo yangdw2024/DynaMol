@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+cuda = ["dep:dynamol-cuda"]
+
 [[bin]]
 name = "dynamol"
 path = "src/main.rs"
@@ -12,3 +15,4 @@ path = "src/main.rs"
 dynamol-core = { path = "../dynamol-core" }
 dynamol-cpu = { path = "../dynamol-cpu" }
 dynamol-oracle = { path = "../dynamol-oracle" }
+dynamol-cuda = { path = "../dynamol-cuda", optional = true }

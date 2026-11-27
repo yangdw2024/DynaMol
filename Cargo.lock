@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "dynamol-core",
  "dynamol-cpu",
+ "dynamol-cuda",
  "dynamol-oracle",
 ]
 
@@ -20,6 +21,15 @@ name = "dynamol-cpu"
 version = "0.1.0"
 dependencies = [
  "dynamol-core",
+]
+
+[[package]]
+name = "dynamol-cuda"
+version = "0.1.0"
+dependencies = [
+ "dynamol-core",
+ "dynamol-cpu",
+ "dynamol-oracle",
 ]
 
 [[package]]
