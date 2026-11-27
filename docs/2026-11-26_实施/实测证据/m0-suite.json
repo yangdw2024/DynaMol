@@ -1,0 +1,590 @@
+{
+  "stage": "M0",
+  "started_utc": "2026-11-27T03:53:35.999184+00:00",
+  "run": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey",
+  "source_sha256": {
+    ".cargo\\config.toml": "9b10a4d0b8be18273018e2cc300412f61ce6dd312ddc953127563827e03bf4e8",
+    "ACCEPTANCE_CRITERIA.md": "d30168e096088b7172c63d1947254a36ee071bb705d97738f877a165b05c722e",
+    "AGENTS.md": "b2d1b3203a81ba962a58dd561b4d5765e17f8275f671f210390a891cb920cb1f",
+    "Cargo.lock": "606edd633ba39e8874830ea06fbec7163932eaa94f121af8fde8a0caf3970e1e",
+    "Cargo.toml": "1beab694d00a8539ee032f792792030a531847db62466f27cf5451577c978921",
+    "crates\\dynamol-cli\\Cargo.toml": "e5a65f751add93677844f5e5a349be8334925144c900562ef4a69c152f1dc017",
+    "crates\\dynamol-cli\\src\\lib.rs": "183b4ce06668f07e2d667f0722a81d6e9398053863a216f05b67db699080db25",
+    "crates\\dynamol-cli\\src\\main.rs": "3a2835330a826175454312d7d8dbfbafa85ab7b08042fd34ff54337fe3f0af20",
+    "crates\\dynamol-cli\\src\\nve.rs": "b8ac902083618e5fda35b0dc7098e72325dd247fb61021d0792549cc5d466bbb",
+    "crates\\dynamol-core\\Cargo.toml": "b6ea67380164b46a04ceaaa84bed30ba6f80986c2b4daa76496de364df9c4ed0",
+    "crates\\dynamol-core\\src\\lib.rs": "394a1b9fa116a70439f919ef4c8af81b1585255506e72aeae0da57b20eb10879",
+    "crates\\dynamol-cpu\\Cargo.toml": "f38f1f5bab965ea216e63010f8baff3ea1d9ead446717cdd5bc605fef1cd6a17",
+    "crates\\dynamol-cpu\\src\\lib.rs": "61d74b4b9233f6a7febe1d8e5a6d68ecc2131040f0a2bdeb3e37bec22c3fa756",
+    "crates\\dynamol-cpu\\src\\nve.rs": "22b8f1c270ba19289ffc01f069721e5fccf1d466fd7361d811214e4bc5ab3dfe",
+    "crates\\dynamol-oracle\\Cargo.toml": "df53e38cc6dece1a704089ccd942ed196eab407ffe87c1b952c08c4ce2976279",
+    "crates\\dynamol-oracle\\src\\lib.rs": "4d10cd28a963b8596df1497deee2e9b3b31647cd7bf747ed09add7192b8fcb58",
+    "FAILURE_LEDGER.md": "ca71d25f19052723e0329685730b28c50cee0a7e24f2970a69a137b02b2b8e1f",
+    "PHYSICS_SPEC.md": "0fe30e6473cca348d61306bf044f9c735f98b5e370dcf9e95c8eed87a1c48a25",
+    "scripts\\enter-build.ps1": "09e1a69a978ff36d8fbb7be23174f19db0893b16d2160118f800712594f5fcda",
+    "scripts\\restore-candidate.ps1": "1b09f0e6459ec4d55258ab2158952447c668d25c234d8a602217277eb36af701",
+    "scripts\\verify.ps1": "1955338c9a8bb4b9d0a6bda547065b7d9e96245351f5b3657b12bd102bda143e",
+    "verification\\audit_gromacs_inputs.py": "a9038cbb87b68549a12c71ec2255f738d642d364d80b8330135cd595445f3e3d",
+    "verification\\bound_fd_reference.py": "6f79e677dd325f7bf22b2ff186e5b46018ac237ec67856af1a335cb672a54fb6",
+    "verification\\build-gmx-double.sh": "ebeace432c7dd62394a3fa88dcd6b87b43b1e5b647fae0ca3502df6b4d7eee1a",
+    "verification\\Cargo.toml": "c6748690e6b1602df9397386af28d3df3438c4f3a4c9d5e1baaf69a28658adcb",
+    "verification\\check-storage.ps1": "f47d8e06da9e8b276d36675ee20cf87e9ddd0c39e8e9cd8ebb885060ba23b4ee",
+    "verification\\check_lj_reference.py": "a35ed8bbb9d8a2dd50f22e0b1e52430265a8f0d4555c65668609752a86626c5a",
+    "verification\\check_nve_frames.py": "eeae25062431f8d8bc7a615426b3c44f5f368be22b42fda64893c508d2e0f18e",
+    "verification\\compare_gromacs.py": "4e3bd39c3bf3aff6e51ea63f09931baeb8d32e5a6e0f73c23a86b86c4d42c5d1",
+    "verification\\compare_nve_steps.py": "5d04c08f829194aa0a7e80d16059757f9c8a255531ab20d730fa862c6002e650",
+    "verification\\cuda-smoke\\add.cu": "74a8213fcf4de2e8a8da950fbf978da3c6b7c928fe86cc28663b522bba1cc853",
+    "verification\\cuda-smoke\\main.rs": "d2fb7ce57aa455e94e797b591d27b45aff652fa134eb6b755b7782a0fddab6b8",
+    "verification\\cuda-smoke\\run.ps1": "9d21a17ed481a2f7cf3e84076cb43c08157283048fd657a2985a29a775b3368b",
+    "verification\\diagnose_s2.py": "5fd759b186913306bf356211b89db7cf66c482e2cc2389508482939afd87d043",
+    "verification\\export_audit.py": "6ef205bceffdb9a0364475ee455a5c189e163cf5a469ee12b4fd8a6a3cb68caa",
+    "verification\\fixtures\\repulsive_pair.lj": "db89d741f0d6ef8fc121f7f7fe4321934f4ca216161f06de5124bc61598d64e8",
+    "verification\\fixtures.py": "495bb983208a0d28ca9fc80616f8d339399e8decbfbf0022c4443d66b2574423",
+    "verification\\prepare_nve.py": "81697116f1173d98e2226fceb2b53e35709cbc7891300dd0ab4aa73bb073c89b",
+    "verification\\prove_s2_stencil.py": "1e253fd55784aad4d6791cd113a2e41645ab24109dd5fd2dc6bc587db01b679a",
+    "verification\\run_suite.py": "f1c3490ba19785ca2622f19bd068251231459ef39755d7a8533fafedd1595ca9",
+    "verification\\src\\bin\\native-stencil.rs": "6b3032a450a479402b58e826bfbbea280b234823f3c77d14dc88ed52de140b8e",
+    "verification\\src\\bin\\pair-forces.rs": "cd20500bf57efaa129edcbca3bad590ca7da82bae1ae4d3c67e1dd9afda196bd",
+    "verification\\study_fd_reference.py": "6cf11de1b38cd37944d33a5d80397ca893b764041a9e75943d6c6113c2b5fe6e",
+    "verification\\tests\\nve.rs": "5e3ad3d32abcafe5929816afb88407c3b74b5c71bcecbf9f64bba0b569663568",
+    "verification\\tests\\single_point.rs": "d103579486c1829aaf48504d658fb784e2b5b183282ae651bc8c375d33246a21",
+    "verification\\tests\\test_input_audit.py": "0417fa90043b350b23fdb269f123bc48404f0a765f1a62942587a8dd20c995bc",
+    "verification\\trace_force_rounding.py": "5ff1acaba7ae4d53f0ab64a33024a658c7accd712a3981868ef4310946b2a44e",
+    "verification\\verify_l1.py": "7fbb7640f8eb882090b5edba9ca76c0a2dbdc5b7ce56024f1445ca49c824f1d0",
+    "verification\\verify_nve.py": "340bc6f0c4206ecd98a443d86ff9f8a8eaa04850ca0aec753ec11e98a115920f"
+  },
+  "checks": [
+    {
+      "name": "build",
+      "command": [
+        "cargo",
+        "build",
+        "--workspace",
+        "--release",
+        "--locked",
+        "--offline"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\build.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\build.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-build",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x0000000256a2e2f0",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-build.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-build.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-build.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "rust-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--release",
+        "--locked",
+        "--offline",
+        "--",
+        "--nocapture"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\rust-tests.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\rust-tests.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-rust-tests",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a2f478",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-rust-tests.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-rust-tests.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-rust-tests.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--release",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\clippy.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\clippy.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-clippy",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a32d28",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-clippy.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-clippy.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-clippy.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "format",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\format.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\format.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-format",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a33b68",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-format.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-format.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-format.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "python-tests",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "verification/tests",
+        "-p",
+        "test_*.py"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\python-tests.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\python-tests.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-python-tests",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a34740",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-python-tests.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-python-tests.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-python-tests.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "cuda-smoke",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/cuda-smoke/run.ps1"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\cuda-smoke.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\cuda-smoke.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-cuda-smoke",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a35450",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-cuda-smoke.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-cuda-smoke.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-cuda-smoke.stderr",
+      "exit_code": 1,
+      "status": "FAIL"
+    },
+    {
+      "name": "g1-original",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/verify_l1.py"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g1-original.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g1-original.stderr",
+      "exit_code": 1,
+      "status": "FAIL",
+      "reported_passed": false
+    },
+    {
+      "name": "storage-g1-original",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a48bc8",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g1-original.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g1-original.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g1-original.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "analytical-reference",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/check_lj_reference.py"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\analytical-reference.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\analytical-reference.stderr",
+      "exit_code": 0,
+      "status": "PASS",
+      "reported_passed": true
+    },
+    {
+      "name": "storage-analytical-reference",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a4be78",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-analytical-reference.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-analytical-reference.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-analytical-reference.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-fd-proposal",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a50c28",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-proposal.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-proposal.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-proposal.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-fd-bound",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a51c98",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-bound.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-bound.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-fd-bound.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "g2-cpu",
+      "command": [
+        "wsl.exe",
+        "-d",
+        "Ubuntu",
+        "--cd",
+        "/mnt/e/YDW/DynaMol",
+        "--exec",
+        "env",
+        "CARGO_TARGET_DIR=/mnt/e/YDW/DynaMol/.cache/cargo_target",
+        "TMPDIR=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "TEMP=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "TMP=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "CUDA_CACHE_PATH=/mnt/e/YDW/DynaMol/.cache/nv_compute",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "PYTHONIOENCODING=utf-8",
+        "DYNAMOL_EXECUTABLE=/mnt/e/YDW/DynaMol/.cache/cargo_target/release/dynamol.exe",
+        "python3",
+        "-B",
+        "verification/compare_gromacs.py",
+        "--gmx",
+        "/mnt/e/YDW/DynaMol/.cache/gromacs-2026.3-double/build/bin/gmx_d",
+        "--backend",
+        "cpu"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g2-cpu.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g2-cpu.stderr",
+      "exit_code": 0,
+      "status": "PASS",
+      "reported_passed": true
+    },
+    {
+      "name": "storage-g2-cpu",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a53810",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-cpu.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-cpu.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-cpu.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "g2-oracle",
+      "command": [
+        "wsl.exe",
+        "-d",
+        "Ubuntu",
+        "--cd",
+        "/mnt/e/YDW/DynaMol",
+        "--exec",
+        "env",
+        "CARGO_TARGET_DIR=/mnt/e/YDW/DynaMol/.cache/cargo_target",
+        "TMPDIR=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "TEMP=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "TMP=/mnt/e/YDW/DynaMol/.cache/tmp",
+        "CUDA_CACHE_PATH=/mnt/e/YDW/DynaMol/.cache/nv_compute",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "PYTHONIOENCODING=utf-8",
+        "DYNAMOL_EXECUTABLE=/mnt/e/YDW/DynaMol/.cache/cargo_target/release/dynamol.exe",
+        "python3",
+        "-B",
+        "verification/compare_gromacs.py",
+        "--gmx",
+        "/mnt/e/YDW/DynaMol/.cache/gromacs-2026.3-double/build/bin/gmx_d",
+        "--backend",
+        "oracle"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g2-oracle.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g2-oracle.stderr",
+      "exit_code": 0,
+      "status": "PASS",
+      "reported_passed": true
+    },
+    {
+      "name": "storage-g2-oracle",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a5c6b0",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-oracle.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-oracle.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g2-oracle.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "g3",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/verify_nve.py",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\g3-equil-01"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g3.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g3.stderr",
+      "exit_code": 0,
+      "status": "PASS",
+      "reported_passed": true
+    },
+    {
+      "name": "storage-g3",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a635c0",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3.stderr",
+      "exit_code": 1,
+      "status": "FAIL"
+    },
+    {
+      "name": "g3-frame-replay",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/check_nve_frames.py",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g3.stdout",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\g3-equil-01"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g3-frame-replay.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\g3-frame-replay.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "storage-g3-frame-replay",
+      "command": [
+        "C:\\Users\\Administrator\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE",
+        "-NoProfile",
+        "-File",
+        "verification/check-storage.ps1",
+        "-StartUsn",
+        "0x256a73080",
+        "-JournalId",
+        "0x01dccd4de0f22cac",
+        "-EvidenceCsv",
+        "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3-frame-replay.usn.csv"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3-frame-replay.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\storage-g3-frame-replay.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "failure-ledger",
+      "status": "BLOCKED",
+      "open_entries": [
+        {
+          "id": "FL-002",
+          "module": "M0-G1 / 力中心差分",
+          "summary": "固定步长下的截断误差与 f64 总势能量化"
+        },
+        {
+          "id": "FL-003",
+          "module": "M0-G1 / 后端绝对力差",
+          "summary": "S2 强排斥差已数值修正，独立审计闭环待完成"
+        }
+      ]
+    },
+    {
+      "name": "source-stability",
+      "status": "PASS"
+    }
+  ],
+  "diagnostics": [
+    {
+      "name": "fd-proposal",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/study_fd_reference.py"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\fd-proposal.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\fd-proposal.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    },
+    {
+      "name": "fd-bound",
+      "command": [
+        "D:\\YDW\\Trae_Gromacs\\miniconda3\\python.exe",
+        "-B",
+        "verification/bound_fd_reference.py"
+      ],
+      "stdout": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\fd-bound.stdout",
+      "stderr": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\fd-bound.stderr",
+      "exit_code": 0,
+      "status": "PASS"
+    }
+  ],
+  "storage_scope": "C: USN intervals retained; known artifact names checked; no process attribution",
+  "git_head": "37ecffa1ecd6d4059642267e14c26a005d309650",
+  "executable_sha256": "e845aabe93833a2301d42b820e0d4a6930dc2c18b1f11e0258cb9ec388d31f3a",
+  "status": "FAIL",
+  "passed": false,
+  "finished_utc": "2026-11-27T03:55:12.527071+00:00"
+}

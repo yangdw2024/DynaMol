@@ -1,0 +1,69 @@
+{
+  "main_branch": "candidate/m0",
+  "measured_main_git_head": "37ecffa1ecd6d4059642267e14c26a005d309650",
+  "prototype_branch": "prototype/m1",
+  "prototype_worktree": "E:\\YDW\\DynaMol\\.cache\\worktrees\\m1",
+  "m0_report": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-suite-35cv9jey\\report.json",
+  "m0_status": "FAIL",
+  "m0_nonpassing_checks": [
+    {
+      "name": "storage-cuda-smoke",
+      "status": "FAIL"
+    },
+    {
+      "name": "g1-original",
+      "status": "FAIL"
+    },
+    {
+      "name": "storage-g3",
+      "status": "FAIL"
+    },
+    {
+      "name": "failure-ledger",
+      "status": "BLOCKED"
+    }
+  ],
+  "m1_diagnostics": "E:\\YDW\\DynaMol\\.cache\\worktrees\\m1\\.cache\\runs\\cuda-f64-chfrrfnb\\report.json",
+  "m1_cases": 12,
+  "m1_passed_small_system_diagnostics": true,
+  "m1_gromacs_cases": 6,
+  "m1_binary_sha256": "f3fa6467c2cfeab8d0c439939e7ef46d069a86b40bcd7aa14c18802a89f260a5",
+  "formal_milestones": {
+    "M0": "UNACCEPTED",
+    "M1": "UNACCEPTED"
+  },
+  "independent_physics_audit": "BLOCKED: account login required, no qualified opinion received",
+  "read_only_real_input_audit": {
+    "status": "REQUIRES_REVIEW",
+    "atoms": 158023,
+    "net_charge_e": "-0.00003481",
+    "current_source_hashes_equal": true
+  },
+  "rollback": {
+    "snapshot": "E:\\YDW\\DynaMol\\.cache\\runs\\implementation-20261127T032350Z",
+    "candidate": "E:\\YDW\\DynaMol\\.cache\\runs\\implementation-20261127T032350Z\\restore-check",
+    "files": 46,
+    "all_sha256_equal": true,
+    "originals_overwritten": false
+  },
+  "m0_audit_export": {
+    "request": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-audit-qhiaao_c\\request.json",
+    "archive": "E:\\YDW\\DynaMol\\.cache\\runs\\m0-audit-qhiaao_c\\m0-audit.zip",
+    "sha256": "29d1b82ccd3a67e523c56121f9b71d54012893487fdee2aafc599f92f0176aad"
+  },
+  "raw_evidence_archive": {
+    "path": "E:\\YDW\\DynaMol\\.cache\\runs\\implementation-20261127T032350Z\\review-and-raw-evidence.zip",
+    "bytes": 12655134,
+    "sha256": "5a00b8a76fbbbf58145b2f27462c35d83b844ff2be7b4e1a48382a7ca42434d4",
+    "files": 688,
+    "crc_and_entry_sha256_checked": true
+  },
+  "measured_prototype_git_head": "9823ccc2a16adc30b4a53266682035afc8dceec1",
+  "restore_runtime_tests": {
+    "command": "cargo test --workspace --release --locked --offline -- --nocapture",
+    "exit_code": 0,
+    "rust_tests": 7,
+    "candidate": "E:\\YDW\\DynaMol\\.cache\\runs\\implementation-20261127T032350Z\\restore-check",
+    "evidence_scope": "Actual terminal execution; source restored into a new candidate and all 46 hashes verified"
+  }
+}
