@@ -1,3 +1,4 @@
+use dynamol_core::Vec3;
 use dynamol_cpu::nve::Nve;
 use std::{
     fs,
@@ -5,7 +6,29 @@ use std::{
     path::Path,
 };
 
-fn frames(w: &mut impl Write, step: usize, time: f64, system: &Nve) -> std::io::Result<()> {
+fn frame_row(
+    w: &mut impl Write,
+    step: usize,
+    time: f64,
+    i: usize,
+    position: Vec3,
+    image: [i64; 3],
+    velocity: Vec3,
+) -> std::io::Result<()> {
+    write!(w, "{step}\t{time:.17e}\t{i}")?;
+    for x in position {
+        write!(w, "\t{x:.17e}")?;
+    }
+    for x in image {
+        write!(w, "\t{x}")?;
+    }
+    for x in velocity {
+        write!(w, "\t{x:.17e}")?;
+    }
+    writeln!(w)
+}
+
+fn cpu_frames(w: &mut impl Write, step: usize, time: f64, system: &Nve) -> std::io::Result<()> {
     let cell = system.cell();
     for (i, (r, v)) in system
         .positions()
@@ -16,25 +39,98 @@ fn frames(w: &mut impl Write, step: usize, time: f64, system: &Nve) -> std::io::
         let s = cell.fractional(*r);
         let n = s.map(|x| x.floor() as i64);
         let wrapped = cell.cartesian(std::array::from_fn(|k| s[k] - n[k] as f64));
-        write!(w, "{step}\t{time:.17e}\t{i}")?;
-        for x in wrapped {
-            write!(w, "\t{x:.17e}")?
-        }
-        for x in n {
-            write!(w, "\t{x}")?
-        }
-        for x in v {
-            write!(w, "\t{x:.17e}")?
-        }
-        writeln!(w)?;
+        frame_row(w, step, time, i, wrapped, n, *v)?;
     }
     Ok(())
 }
 
+enum Backend {
+    Cpu,
+    #[cfg(feature = "cuda")]
+    Cuda(dynamol_cuda::nve::Precision),
+}
+
+struct Outputs<'a> {
+    root: &'a Path,
+    thermo: BufWriter<fs::File>,
+    trajectory: BufWriter<fs::File>,
+}
+
+impl<'a> Outputs<'a> {
+    fn open(root: &'a Path) -> std::io::Result<Self> {
+        fs::create_dir(root)?;
+        let mut thermo = BufWriter::new(fs::File::create(root.join("thermo.tsv"))?);
+        let mut trajectory = BufWriter::new(fs::File::create(root.join("frames.tsv"))?);
+        writeln!(thermo, "step\ttime_ps\tU\tK\tE\tPx\tPy\tPz")?;
+        writeln!(
+            trajectory,
+            "step\ttime_ps\tatom\tx_nm\ty_nm\tz_nm\tnx\tny\tnz\tvx\tvy\tvz"
+        )?;
+        Ok(Self {
+            root,
+            thermo,
+            trajectory,
+        })
+    }
+
+    fn record(
+        &mut self,
+        step: usize,
+        time: f64,
+        u: f64,
+        k: f64,
+        [px, py, pz]: Vec3,
+    ) -> std::io::Result<()> {
+        let e = u + k;
+        writeln!(
+            self.thermo,
+            "{step}\t{time:.17e}\t{u:.17e}\t{k:.17e}\t{e:.17e}\t{px:.17e}\t{py:.17e}\t{pz:.17e}"
+        )
+    }
+
+    fn complete(mut self, dt: f64, steps: usize) -> std::io::Result<()> {
+        self.trajectory.flush()?;
+        self.thermo.flush()?;
+        fs::write(
+            self.root.join("complete.txt"),
+            format!("steps={steps}\ndt_ps={dt:.17e}\n"),
+        )
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, args) = match args {
+        [flag, remaining @ ..] if flag == "--deterministic" || flag == "--cuda-f64" => {
+            #[cfg(feature = "cuda")]
+            {
+                let precision = if flag == "--deterministic" {
+                    dynamol_cuda::nve::Precision::Mixed
+                } else {
+                    dynamol_cuda::nve::Precision::F64
+                };
+                (Backend::Cuda(precision), remaining)
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                let _ = remaining;
+                return Err("CUDA NVE requires building with --features cuda".into());
+            }
+        }
+        _ => (Backend::Cpu, args),
+    };
+    let (stride, args) = match args {
+        [flag, stride, remaining @ ..] if flag == "--frames-every" => {
+            let stride: usize = stride.parse()?;
+            if stride == 0 {
+                return Err("frame stride must be positive".into());
+            }
+            (Some(stride), remaining)
+        }
+        _ => (None, args),
+    };
     let [geom, vel, dt, steps, output] = args else {
         return Err(
-            "usage: dynamol nve <geometry.lj> <mass-velocities> <dt_ps> <steps> <new-output-dir>"
+            "usage: dynamol nve [--deterministic|--cuda-f64] [--frames-every N] <geometry.lj> <mass-velocities> <dt_ps> <steps> <new-output-dir>"
                 .into(),
         );
     };
@@ -61,41 +157,131 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         masses.push(*mass);
         velocities.push([*x, *y, *z]);
     }
-    let mut system = Nve::new(cell, lj, positions, masses, velocities)?;
     let root = Path::new(output);
-    fs::create_dir(root)?;
-    let mut thermo = BufWriter::new(fs::File::create(root.join("thermo.tsv"))?);
-    let mut trajectory = BufWriter::new(fs::File::create(root.join("frames.tsv"))?);
-    writeln!(thermo, "step\ttime_ps\tU\tK\tE\tPx\tPy\tPz")?;
-    writeln!(
-        trajectory,
-        "step\ttime_ps\tatom\tx_nm\ty_nm\tz_nm\tnx\tny\tnz\tvx\tvy\tvz"
-    )?;
+    let stride = stride.unwrap_or((steps / 10).max(1));
+    let mut system = match backend {
+        Backend::Cpu => Nve::new(cell, lj, positions, masses, velocities)?,
+        #[cfg(feature = "cuda")]
+        Backend::Cuda(precision) => {
+            let gpu =
+                dynamol_cuda::nve::Nve::new(cell, lj, &positions, &masses, &velocities, precision)?;
+            return run_cuda(gpu, root, dt, steps, stride);
+        }
+    };
+    let mut outputs = Outputs::open(root)?;
     for step in 0..=steps {
         if step > 0 {
             system
                 .advance(dt)
                 .map_err(|e| format!("step {step}: {e}"))?;
         }
-        let s = system.sample()?;
+        let sample = system.sample()?;
         let time = step as f64 * dt;
-        let [x, y, z] = s.momentum;
-        writeln!(
-            thermo,
-            "{step}\t{time:.17e}\t{:.17e}\t{:.17e}\t{:.17e}\t{x:.17e}\t{y:.17e}\t{z:.17e}",
-            s.potential,
-            s.kinetic,
-            s.potential + s.kinetic
+        outputs.record(
+            step,
+            time,
+            sample.potential,
+            sample.kinetic,
+            sample.momentum,
         )?;
-        if step % ((steps / 10).max(1)) == 0 || step == steps {
-            frames(&mut trajectory, step, time, &system)?
+        if step % stride == 0 || step == steps {
+            cpu_frames(&mut outputs.trajectory, step, time, &system)?;
         }
     }
-    trajectory.flush()?;
-    thermo.flush()?;
+    outputs.complete(dt, steps)?;
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn run_cuda(
+    mut system: dynamol_cuda::nve::Nve,
+    root: &Path,
+    dt: f64,
+    steps: usize,
+    stride: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use dynamol_cuda::nve::{BATCH_STEPS, Snapshot};
+
+    fn write_snapshot(
+        w: &mut impl Write,
+        step: usize,
+        dt: f64,
+        frame: &Snapshot,
+    ) -> std::io::Result<()> {
+        let atoms = frame
+            .positions
+            .iter()
+            .zip(frame.images.iter().zip(&frame.velocities));
+        for (i, (&r, (&n, &v))) in atoms.enumerate() {
+            frame_row(w, step, step as f64 * dt, i, r, n, v)?;
+        }
+        Ok(())
+    }
+
+    let mut outputs = Outputs::open(root)?;
+    let initial = system.sample()?;
+    let mut frame = system.snapshot()?;
+    outputs.record(0, 0.0, initial.potential, initial.kinetic, initial.momentum)?;
+    write_snapshot(&mut outputs.trajectory, 0, dt, &frame)?;
+    let mut step = 0;
+    while step < steps {
+        let count = BATCH_STEPS.min(steps - step).min(stride - step % stride);
+        for sample in system.advance(dt, count)? {
+            step += 1;
+            outputs.record(
+                step,
+                step as f64 * dt,
+                sample.potential,
+                sample.kinetic,
+                sample.momentum,
+            )?;
+        }
+        if step % stride == 0 || step == steps {
+            frame = system.snapshot()?;
+            write_snapshot(&mut outputs.trajectory, step, dt, &frame)?;
+        }
+    }
+    let last = system.sample()?;
+    let storage = system.residency();
+    let cell = system.cell();
+    let mut state = BufWriter::new(fs::File::create(root.join("final-state.bin"))?);
+    state.write_all(b"DYNANVE1")?;
+    state.write_all(&(frame.positions.len() as u64).to_le_bytes())?;
+    state.write_all(&(steps as u64).to_le_bytes())?;
+    for value in [dt]
+        .into_iter()
+        .chain(cell.diagonal)
+        .chain(cell.tilt)
+        .chain([last.potential, last.kinetic, last.potential + last.kinetic])
+    {
+        state.write_all(&value.to_le_bytes())?;
+    }
+    for (r, (n, v)) in frame
+        .positions
+        .into_iter()
+        .zip(frame.images.into_iter().zip(frame.velocities))
+    {
+        for x in r {
+            state.write_all(&x.to_le_bytes())?;
+        }
+        for x in n {
+            state.write_all(&x.to_le_bytes())?;
+        }
+        for x in v {
+            state.write_all(&x.to_le_bytes())?;
+        }
+    }
+    state.flush()?;
     fs::write(
-        root.join("complete.txt"),
-        format!("steps={steps}\ndt_ps={dt:.17e}\n"),
+        root.join("gpu-residency.txt"),
+        format!(
+            "list_radius_nm={:.17e}\ncoordinate_readbacks={}\nframe_readbacks={}\nstep_batches={}\n",
+            system.list_radius(),
+            storage.coordinate_readbacks,
+            storage.frame_readbacks,
+            storage.batches,
+        ),
     )?;
+    outputs.complete(dt, steps)?;
     Ok(())
 }

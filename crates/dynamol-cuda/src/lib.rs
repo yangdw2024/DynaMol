@@ -1,5 +1,7 @@
-//! CUDA Lennard-Jones single-point diagnostics for the M1 worktree.
+//! CUDA Lennard-Jones single points and fixed-cell dynamics for the M1 worktree.
+mod buffered;
 mod clusters;
+pub mod nve;
 
 use clusters::{Clusters, Neighbor};
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
@@ -12,6 +14,26 @@ struct TiledError {
     reason: u32,
     i: i32,
     j: i32,
+}
+
+impl TiledError {
+    fn check(&self) -> Result<(), String> {
+        if self.flags == 0 {
+            return Ok(());
+        }
+        let label = match self.reason {
+            1 => "ERR_OVERLAP",
+            4 => "ERR_FORCE_OVERFLOW pair guard",
+            8 => "ERR_FORCE_OVERFLOW int64 accumulation",
+            16 => "ERR_NONFINITE_STATE",
+            32 => "ERR_IMAGE_RANGE",
+            _ => "ERR_NONFINITE",
+        };
+        Err(format!(
+            "{label} flags={} atoms={},{}",
+            self.flags, self.i, self.j
+        ))
+    }
 }
 
 unsafe extern "C" {
@@ -160,6 +182,38 @@ fn evaluate_tiled(
     mixed: bool,
 ) -> Result<SinglePoint, String> {
     let cell = validate(cell, positions, lj)?;
+    let potential = tiled_parameters(cell, lj, mixed)?;
+    let layout = Clusters::build(cell, positions, lj.cutoff)?;
+    let mut rows = vec![[0.0; 13]; layout.ids.len()];
+    let mut error = TiledError::default();
+    // The layout owns every input pointer and this call synchronizes before returning.
+    let status = unsafe {
+        dynamol_cuda_tiled_point(
+            layout.positions.as_ptr().cast(),
+            layout.ids.as_ptr(),
+            layout.ranges.as_ptr(),
+            layout.ranges.len() as u32,
+            layout.neighbors.as_ptr(),
+            layout.neighbors.len() as u32,
+            layout.shifts.as_ptr().cast(),
+            potential.as_ptr(),
+            u32::from(mixed),
+            rows.as_mut_ptr().cast(),
+            &mut error,
+        )
+    };
+    check_runtime(status)?;
+    error.check()?;
+    assemble(
+        positions.len(),
+        rows.iter()
+            .zip(layout.ids)
+            .filter(|(_, id)| *id >= 0)
+            .map(|(row, id)| (id as usize, row)),
+    )
+}
+
+fn tiled_parameters(cell: Cell, lj: Lj, mixed: bool) -> Result<[f64; 13], String> {
     let potential = parameters(cell, lj)?;
     let cutoff2 = lj.cutoff * lj.cutoff;
     let sigma2 = lj.sigma * lj.sigma;
@@ -181,43 +235,5 @@ fn evaluate_tiled(
     {
         return Err("unrepresentable f32 CUDA potential parameters".into());
     }
-    let layout = Clusters::build(cell, positions, lj.cutoff)?;
-    let mut rows = vec![[0.0; 13]; layout.ids.len()];
-    let mut error = TiledError::default();
-    // The layout owns every input pointer and this call synchronizes before returning.
-    let status = unsafe {
-        dynamol_cuda_tiled_point(
-            layout.positions.as_ptr().cast(),
-            layout.ids.as_ptr(),
-            layout.ranges.as_ptr(),
-            layout.ranges.len() as u32,
-            layout.neighbors.as_ptr(),
-            layout.neighbors.len() as u32,
-            layout.shifts.as_ptr().cast(),
-            potential.as_ptr(),
-            u32::from(mixed),
-            rows.as_mut_ptr().cast(),
-            &mut error,
-        )
-    };
-    check_runtime(status)?;
-    if error.flags != 0 {
-        let label = match error.reason {
-            1 => "ERR_OVERLAP",
-            4 => "ERR_FORCE_OVERFLOW pair guard",
-            8 => "ERR_FORCE_OVERFLOW int64 accumulation",
-            _ => "ERR_NONFINITE",
-        };
-        return Err(format!(
-            "{label} flags={} atoms={},{}",
-            error.flags, error.i, error.j
-        ));
-    }
-    assemble(
-        positions.len(),
-        rows.iter()
-            .zip(layout.ids)
-            .filter(|(_, id)| *id >= 0)
-            .map(|(row, id)| (id as usize, row)),
-    )
+    Ok(potential)
 }

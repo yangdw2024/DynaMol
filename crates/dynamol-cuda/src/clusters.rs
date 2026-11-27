@@ -57,14 +57,7 @@ fn bin_counts(cell: Cell, cutoff: f64, atoms: i32) -> Result<[i32; 3], String> {
     Ok(counts)
 }
 
-fn wrap_and_bin(
-    cell: Cell,
-    position: Vec3,
-    counts: [i32; 3],
-    id: i32,
-) -> Result<(BinKey, Vec3), String> {
-    let shift = cell.cartesian(cell.fractional(position).map(f64::floor));
-    let wrapped = std::array::from_fn(|k| position[k] - shift[k]);
+fn bin_key(cell: Cell, wrapped: Vec3, counts: [i32; 3], id: i32) -> Result<BinKey, String> {
     let fraction = cell.fractional(wrapped);
     if !fraction
         .iter()
@@ -78,17 +71,36 @@ fn wrap_and_bin(
         let index = (fraction[k] * f64::from(counts[k])).floor() as i32;
         index.clamp(0, counts[k] - 1)
     });
-    Ok((key, wrapped))
+    Ok(key)
 }
 
 impl Clusters {
     pub(crate) fn build(cell: Cell, positions: &[Vec3], cutoff: f64) -> Result<Self, String> {
+        Self::pack(cell, positions, cutoff, false)
+    }
+
+    pub(crate) fn from_wrapped(
+        cell: Cell,
+        positions: &[Vec3],
+        radius: f64,
+    ) -> Result<Self, String> {
+        // Bin the exact coordinates rebased by the resident kernel. Wrapping
+        // them a second time could disagree with the GPU near a box face.
+        Self::pack(cell, positions, radius, true)
+    }
+
+    fn pack(cell: Cell, positions: &[Vec3], radius: f64, wrapped: bool) -> Result<Self, String> {
         let atoms = i32::try_from(positions.len()).map_err(|_| "CUDA atom count exceeds i32")?;
-        let counts = bin_counts(cell, cutoff, atoms)?;
+        let counts = bin_counts(cell, radius, atoms)?;
         let mut sorted = Vec::with_capacity(positions.len());
         for (id, &position) in (0..atoms).zip(positions) {
-            let (key, wrapped) = wrap_and_bin(cell, position, counts, id)?;
-            sorted.push((key, id, wrapped));
+            let local = if wrapped {
+                position
+            } else {
+                let shift = cell.cartesian(cell.fractional(position).map(f64::floor));
+                std::array::from_fn(|k| position[k] - shift[k])
+            };
+            sorted.push((bin_key(cell, local, counts, id)?, id, local));
         }
         sorted.sort_unstable_by_key(|&(key, id, _)| (key, id));
         let mut layout = Self {

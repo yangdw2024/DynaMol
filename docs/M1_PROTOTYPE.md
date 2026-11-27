@@ -8,7 +8,7 @@
 | `cuda-tiled-f64` | 4×4 空间分簇，GPU 双精度求能量、力和维里 |
 | `cuda-tiled-mixed` | 同一分簇和 f64 几何截断，FP32 短程力，排斥区补偿，2³² 定点合力 |
 
-分簇表由主机按空间格建立。GPU 以固定顺序计算每个原子的合力，输出按输入编号排列。混合精度核检查单对力和有符号合力累加，失败时返回错误及原子索引。当前入口执行静态单点和主机与设备往返。
+分簇表由主机按空间格建立。GPU 以固定顺序计算每个原子的合力，输出按输入编号排列。混合精度核检查单对力和有符号合力累加，失败时返回错误及原子索引。固定盒 NVE 的坐标、速度、质量和合力由 GPU 保持，邻居表重建时按位移回传坐标。
 
 ## 构建与核查
 
@@ -23,10 +23,12 @@ cargo clippy --release --workspace --all-targets --all-features --locked --offli
 python -B verification/verify_cuda.py --backend cuda-tiled-f64
 ```
 
-`verify_cuda.py` 对 S0/S1/S2/S3、三种截断逐项比较 CPU、Oracle 和独立 65 位解析力，Force-switch 增加高精度仿射盒微扰维里核查。每个单点独立运行三次检查文本输出字节，另核查两个错误场景的非零退出码和索引。三次单点复现的结果仅覆盖静态输出；5000 步动力学确定性门禁尚未运行。
+`verify_cuda.py` 对 S0/S1/S2/S3、三种截断逐项比较 CPU、Oracle 和独立 65 位解析力，Force-switch 增加高精度仿射盒微扰维里核查。每个单点独立运行三次检查文本输出字节，另核查两个错误场景的非零退出码和索引。
 
 跨引擎入口为 `verification/compare_gromacs.py --gmx <GROMACS 2026程序> --backend cuda-tiled-f64`。`verification/verify_tiled.py --gmx <GROMACS 2026双精度程序>` 生成固定种子的 1 万和 10 万粒子开发构型，记录 CPU、双精度及混合精度 GPU 和真实 GROMACS 的能量、力、维里和原始输入。本机用 WSL GROMACS 2026.3 double 与 Windows CUDA 互操作。运行配置及结果见 [M1 分簇实测](2026-11-26_M1分簇与混合精度.md)。
 
+`dynamol nve --deterministic` 选择混合精度驻留积分，`--cuda-f64` 选择双精度 GPU 路径。后续参数沿用 CPU NVE 的几何、质量速度文件、步长、步数和新输出目录。可在输入路径前加 `--frames-every N` 调整坐标采样频率。复现程序 `verification/verify_cuda_nve.py` 检查短轨迹、跨周期面、重建及 5000 步末态。详情见 [驻留积分记录](2026-11-27_M1驻留积分.md)。
+
 ## 后续工作
 
-M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。下一步把分簇表接入驻留 Velocity Verlet，并在达到半个邻居缓冲宽度时重建列表。随后做三次 5000 步复现、软核最小化、平衡态大体系的百万步 NVE 与 RDF，并实测三种分簇尺寸及显存和吞吐。
+M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。下一步按规范实现软核最小化，用 0.04 nm 近距构型验证能否在 500 步内进入可正常积分的力范围。随后准备平衡态大体系的百万步 NVE 和 RDF，并实测三种分簇尺寸、显存和吞吐。

@@ -5,8 +5,15 @@
 
 template <typename T> struct DeviceBuffer {
     T* data = nullptr;
+    size_t capacity = 0;
     cudaError_t allocate(size_t count) {
-        return cudaMalloc(reinterpret_cast<void**>(&data), count * sizeof(T));
+        if (count <= capacity) return cudaSuccess;
+        cudaError_t status = release();
+        if (status == cudaSuccess) {
+            status = cudaMalloc(reinterpret_cast<void**>(&data), count * sizeof(T));
+            if (status == cudaSuccess) capacity = count;
+        }
+        return status;
     }
     cudaError_t upload(const T* host, size_t count) {
         cudaError_t status = allocate(count);
@@ -16,6 +23,7 @@ template <typename T> struct DeviceBuffer {
         if (data == nullptr) return cudaSuccess;
         cudaError_t status = cudaFree(data);
         data = nullptr;
+        capacity = 0;
         return status;
     }
     ~DeviceBuffer() { if (data != nullptr) cudaFree(data); }
@@ -166,6 +174,7 @@ struct TiledError {
 
 static_assert(sizeof(Neighbor) == 8 && sizeof(NeighborRange) == 8 && sizeof(TiledError) == 16);
 static constexpr unsigned cluster_width = 4;
+static constexpr unsigned threads_per_block = 128;
 static constexpr double force_scale = 4294967296.0;
 static constexpr double guard = 1.0e9;
 
@@ -260,32 +269,50 @@ struct MixedInteraction {
     }
 };
 
-template <bool mixed>
+__device__ bool resident_ready(TiledError* error, const unsigned* rebuild) {
+    __shared__ unsigned ready;
+    if (threadIdx.x == 0) ready = (atomicAdd(&error->flags, 0u) == 0 && *rebuild == 0);
+    __syncthreads();
+    return ready != 0;
+}
+
+template <bool mixed, bool resident = false>
 __global__ void tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
                             const Neighbor* neighbors, const double* shifts, const double* p,
-                            unsigned first, unsigned end, double* output, TiledError* error) {
+                            unsigned first, unsigned end, double* output, TiledError* error,
+                            const unsigned* rebuild, const unsigned* masks) {
+    if constexpr (resident) {
+        if (!resident_ready(error, rebuild)) return;
+    }
+    constexpr int columns = resident ? 4 : 13;
     unsigned atom = first + blockIdx.x * blockDim.x + threadIdx.x;
     if (atom >= end) return;
-    double* result = output + 13 * static_cast<size_t>(atom);
+    double* result = output + columns * static_cast<size_t>(atom);
     const int id = ids[atom];
     if (id < 0) {
-        for (int k = 0; k < 13; ++k) result[k] = 0.0;
+        for (int k = 0; k < columns; ++k) result[k] = 0.0;
         return;
     }
-    const double* position = coordinates + 3 * static_cast<size_t>(atom);
+    const size_t position_index = resident ? static_cast<size_t>(id) : atom;
+    const double* position = coordinates + 3 * position_index;
     const NeighborRange range = ranges[atom / cluster_width];
     const double cutoff2 = p[8] * p[8];
     const MixedInteraction mixed_lj(p);
-    double row[13] = {};
+    double row[columns] = {};
     [[maybe_unused]] long long fixed[3] = {};
     for (unsigned entry = range.first; entry < range.end; ++entry) {
         const Neighbor neighbor = neighbors[entry];
         const double* shift = shifts + 3 * neighbor.image;
         const unsigned start = neighbor.cluster * cluster_width;
-        for (unsigned other = start; other < start + cluster_width; ++other) {
+        unsigned lanes = 0xf;
+        if constexpr (resident) lanes &= masks[entry] >> ((atom % cluster_width) * cluster_width);
+        while (lanes != 0) {
+            const unsigned other = start + static_cast<unsigned>(__ffs(static_cast<int>(lanes)) - 1);
+            lanes &= lanes - 1;
             const int other_id = ids[other];
             if (other_id < 0 || other == atom) continue;
-            const double* other_pos = coordinates + 3 * static_cast<size_t>(other);
+            const size_t other_index = resident ? static_cast<size_t>(other_id) : other;
+            const double* other_pos = coordinates + 3 * other_index;
             double d[3];
             for (int k = 0; k < 3; ++k) d[k] = (position[k] - other_pos[k]) - shift[k];
             const double r2 = norm2(d);
@@ -328,18 +355,33 @@ __global__ void tiled_point(const double* coordinates, const int* ids, const Nei
                 } else {
                     row[1 + k] += component;
                 }
-                // Two directions per physical pair. The pair virial itself is -1/2 r ⊗ F.
-                for (int a = 0; a < 3; ++a) row[4 + 3 * a + k] -= 0.25 * d[a] * component;
+                if constexpr (!resident) {
+                    // Two directions per physical pair. The virial itself is -1/2 r ⊗ F.
+                    for (int a = 0; a < 3; ++a) row[4 + 3 * a + k] -= 0.25 * d[a] * component;
+                }
             }
         }
     }
     if constexpr (mixed) {
         for (int k = 0; k < 3; ++k) row[1 + k] = static_cast<double>(fixed[k]) / force_scale;
     }
-    for (int k = 0; k < 13; ++k) {
+    for (int k = 0; k < columns; ++k) {
         if (!isfinite(row[k])) { tiled_error(error, 2, id, id); return; }
         result[k] = row[k];
     }
+}
+
+// Bound the work of each force launch on desktop GPUs shared with a display.
+unsigned tiled_end(const NeighborRange* ranges, unsigned begin, unsigned clusters) {
+    constexpr unsigned limit = (8u * 1024u * 1024u) / (cluster_width * cluster_width);
+    unsigned visits = 0;
+    unsigned end = begin;
+    for (; end < clusters; ++end) {
+        const unsigned next = ranges[end].end - ranges[end].first;
+        if (next > limit - visits) break;
+        visits += next;
+    }
+    return end;
 }
 
 extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* ids, const NeighborRange* ranges,
@@ -363,22 +405,14 @@ extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* id
     if (status == cudaSuccess) status = device_error.allocate(1);
     if (status == cudaSuccess) status = cudaMemset(device_error.data, 0, sizeof(TiledError));
 
-    // Split single-point work into bounded launches for desktop display GPUs.
-    constexpr unsigned neighbors_per_launch = (8u * 1024u * 1024u) / (cluster_width * cluster_width);
     for (unsigned begin = 0; status == cudaSuccess && begin < clusters;) {
-        unsigned end = begin;
-        unsigned visits = 0;
-        for (; end < clusters; ++end) {
-            const unsigned next = ranges[end].end - ranges[end].first;
-            if (next > neighbors_per_launch - visits) break;
-            visits += next;
-        }
+        const unsigned end = tiled_end(ranges, begin, clusters);
         if (begin == end) { status = cudaErrorInvalidConfiguration; break; }
         const unsigned first_slot = begin * cluster_width, end_slot = end * cluster_width;
         const unsigned blocks = (end_slot - first_slot + 127) / 128;
         auto kernel = mixed ? tiled_point<true> : tiled_point<false>;
         kernel<<<blocks, 128>>>(positions.data, stable_ids.data, candidate_ranges.data, candidate_neighbors.data,
-                                images.data, potential.data, first_slot, end_slot, output.data, device_error.data);
+                                images.data, potential.data, first_slot, end_slot, output.data, device_error.data, nullptr, nullptr);
         status = cudaGetLastError();
         if (status == cudaSuccess) status = cudaMemcpy(error, device_error.data, sizeof(TiledError), cudaMemcpyDeviceToHost);
         if (status == cudaSuccess && error->flags != 0) break;
@@ -394,3 +428,5 @@ extern "C" int dynamol_cuda_tiled_point(const double* coordinates, const int* id
     }
     return static_cast<int>(status);
 }
+
+#include "resident_nve.cuh"

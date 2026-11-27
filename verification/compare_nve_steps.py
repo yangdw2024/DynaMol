@@ -9,7 +9,7 @@ import tempfile
 from compare_gromacs import call
 from fixtures import RUNS, executable
 
-def compare(gmx,initial):
+def compare(gmx,initial,cuda_f64=False):
     folder=Path(tempfile.mkdtemp(prefix="nve-five-",dir=RUNS))
     initial=initial.resolve()
     lines=(initial/"initial.lj").read_text().splitlines()
@@ -31,7 +31,8 @@ def compare(gmx,initial):
     # Use precisely the decimal values encoded in the reference GRO.
     (folder/"state.lj").write_text("\n".join(lines[:3]+[" ".join(f"{a:.11f}" for a in r) for r in xyz])+"\n")
     (folder/"state.vel").write_text("\n".join("39.948 "+" ".join(f"{a:.12f}" for a in v) for v in velocities)+"\n")
-    subprocess.run([executable(),"nve","state.lj","state.vel","0.001","5","rust"],cwd=folder,check=True)
+    flags = ["--cuda-f64"] if cuda_f64 else []
+    subprocess.run([executable(),"nve",*flags,"state.lj","state.vel","0.001","5","rust"],cwd=folder,check=True)
     def rows(name):
         return [list(map(float,l.split())) for l in (folder/name).read_text().splitlines() if l.strip()]
     pos,vel=rows("pos.xvg"),rows("vel.xvg")
@@ -47,11 +48,13 @@ def compare(gmx,initial):
         ny=round(dy/by); dy-=ny*by; dx-=ny*bx; dx-=ax*round(dx/ax)
         dp=max(dp,abs(dx),abs(dy),abs(dz))
         dv=max(dv,*(abs(float(row[k])-vel[n][1+3*i+j]) for j,k in enumerate(("vx","vy","vz"))))
-    result={"frames":6,"atoms":512,"max_abs_position_nm":dp,"max_abs_velocity_nm_ps":dv,"run":str(folder)}
+    result={"frames":6,"atoms":512,"backend":"cuda-f64" if cuda_f64 else "cpu",
+            "max_abs_position_nm":dp,"max_abs_velocity_nm_ps":dv,"run":str(folder)}
     print(json.dumps(result,indent=2,allow_nan=False))
     # Supplementary regression for the update order and full-step velocities.
     return int(not (dp<1e-9 and dv<1e-8))
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("gmx");p.add_argument("initial",type=Path)
-    a=p.parse_args();raise SystemExit(compare(a.gmx,a.initial))
+    p.add_argument("--cuda-f64", action="store_true")
+    a=p.parse_args();raise SystemExit(compare(a.gmx,a.initial,a.cuda_f64))
