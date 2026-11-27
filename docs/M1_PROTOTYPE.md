@@ -32,6 +32,8 @@ python -B verification/verify_cuda.py --backend cuda-tiled-f64
 
 `dynamol minimize --softcore <input.lj> <max-attempts> <new-output-dir> [alpha lambda]` 运行限位移的最速下降，成功时写出可直接交给标准 NVE 的 `minimized.lj`。在固定 1 万粒子 0.04 nm 近距用例中，16 次尝试后最大标准力约为 865.63 kJ/(mol·nm)，所得构型续跑 2 ps。解析对照、GROMACS 实测与命令见 [软核最小化记录](2026-11-27_M1软核最小化.md)。
 
+`verification/prepare_s5.py` 用 GROMACS 2026 双精度制备 10 万粒子液态初态。`verification/verify_s5.py` 以同一初态运行 CUDA 和 GROMACS，核查单点、全步能量漂移及 191 点 RDF。已完成 2,000 步实测，生产参数和实时状态见 [长程基准记录](2026-11-27_M1长程基准.md)。
+
 ## 后续工作
 
-M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。下一步准备平衡态 10 万粒子体系和参考轨迹，核对百万步 NVE 与 RDF，并在同条件下实测分簇尺寸、显存和吞吐。
+M0 的原始 G1、FL-002 和 FL-003 仍阻塞正式验收。百万步 NVE 和 RDF 以长程运行报告为准。随后按 M1-G4 在同条件下实测分簇尺寸、显存和吞吐。
