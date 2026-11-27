@@ -41,8 +41,15 @@ def executable():
     target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
     if target != (ROOT / ".cache/cargo_target").resolve():
         raise ValueError("source scripts/enter-build.ps1 first")
-    native = target / "release" / "dynamol"
-    return native if native.is_file() else native.with_suffix(".exe")
+    override = os.environ.get("DYNAMOL_EXECUTABLE")
+    if override:
+        return Path(override).resolve(strict=True)
+    name = "dynamol.exe" if os.name == "nt" else "dynamol"
+    native = target / "release" / name
+    if native.is_file():
+        return native
+    # WSL validation can invoke an explicitly built Windows binary.
+    return (target / "release/dynamol.exe").resolve(strict=True)
 
 
 def point(folder, system, modifier, backend):
