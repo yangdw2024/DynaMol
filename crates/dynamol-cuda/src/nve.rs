@@ -1,13 +1,13 @@
 //! Fixed-cell Velocity Verlet with device-owned state and a buffered cluster list.
 use crate::{
     TiledError,
-    buffered::BufferedPairs,
+    buffered::{BufferedPairs, buffered_radius2},
     check_runtime,
     clusters::{Clusters, Neighbor},
     tiled_parameters,
 };
 use dynamol_core::{Cell, Lj, Vec3, validate};
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, num::NonZeroUsize, ptr::NonNull, time::Instant};
 
 /// One visit returns the thermodynamic samples for up to this many full steps.
 pub const BATCH_STEPS: usize = 20;
@@ -28,7 +28,7 @@ unsafe extern "C" {
         mass: *const f64,
         params: *const f64,
         atoms: u32,
-        mixed: u32,
+        mode: u32,
         limit2: f64,
         output: *mut *mut c_void,
     ) -> i32;
@@ -43,10 +43,12 @@ unsafe extern "C" {
         masks: *const u32,
         entries: u32,
         shifts: *const f64,
+        list_radius2: f64,
     ) -> i32;
     fn dynamol_nve_finish(
         state: *mut c_void,
         dt: f64,
+        sample: u32,
         output: *mut f64,
         control: *mut Control,
     ) -> i32;
@@ -54,6 +56,8 @@ unsafe extern "C" {
         state: *mut c_void,
         dt: f64,
         count: u32,
+        sample_mask: u32,
+        rebuild_last: u32,
         output: *mut f64,
         control: *mut Control,
     ) -> i32;
@@ -65,10 +69,39 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClusterShape {
+    FourByFour,
+    EightByFour,
+    #[default]
+    EightByEight,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Precision {
     F64,
     Mixed,
+    Fast(ClusterShape),
+}
+
+impl Precision {
+    fn native_mode(self) -> u32 {
+        match self {
+            Self::F64 => 0,
+            Self::Mixed => 1,
+            Self::Fast(ClusterShape::FourByFour) => 2,
+            Self::Fast(ClusterShape::EightByFour) => 3,
+            Self::Fast(ClusterShape::EightByEight) => 4,
+        }
+    }
+
+    fn widths(self) -> [usize; 2] {
+        match self {
+            Self::Fast(ClusterShape::EightByFour) => [8, 4],
+            Self::Fast(ClusterShape::EightByEight) => [8, 8],
+            _ => [4, 4],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,6 +133,9 @@ pub struct Residency {
     pub coordinate_readbacks: usize,
     pub frame_readbacks: usize,
     pub batches: usize,
+    pub scheduled_rebuilds: usize,
+    pub rebuild_ns: u128,
+    pub peak_neighbor_entries: usize,
 }
 
 pub struct Nve {
@@ -109,7 +145,9 @@ pub struct Nve {
     scratch: Vec<Vec3>,
     step: usize,
     valid: bool,
-    current: Sample,
+    current: Option<Sample>,
+    precision: Precision,
+    rebuild_every: Option<NonZeroUsize>,
     residency: Residency,
 }
 
@@ -134,7 +172,7 @@ impl Nve {
         }
         let atoms =
             i32::try_from(positions.len()).map_err(|_| "CUDA atom count exceeds i32")? as u32;
-        let mixed = precision == Precision::Mixed;
+        let mixed = precision != Precision::F64;
         let params = tiled_parameters(cell, lj, mixed)?;
         let half_box = 0.5 * cell.diagonal.into_iter().fold(f64::INFINITY, f64::min);
         let proposed = lj.cutoff + (0.25 * lj.cutoff).min(0.5 * (half_box - lj.cutoff));
@@ -153,7 +191,7 @@ impl Nve {
                 mass.as_ptr(),
                 params.as_ptr(),
                 atoms,
-                u32::from(mixed),
+                precision.native_mode(),
                 limit * limit,
                 &mut handle,
             )
@@ -165,16 +203,19 @@ impl Nve {
             scratch: vec![[0.0; 3]; positions.len()],
             step: 0,
             valid: false,
-            current: Sample::default(),
+            current: None,
+            precision,
+            rebuild_every: None,
             residency: Residency::default(),
         };
         state.rebuild()?;
-        state.current = state.finish(0.0)?;
+        state.current = Some(state.finish(0.0, true)?);
         state.valid = true;
         Ok(state)
     }
 
     fn rebuild(&mut self) -> Result<(), String> {
+        let start = Instant::now();
         let mut control = Control::default();
         check_runtime(unsafe {
             dynamol_nve_rebase(
@@ -184,8 +225,11 @@ impl Nve {
             )
         })?;
         control.error.check()?;
-        let layout = Clusters::from_wrapped(self.cell, &self.scratch, self.list_radius)?;
-        let buffered = BufferedPairs::build(&layout, self.cell, self.list_radius)?;
+        let widths = self.precision.widths();
+        let fast = matches!(self.precision, Precision::Fast(_));
+        let layout =
+            Clusters::from_wrapped(self.cell, &self.scratch, self.list_radius, widths, fast)?;
+        let buffered = BufferedPairs::build(&layout, self.cell, self.list_radius, widths, !fast)?;
         check_runtime(unsafe {
             dynamol_nve_install(
                 self.device.as_ptr(),
@@ -196,17 +240,34 @@ impl Nve {
                 buffered.masks.as_ptr(),
                 buffered.neighbors.len() as u32,
                 layout.shifts.as_ptr().cast(),
+                buffered_radius2(self.cell, self.list_radius),
             )
         })?;
         self.residency.coordinate_readbacks += 1;
+        self.residency.rebuild_ns += start.elapsed().as_nanos();
+        self.residency.peak_neighbor_entries = self
+            .residency
+            .peak_neighbor_entries
+            .max(buffered.neighbors.len());
         Ok(())
     }
 
-    fn finish(&self, dt: f64) -> Result<Sample, String> {
+    pub fn with_rebuild_period(mut self, steps: NonZeroUsize) -> Self {
+        self.rebuild_every = Some(steps);
+        self
+    }
+
+    fn finish(&self, dt: f64, sample: bool) -> Result<Sample, String> {
         let mut raw = [0.0; 5];
         let mut control = Control::default();
         check_runtime(unsafe {
-            dynamol_nve_finish(self.device.as_ptr(), dt, raw.as_mut_ptr(), &mut control)
+            dynamol_nve_finish(
+                self.device.as_ptr(),
+                dt,
+                u32::from(sample),
+                raw.as_mut_ptr(),
+                &mut control,
+            )
         })?;
         control.error.check()?;
         if control.completed != 1 || control.rebuild != 0 {
@@ -217,6 +278,26 @@ impl Nve {
 
     /// On failure the device state is invalid and cannot be sampled or resumed.
     pub fn advance(&mut self, dt: f64, steps: usize) -> Result<Vec<Sample>, String> {
+        let mask = if steps <= BATCH_STEPS {
+            (1 << steps) - 1
+        } else {
+            0
+        };
+        Ok(self
+            .advance_sampled(dt, steps, mask)?
+            .into_iter()
+            .map(|(_, sample)| sample)
+            .collect())
+    }
+
+    /// Bit zero requests thermodynamics for the next full step. The returned
+    /// sample indices are absolute steps, including across skin rebuilds.
+    pub fn advance_sampled(
+        &mut self,
+        dt: f64,
+        steps: usize,
+        sample_mask: u32,
+    ) -> Result<Vec<(usize, Sample)>, String> {
         if !self.valid {
             return Err("failed CUDA NVE state".into());
         }
@@ -230,10 +311,18 @@ impl Nve {
             ));
         }
         self.valid = false;
-        let target = self.step + steps;
+        let start = self.step;
+        let target = start + steps;
         let mut samples = Vec::with_capacity(steps);
         while self.step < target {
-            let count = target - self.step;
+            let mut count = target - self.step;
+            let scheduled = self.rebuild_every.is_some_and(|period| {
+                let period = period.get();
+                let until = period - self.step % period;
+                count = count.min(until);
+                count == until
+            });
+            let mask = sample_mask >> (self.step - start);
             let mut raw = [[0.0; 5]; BATCH_STEPS];
             let mut control = Control::default();
             check_runtime(unsafe {
@@ -241,6 +330,8 @@ impl Nve {
                     self.device.as_ptr(),
                     dt,
                     count as u32,
+                    mask,
+                    u32::from(scheduled),
                     raw.as_mut_ptr().cast(),
                     &mut control,
                 )
@@ -250,27 +341,41 @@ impl Nve {
             if done > count || (done == count && control.rebuild != 0) {
                 return Err("invalid CUDA NVE progress counter".into());
             }
+            let batch_start = self.step;
             self.step += done;
             control
                 .error
                 .check()
                 .map_err(|err| format!("step {}: {err}", self.step + 1))?;
             self.residency.batches += 1;
-            samples.extend(raw[..done].iter().copied().map(Sample::from));
+            for (index, sample) in raw[..done].iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    samples.push((batch_start + index + 1, Sample::from(*sample)));
+                }
+            }
             if control.rebuild != 0 {
                 let pending = self.step + 1;
                 self.rebuild()
                     .map_err(|err| format!("step {pending} rebuild: {err}"))?;
-                samples.push(
-                    self.finish(dt)
-                        .map_err(|err| format!("step {pending}: {err}"))?,
-                );
+                if scheduled && done + 1 == count {
+                    self.residency.scheduled_rebuilds += 1;
+                }
+                let sample = mask & (1 << done) != 0;
+                let value = self
+                    .finish(dt, sample)
+                    .map_err(|err| format!("step {pending}: {err}"))?;
+                if sample {
+                    samples.push((pending, value));
+                }
                 self.step = pending;
             } else if done != count {
                 return Err("CUDA NVE batch stopped without a rebuild or error".into());
             }
         }
-        self.current = *samples.last().ok_or("missing CUDA NVE sample")?;
+        self.current = samples
+            .last()
+            .filter(|(step, _)| *step == target)
+            .map(|(_, sample)| *sample);
         self.valid = true;
         Ok(samples)
     }
@@ -279,7 +384,8 @@ impl Nve {
         if !self.valid {
             return Err("failed CUDA NVE state".into());
         }
-        Ok(self.current)
+        self.current
+            .ok_or_else(|| "thermodynamics were not sampled for the current CUDA step".into())
     }
 
     pub fn snapshot(&mut self) -> Result<Snapshot, String> {

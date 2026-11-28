@@ -57,7 +57,13 @@ fn bin_counts(cell: Cell, cutoff: f64, atoms: i32) -> Result<[i32; 3], String> {
     Ok(counts)
 }
 
-fn bin_key(cell: Cell, wrapped: Vec3, counts: [i32; 3], id: i32) -> Result<BinKey, String> {
+fn bin_address(
+    cell: Cell,
+    wrapped: Vec3,
+    counts: [i32; 3],
+    id: i32,
+    spatial: bool,
+) -> Result<(BinKey, u16), String> {
     let fraction = cell.fractional(wrapped);
     if !fraction
         .iter()
@@ -67,29 +73,47 @@ fn bin_key(cell: Cell, wrapped: Vec3, counts: [i32; 3], id: i32) -> Result<BinKe
             "unrepresentable CUDA wrapped coordinate at atom {id}"
         ));
     }
-    let key = std::array::from_fn(|k| {
-        let index = (fraction[k] * f64::from(counts[k])).floor() as i32;
-        index.clamp(0, counts[k] - 1)
-    });
-    Ok(key)
+    let scaled = std::array::from_fn::<_, 3, _>(|k| fraction[k] * f64::from(counts[k]));
+    let key = std::array::from_fn(|k| (scaled[k].floor() as i32).clamp(0, counts[k] - 1));
+    let mut order = 0;
+    if spatial {
+        // Give nearby lanes compact bounding boxes, without changing the
+        // enclosing fractional bin or its set of periodic images.
+        for k in 0..3 {
+            let subcell = ((8.0 * (scaled[k] - f64::from(key[k]))) as i32).clamp(0, 7) as u16;
+            for bit in 0..3 {
+                order |= ((subcell >> bit) & 1) << (3 * bit + k);
+            }
+        }
+    }
+    Ok((key, order))
 }
 
 impl Clusters {
     pub(crate) fn build(cell: Cell, positions: &[Vec3], cutoff: f64) -> Result<Self, String> {
-        Self::pack(cell, positions, cutoff, false)
+        Self::pack(cell, positions, cutoff, false, [WIDTH, WIDTH], false)
     }
 
     pub(crate) fn from_wrapped(
         cell: Cell,
         positions: &[Vec3],
         radius: f64,
+        widths: [usize; 2],
+        spatial: bool,
     ) -> Result<Self, String> {
         // Bin the exact coordinates rebased by the resident kernel. Wrapping
         // them a second time could disagree with the GPU near a box face.
-        Self::pack(cell, positions, radius, true)
+        Self::pack(cell, positions, radius, true, widths, spatial)
     }
 
-    fn pack(cell: Cell, positions: &[Vec3], radius: f64, wrapped: bool) -> Result<Self, String> {
+    fn pack(
+        cell: Cell,
+        positions: &[Vec3],
+        radius: f64,
+        wrapped: bool,
+        [source_width, target_width]: [usize; 2],
+        spatial: bool,
+    ) -> Result<Self, String> {
         let atoms = i32::try_from(positions.len()).map_err(|_| "CUDA atom count exceeds i32")?;
         let counts = bin_counts(cell, radius, atoms)?;
         let mut sorted = Vec::with_capacity(positions.len());
@@ -100,7 +124,7 @@ impl Clusters {
                 let shift = cell.cartesian(cell.fractional(position).map(f64::floor));
                 std::array::from_fn(|k| position[k] - shift[k])
             };
-            sorted.push((bin_key(cell, local, counts, id)?, id, local));
+            sorted.push((bin_address(cell, local, counts, id, spatial)?, id, local));
         }
         sorted.sort_unstable_by_key(|&(key, id, _)| (key, id));
         let mut layout = Self {
@@ -114,20 +138,21 @@ impl Clusters {
             return Err("unrepresentable CUDA periodic shift".into());
         }
         let mut bins = BTreeMap::<BinKey, Range<u32>>::new();
-        for bin in sorted.chunk_by(|a, b| a.0 == b.0) {
-            let first = (layout.positions.len() / WIDTH) as u32;
+        for bin in sorted.chunk_by(|a, b| a.0.0 == b.0.0) {
+            let first = layout.positions.len() as u32;
             for &(_, id, wrapped) in bin {
                 layout.ids.push(id);
                 layout.positions.push(wrapped);
             }
-            let padded = layout.ids.len().next_multiple_of(WIDTH);
+            // The target width divides the source width for every supported shape.
+            let padded = layout.ids.len().next_multiple_of(source_width);
             if padded > i32::MAX as usize {
                 return Err("CUDA padded atom count exceeds i32".into());
             }
             layout.ids.resize(padded, -1);
             layout.positions.resize(padded, [0.0; 3]);
-            let end = (padded / WIDTH) as u32;
-            bins.insert(bin[0].0, first..end);
+            let end = padded as u32;
+            bins.insert(bin[0].0.0, first..end);
         }
         // All clusters in a bin share one contiguous list. On one- or two-bin
         // axes the same bin can occur at different images; the image is part of
@@ -143,18 +168,25 @@ impl Clusters {
                             let image = image_index(std::array::from_fn(|k| {
                                 unwrapped[k].div_euclid(counts[k])
                             }));
-                            if layout.neighbors.len() + other.len() > u32::MAX as usize {
+                            if layout.neighbors.len() + other.len() / target_width
+                                > u32::MAX as usize
+                            {
                                 return Err("CUDA candidate neighbor count exceeds u32".into());
                             }
                             layout
                                 .neighbors
-                                .extend(other.clone().map(|cluster| Neighbor { cluster, image }));
+                                .extend(other.clone().step_by(target_width).map(|slot| Neighbor {
+                                    cluster: slot / target_width as u32,
+                                    image,
+                                }));
                         }
                     }
                 }
             }
             let end = layout.neighbors.len() as u32;
-            layout.ranges.extend(own.clone().map(|_| [first, end]));
+            layout
+                .ranges
+                .extend(own.clone().step_by(source_width).map(|_| [first, end]));
         }
         Ok(layout)
     }

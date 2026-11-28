@@ -389,8 +389,9 @@ __global__ void tiled_point(const double* coordinates, const int* ids, const Nei
 }
 
 // Bound the work of each force launch on desktop GPUs shared with a display.
-unsigned tiled_end(const NeighborRange* ranges, unsigned begin, unsigned clusters) {
-    constexpr unsigned limit = (8u * 1024u * 1024u) / (cluster_width * cluster_width);
+unsigned tiled_end(const NeighborRange* ranges, unsigned begin, unsigned clusters,
+                   unsigned tile_pairs = cluster_width * cluster_width) {
+    const unsigned limit = (8u * 1024u * 1024u) / tile_pairs;
     unsigned visits = 0;
     unsigned end = begin;
     for (; end < clusters; ++end) {

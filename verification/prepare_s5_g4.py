@@ -87,9 +87,9 @@ def main(executable, preparation, control_report, output, steps, threads):
     tested = smoke(gmx, trial, 20, threads)
     truth = json.loads(control_report.read_text())
     comparison = compare_control(tested, truth, prepared["initial_sha256"])
+    # With a fixed Verlet buffer, mdrun takes the neighbor interval from the TPR.
     reference_argv = [gmx, "mdrun", "-s", str(timed / "nve.tpr"), "-deffnm", "g4", "-ntmpi", "1",
-                      "-ntomp", str(threads), "-nb", "gpu", "-update", "cpu", "-gpu_id", "0",
-                      "-nstlist", "20"]
+                      "-ntomp", str(threads), "-nb", "gpu", "-update", "cpu", "-gpu_id", "0"]
     report = {"scope": "native CUDA reference input and CPU-only smoke", "atoms": N,
               "source_sha256": sources, "source_stable": sources == source_manifest(),
               "gromacs_executable_sha256": sha(executable), "initial_sha256": prepared["initial_sha256"],

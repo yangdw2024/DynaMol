@@ -3,6 +3,7 @@ use dynamol_cpu::nve::Nve;
 use std::{
     fs,
     io::{BufWriter, Write},
+    num::NonZeroUsize,
     path::Path,
 };
 
@@ -44,10 +45,16 @@ fn cpu_frames(w: &mut impl Write, step: usize, time: f64, system: &Nve) -> std::
     Ok(())
 }
 
-enum Backend {
-    Cpu,
-    #[cfg(feature = "cuda")]
-    Cuda(dynamol_cuda::nve::Precision),
+struct Schedule {
+    steps: usize,
+    frames: usize,
+    thermo: usize,
+}
+
+impl Schedule {
+    fn sampled(&self, step: usize) -> bool {
+        step.is_multiple_of(self.thermo) || step == self.steps
+    }
 }
 
 struct Outputs<'a> {
@@ -98,39 +105,50 @@ impl<'a> Outputs<'a> {
     }
 }
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, args) = match args {
-        [flag, remaining @ ..] if flag == "--deterministic" || flag == "--cuda-f64" => {
-            #[cfg(feature = "cuda")]
-            {
-                let precision = if flag == "--deterministic" {
-                    dynamol_cuda::nve::Precision::Mixed
-                } else {
-                    dynamol_cuda::nve::Precision::F64
-                };
-                (Backend::Cuda(precision), remaining)
+pub fn run(mut args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut mode = "";
+    let mut clusters = None;
+    let mut frames = None;
+    let mut thermo = NonZeroUsize::MIN;
+    let mut rebuild = None;
+    while let [flag, rest @ ..] = args {
+        match flag.as_str() {
+            "--deterministic" | "--cuda-f64" | "--fast" if mode.is_empty() => {
+                mode = flag;
+                args = rest;
+                continue;
             }
-            #[cfg(not(feature = "cuda"))]
-            {
-                let _ = remaining;
-                return Err("CUDA NVE requires building with --features cuda".into());
+            "--frames-every" | "--thermo-every" | "--rebuild-every" | "--clusters" => {}
+            value if value.starts_with("--") => {
+                return Err(format!("unknown or repeated NVE option {value}").into());
             }
+            _ => break,
         }
-        _ => (Backend::Cpu, args),
-    };
-    let (stride, args) = match args {
-        [flag, stride, remaining @ ..] if flag == "--frames-every" => {
-            let stride: usize = stride.parse()?;
-            if stride == 0 {
-                return Err("frame stride must be positive".into());
-            }
-            (Some(stride), remaining)
+        let [value, rest @ ..] = rest else {
+            return Err(format!("missing value for {flag}").into());
+        };
+        match flag.as_str() {
+            "--frames-every" => frames = Some(value.parse::<NonZeroUsize>()?),
+            "--thermo-every" => thermo = value.parse()?,
+            "--rebuild-every" => rebuild = Some(value.parse::<NonZeroUsize>()?),
+            _ if matches!(value.as_str(), "4x4" | "8x4" | "8x8") => clusters = Some(value.as_str()),
+            _ => return Err("expected cluster shape 4x4, 8x4 or 8x8".into()),
         }
-        _ => (None, args),
-    };
+        args = rest;
+    }
+    if clusters.is_some() && mode != "--fast" {
+        return Err("--clusters requires --fast".into());
+    }
+    if rebuild.is_some() && mode.is_empty() {
+        return Err("--rebuild-every requires a CUDA backend".into());
+    }
+    #[cfg(not(feature = "cuda"))]
+    if !mode.is_empty() {
+        return Err("CUDA NVE requires building with --features cuda".into());
+    }
     let [geom, vel, dt, steps, output] = args else {
         return Err(
-            "usage: dynamol nve [--deterministic|--cuda-f64] [--frames-every N] <geometry.lj> <mass-velocities> <dt_ps> <steps> <new-output-dir>"
+            "usage: dynamol nve [--deterministic|--cuda-f64|--fast] [--clusters 4x4|8x4|8x8] [--rebuild-every N] [--frames-every N] [--thermo-every N] <geometry.lj> <mass-velocities> <dt_ps> <steps> <new-output-dir>"
                 .into(),
         );
     };
@@ -158,16 +176,32 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         velocities.push([*x, *y, *z]);
     }
     let root = Path::new(output);
-    let stride = stride.unwrap_or((steps / 10).max(1));
-    let mut system = match backend {
-        Backend::Cpu => Nve::new(cell, lj, positions, masses, velocities)?,
-        #[cfg(feature = "cuda")]
-        Backend::Cuda(precision) => {
-            let gpu =
-                dynamol_cuda::nve::Nve::new(cell, lj, &positions, &masses, &velocities, precision)?;
-            return run_cuda(gpu, root, dt, steps, stride);
-        }
+    let schedule = Schedule {
+        steps,
+        frames: frames.map_or((steps / 10).max(1), NonZeroUsize::get),
+        thermo: thermo.get(),
     };
+    #[cfg(feature = "cuda")]
+    if !mode.is_empty() {
+        use dynamol_cuda::nve::{ClusterShape, Precision};
+        let precision = match mode {
+            "--cuda-f64" => Precision::F64,
+            "--deterministic" => Precision::Mixed,
+            _ => Precision::Fast(match clusters {
+                Some("4x4") => ClusterShape::FourByFour,
+                Some("8x4") => ClusterShape::EightByFour,
+                Some("8x8") => ClusterShape::EightByEight,
+                _ => ClusterShape::default(),
+            }),
+        };
+        let mut gpu =
+            dynamol_cuda::nve::Nve::new(cell, lj, &positions, &masses, &velocities, precision)?;
+        if let Some(period) = rebuild {
+            gpu = gpu.with_rebuild_period(period);
+        }
+        return run_cuda(gpu, root, dt, schedule);
+    }
+    let mut system = Nve::new(cell, lj, positions, masses, velocities)?;
     let mut outputs = Outputs::open(root)?;
     for step in 0..=steps {
         if step > 0 {
@@ -175,16 +209,18 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .advance(dt)
                 .map_err(|e| format!("step {step}: {e}"))?;
         }
-        let sample = system.sample()?;
         let time = step as f64 * dt;
-        outputs.record(
-            step,
-            time,
-            sample.potential,
-            sample.kinetic,
-            sample.momentum,
-        )?;
-        if step % stride == 0 || step == steps {
+        if schedule.sampled(step) {
+            let sample = system.sample()?;
+            outputs.record(
+                step,
+                time,
+                sample.potential,
+                sample.kinetic,
+                sample.momentum,
+            )?;
+        }
+        if step.is_multiple_of(schedule.frames) || step == steps {
             cpu_frames(&mut outputs.trajectory, step, time, &system)?;
         }
     }
@@ -197,8 +233,7 @@ fn run_cuda(
     mut system: dynamol_cuda::nve::Nve,
     root: &Path,
     dt: f64,
-    steps: usize,
-    stride: usize,
+    schedule: Schedule,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use dynamol_cuda::nve::{BATCH_STEPS, Snapshot};
 
@@ -224,23 +259,30 @@ fn run_cuda(
     outputs.record(0, 0.0, initial.potential, initial.kinetic, initial.momentum)?;
     write_snapshot(&mut outputs.trajectory, 0, dt, &frame)?;
     let mut step = 0;
+    let steps = schedule.steps;
+    let stride = schedule.frames;
+    let start = std::time::Instant::now();
     while step < steps {
         let count = BATCH_STEPS.min(steps - step).min(stride - step % stride);
-        for sample in system.advance(dt, count)? {
-            step += 1;
+        let mask = (0..count)
+            .filter(|i| schedule.sampled(step + i + 1))
+            .fold(0_u32, |mask, i| mask | (1 << i));
+        for (index, sample) in system.advance_sampled(dt, count, mask)? {
             outputs.record(
-                step,
-                step as f64 * dt,
+                index,
+                index as f64 * dt,
                 sample.potential,
                 sample.kinetic,
                 sample.momentum,
             )?;
         }
+        step += count;
         if step % stride == 0 || step == steps {
             frame = system.snapshot()?;
             write_snapshot(&mut outputs.trajectory, step, dt, &frame)?;
         }
     }
+    let elapsed = start.elapsed().as_nanos();
     let last = system.sample()?;
     let storage = system.residency();
     let cell = system.cell();
@@ -275,11 +317,15 @@ fn run_cuda(
     fs::write(
         root.join("gpu-residency.txt"),
         format!(
-            "list_radius_nm={:.17e}\ncoordinate_readbacks={}\nframe_readbacks={}\nstep_batches={}\n",
+            "list_radius_nm={:.17e}\ncoordinate_readbacks={}\nframe_readbacks={}\nstep_batches={}\nscheduled_rebuilds={}\nrebuild_ns={}\npeak_neighbor_entries={}\nintegration_ns={}\n",
             system.list_radius(),
             storage.coordinate_readbacks,
             storage.frame_readbacks,
             storage.batches,
+            storage.scheduled_rebuilds,
+            storage.rebuild_ns,
+            storage.peak_neighbor_entries,
+            elapsed,
         ),
     )?;
     outputs.complete(dt, steps)?;

@@ -12,6 +12,16 @@ struct Bounds {
     high: Vec3,
 }
 
+pub(crate) fn buffered_radius2(cell: Cell, radius: f64) -> f64 {
+    // Cover roundoff in box-sized coordinate subtractions and translations.
+    let scale = cell
+        .diagonal
+        .into_iter()
+        .chain(cell.tilt.map(f64::abs))
+        .fold(radius, f64::max);
+    (radius + 64.0 * f64::EPSILON * scale).powi(2)
+}
+
 impl Bounds {
     fn new(positions: &[Vec3], ids: &[i32]) -> Self {
         let mut out = Self {
@@ -42,34 +52,44 @@ impl Bounds {
 }
 
 impl BufferedPairs {
-    pub(crate) fn build(layout: &Clusters, cell: Cell, radius: f64) -> Result<Self, String> {
-        // The skin proof protects the exact radius. Pad the mask's comparison
-        // against subtraction roundoff in box-sized coordinates and translations.
-        let scale = cell
-            .diagonal
-            .into_iter()
-            .chain(cell.tilt.map(f64::abs))
-            .fold(radius, f64::max);
-        let radius2 = (radius + 64.0 * f64::EPSILON * scale).powi(2);
-        let (positions, _) = layout.positions.as_chunks::<WIDTH>();
-        let (ids, _) = layout.ids.as_chunks::<WIDTH>();
-        let bounds: Vec<_> = positions
-            .iter()
-            .zip(ids)
-            .map(|(r, ids)| Bounds::new(r, ids))
-            .collect();
+    pub(crate) fn build(
+        layout: &Clusters,
+        cell: Cell,
+        radius: f64,
+        [source_width, target_width]: [usize; 2],
+        use_pair_mask: bool,
+    ) -> Result<Self, String> {
+        let radius2 = buffered_radius2(cell, radius);
+        let bounds = |width| -> Vec<_> {
+            layout
+                .positions
+                .chunks_exact(width)
+                .zip(layout.ids.chunks_exact(width))
+                .map(|(r, ids)| Bounds::new(r, ids))
+                .collect()
+        };
+        let source_bounds = bounds(source_width);
+        let smaller_bounds = (source_width != target_width).then(|| bounds(target_width));
+        let target_bounds = smaller_bounds.as_deref().unwrap_or(&source_bounds);
         let mut out = Self {
-            ranges: Vec::with_capacity(bounds.len()),
+            ranges: Vec::with_capacity(source_bounds.len()),
             neighbors: Vec::new(),
             masks: Vec::new(),
         };
         for (source, &[start, end]) in layout.ranges.iter().enumerate() {
             let first = out.neighbors.len() as u32;
-            let i0 = source * WIDTH;
+            let i0 = source * source_width;
             for &neighbor in &layout.neighbors[start as usize..end as usize] {
                 let target = neighbor.cluster as usize;
                 let shift = layout.shifts[neighbor.image as usize];
-                if bounds[source].separation2(&bounds[target], shift) > radius2 {
+                if source_bounds[source].separation2(&target_bounds[target], shift) > radius2 {
+                    continue;
+                }
+                if !use_pair_mask {
+                    if out.neighbors.len() == u32::MAX as usize {
+                        return Err("CUDA buffered neighbor count exceeds u32".into());
+                    }
+                    out.neighbors.push(neighbor);
                     continue;
                 }
                 let j0 = target * WIDTH;

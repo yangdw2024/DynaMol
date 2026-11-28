@@ -1,0 +1,201 @@
+// Warp subgroups own one source particle each. Each lane gathers a different
+// target lane of the rectangular tile and contributes through a shuffle tree.
+#include <float.h>
+#include <limits>
+
+struct PackedPosition {
+    float4 high;
+    float4 low;
+};
+
+struct FastCutoff {
+    float below, above, core;
+
+    static FastCutoff build(const double* p) {
+        // Bound roundoff in the packed coordinate subtractions, image shift
+        // and squared norm. Resolve the resulting cutoff interval in f64.
+        double span = p[8];
+        for (int k = 0; k < 6; ++k) span += fabs(p[k]);
+        const double band = 32.0 * FLT_EPSILON * span;
+        const double lower = fmax(0.0, p[8] - band);
+        const double upper = p[8] + band;
+        const double core = p[6] + band;
+        return {nextafterf(static_cast<float>(lower * lower), 0.0f),
+                nextafterf(static_cast<float>(upper * upper), std::numeric_limits<float>::infinity()),
+                nextafterf(static_cast<float>(core * core), std::numeric_limits<float>::infinity())};
+    }
+};
+
+__global__ void pack_fast_positions(const double* position, const int* ids, unsigned slots,
+                                    PackedPosition* packed, TiledError* error,
+                                    const unsigned* rebuild) {
+    if (!resident_ready(error, rebuild)) return;
+    const unsigned slot = blockIdx.x * blockDim.x + threadIdx.x;
+    if (slot >= slots) return;
+    const int id = ids[slot];
+    if (id < 0) return;
+    const double* p = position + 3 * static_cast<size_t>(id);
+    const float x = static_cast<float>(p[0]);
+    const float y = static_cast<float>(p[1]);
+    const float z = static_cast<float>(p[2]);
+    if (!(isfinite(x) && isfinite(y) && isfinite(z))) {
+        tiled_error(error, 2, id, id);
+        return;
+    }
+    packed[slot] = {make_float4(x, y, z, 0.0f),
+                    make_float4(static_cast<float>(p[0] - x), static_cast<float>(p[1] - y),
+                                static_cast<float>(p[2] - z), 0.0f)};
+}
+
+template <unsigned source_width, unsigned target_width>
+__device__ bool in_skin(const double* position, const int* ids, unsigned source,
+                        unsigned target, unsigned pair, const double* shift, double radius2) {
+    if (pair >= source_width * target_width) return false;
+    const int a = ids[source * source_width + pair / target_width];
+    const int b = ids[target * target_width + pair % target_width];
+    if (a < 0 || b < 0 || a == b) return false;
+    const double* ri = position + 3 * static_cast<size_t>(a);
+    const double* rj = position + 3 * static_cast<size_t>(b);
+    const double d[3] = {(ri[0] - rj[0]) - shift[0], (ri[1] - rj[1]) - shift[1],
+                         (ri[2] - rj[2]) - shift[2]};
+    return norm2(d) <= radius2;
+}
+
+template <unsigned source_width, unsigned target_width>
+__global__ void prune_fast_tiles(const double* position, const int* ids, NeighborRange* ranges,
+                                 Neighbor* neighbors, unsigned long long* masks, const double* shifts,
+                                 unsigned first, unsigned end, double radius2) {
+    const unsigned thread = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned source = first + thread / 32;
+    if (source >= end) return;
+    const unsigned lane = threadIdx.x % 32;
+    const NeighborRange range = ranges[source];
+    unsigned next = range.first;
+    // Each warp compacts exclusively within its source range. No write
+    // can touch the unread suffix of that range or any other source's list.
+    for (unsigned entry = range.first; entry < range.end; ++entry) {
+        const Neighbor neighbor = neighbors[entry];
+        const double* shift = shifts + 3 * neighbor.image;
+        const bool lower = in_skin<source_width, target_width>(
+            position, ids, source, neighbor.cluster, lane, shift, radius2);
+        unsigned long long mask = __ballot_sync(0xffffffffu, lower);
+        if constexpr (source_width * target_width == 64) {
+            const bool upper = in_skin<source_width, target_width>(
+                position, ids, source, neighbor.cluster, lane + 32, shift, radius2);
+            mask |= static_cast<unsigned long long>(__ballot_sync(0xffffffffu, upper)) << 32;
+        }
+        if (mask == 0) continue;
+        if (lane == 0) {
+            neighbors[next] = neighbor;
+            masks[next] = mask;
+        }
+        ++next;
+    }
+    if (lane == 0) ranges[source].end = next;
+}
+
+template <unsigned source_width, unsigned target_width, bool sample>
+__global__ void fast_tiles(const double* coordinates, const PackedPosition* packed,
+                           const int* ids, const NeighborRange* ranges, const Neighbor* neighbors,
+                           const unsigned long long* masks, const double* shifts, const double* p, FastCutoff cutoff,
+                           unsigned first, unsigned end, double* output, TiledError* error,
+                           const unsigned* rebuild) {
+    if (!resident_ready(error, rebuild)) return;
+    const size_t work = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const size_t slot = first + work / target_width;
+    const unsigned lane = threadIdx.x % target_width;
+    const int id = slot < end ? ids[slot] : -1;
+    float accum[4] = {};
+    if (id >= 0) {
+        const PackedPosition a = packed[slot];
+        const NeighborRange range = ranges[slot / source_width];
+        const auto bit = 1ull << ((slot % source_width) * target_width + lane);
+        const float sigma2 = static_cast<float>(p[6] * p[6]);
+        const float epsilon4 = static_cast<float>(4.0 * p[7]);
+        const float start = static_cast<float>(p[9]);
+        const float start2 = start * start;
+        const float s_a = static_cast<float>(p[10]);
+        const float s_b = static_cast<float>(p[11]);
+        const float s_u = static_cast<float>(p[12]);
+        const double cutoff2 = p[8] * p[8];
+        for (unsigned entry = range.first; entry < range.end; ++entry) {
+            if ((masks[entry] & bit) == 0) continue;
+            const Neighbor neighbor = neighbors[entry];
+            const unsigned target = neighbor.cluster * target_width + lane;
+            const int other_id = ids[target];
+            if (other_id < 0 || id == other_id) continue;
+            const PackedPosition b = packed[target];
+            const double* shift = shifts + 3 * neighbor.image;
+            float d[3] = {
+                (a.high.x - b.high.x) + (a.low.x - b.low.x) - static_cast<float>(shift[0]),
+                (a.high.y - b.high.y) + (a.low.y - b.low.y) - static_cast<float>(shift[1]),
+                (a.high.z - b.high.z) + (a.low.z - b.low.z) - static_cast<float>(shift[2]),
+            };
+            float r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+            if (isfinite(r2) && r2 > cutoff.above) continue;
+            float f[3];
+            [[maybe_unused]] float u;
+            if (!(r2 < cutoff.below && r2 >= cutoff.core) || neighbor.image != 13) {
+                // Include the strict cutoff, repulsive core, and lattice images
+                // in the higher-precision path used by the checked mixed kernel.
+                const double* ri = coordinates + 3 * static_cast<size_t>(id);
+                const double* rj = coordinates + 3 * static_cast<size_t>(other_id);
+                const double exact[3] = {
+                    (ri[0] - rj[0]) - shift[0],
+                    (ri[1] - rj[1]) - shift[1],
+                    (ri[2] - rj[2]) - shift[2],
+                };
+                const double distance2 = norm2(exact);
+                if (!isfinite(distance2)) { tiled_error(error, 2, id, other_id); break; }
+                if (distance2 >= cutoff2) continue;
+                if (distance2 == 0.0) {
+                    tiled_error(error, 1, min(id, other_id), max(id, other_id));
+                    break;
+                }
+                r2 = static_cast<float>(distance2);
+                if (r2 == 0.0f || !isfinite(r2)) { tiled_error(error, 2, id, other_id); break; }
+                const MixedPair pair = MixedInteraction(p).evaluate(distance2, r2);
+                u = pair.energy;
+                for (int k = 0; k < 3; ++k) {
+                    f[k] = pair.compensated
+                        ? (pair.factor * SplitFloat::from_double(exact[k])).leading
+                        : pair.factor.leading * static_cast<float>(exact[k]);
+                }
+            } else {
+                const float inverse = __frcp_rn(r2);
+                const float s = sigma2 * inverse;
+                const float q = s * s * s;
+                const float u6 = epsilon4 * q;
+                float factor = (6.0f * u6) * (2.0f * q - 1.0f) * inverse;
+                u = u6 * (q - 1.0f) - s_u;
+                if (r2 > start2) {
+                    const float x = sqrtf(r2) - start;
+                    factor += x * x * (s_a + x * s_b) * rsqrtf(r2);
+                    if constexpr (sample) u -= x * x * x * (s_a / 3.0f + x * s_b / 4.0f);
+                }
+                for (int k = 0; k < 3; ++k) f[k] = factor * d[k];
+            }
+            if (!(fabsf(f[0]) <= guard && fabsf(f[1]) <= guard && fabsf(f[2]) <= guard)) {
+                tiled_error(error, 4, min(id, other_id), max(id, other_id));
+                break;
+            }
+            if constexpr (sample) accum[0] += 0.5f * u;
+            for (int k = 0; k < 3; ++k) accum[1 + k] += f[k];
+        }
+    }
+    for (unsigned offset = target_width / 2; offset > 0; offset /= 2) {
+        if constexpr (sample) accum[0] += __shfl_down_sync(0xffffffffu, accum[0], offset, target_width);
+        for (int k = 1; k < 4; ++k) accum[k] += __shfl_down_sync(0xffffffffu, accum[k], offset, target_width);
+    }
+    if (lane == 0 && slot < end) {
+        if (!isfinite(accum[0])) { tiled_error(error, 2, id, id); return; }
+        for (int k = 1; k < 4; ++k) {
+            if (!(fabsf(accum[k]) < 2147483648.0f)) {
+                tiled_error(error, 8, id, id);
+                return;
+            }
+        }
+        double* row = output + 4 * static_cast<size_t>(slot);
+        for (int k = 0; k < 4; ++k) row[k] = accum[k];
+    }
+}
