@@ -4,6 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/point.cu");
     println!("cargo:rerun-if-changed=src/resident_nve.cuh");
     println!("cargo:rerun-if-changed=src/fast_nve.cuh");
+    println!("cargo:rerun-if-changed=src/half_nve.cuh");
+    println!("cargo:rerun-if-changed=src/device_nve_list.cuh");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
@@ -22,7 +24,7 @@ fn main() {
         "all-warnings",
     ]);
     if windows {
-        compiler.args(["-Xcompiler", "/WX,/MD,/utf-8"]);
+        compiler.args(["-Xcompiler", "/WX,/MD,/utf-8,/Zc:preprocessor"]);
     } else {
         compiler.args(["-Xcompiler", "-Wall,-Wextra,-Werror,-fPIC"]);
     }

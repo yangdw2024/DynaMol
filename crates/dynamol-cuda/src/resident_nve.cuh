@@ -1,7 +1,10 @@
 // Compiled with point.cu to reuse the same short-range force implementation.
+#include <algorithm>
 #include <memory>
 #include <new>
 #include "fast_nve.cuh"
+#include "half_nve.cuh"
+#include "device_nve_list.cuh"
 
 static constexpr unsigned batch_capacity = 20;
 static constexpr unsigned thermo_columns = 5;
@@ -76,9 +79,10 @@ __global__ void drift_nve(double* positions, double* velocities, const double* m
     if ((scheduled && id == 0) || norm2(travel) >= limit2) atomicOr(&control->rebuild, 1u);
 }
 
-template <bool sample>
+template <bool sample, bool half_list = false>
 __global__ void kick_nve(double* velocities, const double* mass, double* forces, const int* ids,
-                          const double* rows, unsigned slots, double dt, double* partial,
+                          const double* rows, const unsigned long long* half_forces,
+                          unsigned slots, double dt, double* partial,
                           NveControl* control) {
     if (!resident_ready(&control->error, &control->rebuild)) return;
     const unsigned lane = threadIdx.x;
@@ -92,7 +96,12 @@ __global__ void kick_nve(double* velocities, const double* mass, double* forces,
         const double half = dt == 0.0 ? 0.0 : 0.5 * dt / m;
         double v[3];
         for (int k = 0; k < 3; ++k) {
-            forces[i + k] = row[1 + k];
+            if constexpr (half_list) {
+                const long long fixed = static_cast<long long>(half_forces[3 * static_cast<size_t>(slot) + k]);
+                forces[i + k] = static_cast<double>(fixed) / force_scale;
+            } else {
+                forces[i + k] = row[1 + k];
+            }
             v[k] = velocities[i + k];
             if (dt != 0.0) velocities[i + k] = v[k] += half * forces[i + k];
             if (!isfinite(v[k])) tiled_error(&control->error, 16, id, id);
@@ -162,8 +171,10 @@ struct ResidentNve {
     DeviceBuffer<Neighbor> neighbors;
     DeviceBuffer<unsigned> masks;
     DeviceBuffer<unsigned long long> fast_masks;
+    DeviceBuffer<unsigned long long> half_forces;
     DeviceBuffer<PackedPosition> packed;
     DeviceBuffer<NveControl> control;
+    DeviceNveList device_list;
 
     ~ResidentNve() { if (stream != nullptr) cudaStreamDestroy(stream); }
 
@@ -189,11 +200,36 @@ struct ResidentNve {
         return cudaMemsetAsync(&control.data->completed, 0, sizeof(unsigned), stream);
     }
 
+    cudaError_t rebase() const {
+        const unsigned blocks = (atoms + threads_per_block - 1) / threads_per_block;
+        rebase_nve<<<blocks, threads_per_block, 0, stream>>>(
+            position.data, anchor.data, images.data, potential.data, atoms, control.data);
+        return cudaGetLastError();
+    }
+
+    bool half_list() const { return mode == 5 || mode == 6; }
+
+    cudaError_t allocate_fast_layout(unsigned slots_to_allocate, unsigned entries) {
+        auto status = packed.allocate(slots_to_allocate);
+        if (status == cudaSuccess && half_list()) {
+            status = half_forces.allocate(3 * static_cast<size_t>(slots_to_allocate));
+        }
+        if (status == cudaSuccess) status = fast_masks.allocate(entries);
+        return status;
+    }
+
     template <bool sample>
     cudaError_t launch_fast(unsigned first, unsigned end) const {
+        if (half_list()) {
+            half_tiles<sample><<<(end - first) / half_width, threads_per_block, 0, stream>>>(
+                position.data, packed.data, ids.data, ranges.data, neighbors.data, fast_masks.data,
+                shifts.data, potential.data, fast_cutoff, first / half_width,
+                half_forces.data, rows.data, &control.data->error, &control.data->rebuild);
+            return cudaGetLastError();
+        }
         auto kernel = fast_tiles<4, 4, sample>;
         if (mode == 3) kernel = fast_tiles<8, 4, sample>;
-        if (mode == 4) kernel = fast_tiles<8, 8, sample>;
+        if (mode >= 4) kernel = fast_tiles<8, 8, sample>;
         const size_t work = static_cast<size_t>(end - first) * target_width;
         const unsigned blocks = static_cast<unsigned>((work + threads_per_block - 1) / threads_per_block);
         kernel<<<blocks, threads_per_block, 0, stream>>>(
@@ -207,6 +243,7 @@ struct ResidentNve {
         auto kernel = prune_fast_tiles<4, 4>;
         if (mode == 3) kernel = prune_fast_tiles<8, 4>;
         if (mode == 4) kernel = prune_fast_tiles<8, 8>;
+        if (mode == 5) kernel = prune_fast_tiles<8, 8, true>;
         constexpr unsigned warps = threads_per_block / 32;
         const unsigned blocks = (end - first + warps - 1) / warps;
         kernel<<<blocks, threads_per_block, 0, stream>>>(
@@ -218,6 +255,11 @@ struct ResidentNve {
     cudaError_t finish_step(double dt, bool sample) const {
         unsigned first = 0;
         const unsigned blocks = (slots + threads_per_block - 1) / threads_per_block;
+        if (half_list()) {
+            const auto status = cudaMemsetAsync(half_forces.data, 0,
+                3 * static_cast<size_t>(slots) * sizeof(unsigned long long), stream);
+            if (status != cudaSuccess) return status;
+        }
         if (mode >= 2) {
             pack_fast_positions<<<blocks, threads_per_block, 0, stream>>>(
                 position.data, ids.data, slots, packed.data, &control.data->error, &control.data->rebuild);
@@ -241,8 +283,10 @@ struct ResidentNve {
             first = end;
         }
         auto kick = sample ? kick_nve<true> : kick_nve<false>;
+        if (half_list()) kick = sample ? kick_nve<true, true> : kick_nve<false, true>;
         kick<<<blocks, threads_per_block, 0, stream>>>(
-            velocity.data, mass.data, force.data, ids.data, rows.data, slots, dt, partial.data, control.data);
+            velocity.data, mass.data, force.data, ids.data, rows.data, half_forces.data,
+            slots, dt, partial.data, control.data);
         const cudaError_t status = cudaGetLastError();
         if (status != cudaSuccess) return status;
         record_nve<<<1, 1, 0, stream>>>(partial.data, blocks, samples.data, sample, control.data);
@@ -266,10 +310,10 @@ extern "C" int dynamol_nve_create(const double* position, const double* velocity
     status = cudaStreamCreateWithFlags(&state->stream, cudaStreamNonBlocking);
     if (status != cudaSuccess) return status;
     state->atoms = atoms;
-    if (mode > 4) return cudaErrorInvalidValue;
+    if (mode > 7) return cudaErrorInvalidValue;
     state->mode = mode;
     state->source_width = mode >= 3 ? 8 : 4;
-    state->target_width = mode == 4 ? 8 : 4;
+    state->target_width = mode >= 4 ? 8 : 4;
     if (mode >= 2) state->fast_cutoff = FastCutoff::build(parameters);
     state->limit2 = limit2;
     const size_t components = 3 * static_cast<size_t>(atoms);
@@ -295,11 +339,7 @@ extern "C" int dynamol_nve_create(const double* position, const double* velocity
 extern "C" void dynamol_nve_destroy(ResidentNve* state) { delete state; }
 
 extern "C" int dynamol_nve_rebase(ResidentNve* state, double* coordinates, NveControl* control) {
-    const unsigned blocks = (state->atoms + threads_per_block - 1) / threads_per_block;
-    rebase_nve<<<blocks, threads_per_block, 0, state->stream>>>(
-        state->position.data, state->anchor.data, state->images.data, state->potential.data,
-        state->atoms, state->control.data);
-    cudaError_t status = cudaGetLastError();
+    cudaError_t status = state->rebase();
     if (status == cudaSuccess) status = state->download(control, state->control.data, 1);
     if (status == cudaSuccess) status = state->download(coordinates, state->position.data,
                                                        3 * static_cast<size_t>(state->atoms));
@@ -324,8 +364,7 @@ extern "C" int dynamol_nve_install(ResidentNve* state, const int* ids, const Nei
     if (status == cudaSuccess) status = state->upload(state->ranges, ranges, clusters);
     if (status == cudaSuccess) status = state->upload(state->neighbors, neighbors, entries);
     if (status == cudaSuccess && state->mode < 2) status = state->upload(state->masks, masks, entries);
-    if (status == cudaSuccess && state->mode >= 2) status = state->packed.allocate(slots);
-    if (status == cudaSuccess && state->mode >= 2) status = state->fast_masks.allocate(entries);
+    if (status == cudaSuccess && state->mode >= 2) status = state->allocate_fast_layout(slots, entries);
     if (status == cudaSuccess) status = state->upload(state->shifts, shifts, 27 * 3);
     if (status == cudaSuccess) status = state->rows.allocate(4 * static_cast<size_t>(slots));
     if (status == cudaSuccess) status = state->partial.allocate(thermo_columns * blocks);
@@ -339,6 +378,110 @@ extern "C" int dynamol_nve_install(ResidentNve* state, const int* ids, const Nei
     }
     if (status == cudaSuccess) status = cudaMemsetAsync(&state->control.data->rebuild, 0,
                                                        sizeof(unsigned), state->stream);
+    status = state->sync(status);
+    if (status == cudaSuccess) {
+        state->span_ends = std::move(ends);
+        state->spans = spans;
+        state->slots = slots;
+    }
+    return status;
+}
+
+// Only metadata crosses the PCIe boundary. The counts bound the subsequent
+// allocations and desktop GPU dispatches before any neighbor writes.
+extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* shape, const double* shifts,
+                                         double radius2, NveControl* control, unsigned* capacity) {
+    const NveGrid grid{shape[0], shape[1], shape[2]};
+    const unsigned cells = grid.size();
+    const unsigned atoms = state->atoms;
+    const auto stream = state->stream;
+    DeviceNveList& list = state->device_list;
+    auto status = list.key.allocate(atoms);
+    if (status == cudaSuccess) status = list.sorted_key.allocate(atoms);
+    if (status == cudaSuccess) status = list.atom.allocate(atoms);
+    if (status == cudaSuccess) status = list.sorted_atom.allocate(atoms);
+    if (status == cudaSuccess) status = list.bin_ranges.allocate(cells);
+    if (status == cudaSuccess) status = list.bin_sizes.allocate(cells + 1);
+    if (status == cudaSuccess) status = list.bin_offsets.allocate(cells + 1);
+    if (status == cudaSuccess) status = state->upload(state->shifts, shifts, 27 * 3);
+    if (status == cudaSuccess) status = state->rebase();
+    if (status != cudaSuccess) return state->sync(status);
+    const unsigned atom_blocks = (atoms + threads_per_block - 1) / threads_per_block;
+    key_nve_particles<<<atom_blocks, threads_per_block, 0, stream>>>(
+        state->position.data, state->potential.data, atoms, grid, list.key.data, list.atom.data,
+        &state->control.data->error);
+    status = cudaGetLastError();
+    if (status == cudaSuccess) status = list.sort(atoms, stream);
+    if (status == cudaSuccess) status = cudaMemsetAsync(list.bin_ranges.data, 0,
+        static_cast<size_t>(cells) * sizeof(NeighborRange), stream);
+    if (status != cudaSuccess) return state->sync(status);
+    locate_nve_bins<<<atom_blocks, threads_per_block, 0, stream>>>(list.sorted_key.data, atoms, list.bin_ranges.data);
+    status = cudaGetLastError();
+    if (status != cudaSuccess) return state->sync(status);
+    const unsigned cell_blocks = (cells + threads_per_block) / threads_per_block;
+    size_nve_bins<<<cell_blocks, threads_per_block, 0, stream>>>(list.bin_ranges.data, cells, list.bin_sizes.data);
+    status = cudaGetLastError();
+    if (status == cudaSuccess) status = list.scan(list.bin_sizes.data, list.bin_offsets.data, cells + 1, stream);
+    unsigned clusters = 0;
+    if (status == cudaSuccess) status = state->download(&clusters, list.bin_offsets.data + cells, 1);
+    if (status == cudaSuccess) status = state->download(control, state->control.data, 1);
+    status = state->sync(status);
+    if (status != cudaSuccess || control->error.flags != 0) return status;
+    if (clusters == 0 || clusters > atoms || clusters > UINT_MAX / half_width) return cudaErrorInvalidConfiguration;
+
+    const unsigned slots = half_width * clusters;
+    status = state->ids.allocate(slots);
+    if (status == cudaSuccess) status = state->ranges.allocate(clusters);
+    if (status == cudaSuccess) status = list.cells.allocate(clusters);
+    if (status == cudaSuccess) status = list.bounds.allocate(clusters);
+    if (status == cudaSuccess) status = list.tile_sizes.allocate(clusters + 1);
+    if (status == cudaSuccess) status = list.tile_offsets.allocate(clusters + 1);
+    if (status == cudaSuccess) status = list.maximum.allocate(1);
+    if (status == cudaSuccess) status = cudaMemsetAsync(list.maximum.data, 0, sizeof(unsigned), stream);
+    if (status != cudaSuccess) return state->sync(status);
+    cluster_nve_bins<<<cells, threads_per_block, 0, stream>>>(
+        state->position.data, list.sorted_atom.data, list.bin_ranges.data, list.bin_offsets.data,
+        state->ids.data, list.cells.data, list.bounds.data);
+    status = cudaGetLastError();
+    if (status != cudaSuccess) return state->sync(status);
+    auto reserve = state->half_list() ? reserve_nve_tiles<true> : reserve_nve_tiles<false>;
+    reserve<<<(clusters + threads_per_block) / threads_per_block, threads_per_block, 0, stream>>>(
+        grid, list.cells.data, list.bin_offsets.data, clusters, list.tile_sizes.data, list.maximum.data);
+    status = cudaGetLastError();
+    if (status == cudaSuccess) status = list.scan(list.tile_sizes.data, list.tile_offsets.data, clusters + 1, stream);
+    unsigned long long entries = 0;
+    unsigned maximum = 0;
+    if (status == cudaSuccess) status = state->download(&entries, list.tile_offsets.data + clusters, 1);
+    if (status == cudaSuccess) status = state->download(&maximum, list.maximum.data, 1);
+    status = state->sync(status);
+    if (status != cudaSuccess) return status;
+    constexpr unsigned tile_limit = (8u * 1024u * 1024u) / (half_width * half_width);
+    if (entries > UINT_MAX || maximum > tile_limit) return cudaErrorInvalidConfiguration;
+    *capacity = static_cast<unsigned>(entries);
+    status = state->neighbors.allocate(*capacity);
+    if (status == cudaSuccess) status = state->allocate_fast_layout(slots, *capacity);
+    if (status == cudaSuccess) status = state->rows.allocate(4 * static_cast<size_t>(slots));
+    if (status == cudaSuccess) status = state->partial.allocate(
+        thermo_columns * ((static_cast<size_t>(slots) + threads_per_block - 1) / threads_per_block));
+    if (status != cudaSuccess) return state->sync(status);
+
+    std::unique_ptr<unsigned[]> ends(new (std::nothrow) unsigned[clusters]);
+    if (!ends) return cudaErrorMemoryAllocation;
+    const unsigned chunk = tile_limit / std::max(1u, maximum);
+    unsigned spans = 0;
+    constexpr unsigned warps = threads_per_block / 32;
+    auto fill = state->half_list() ? fill_nve_tiles<true> : fill_nve_tiles<false>;
+    for (unsigned first = 0; status == cudaSuccess && first < clusters;) {
+        const unsigned end = first + std::min(chunk, clusters - first);
+        fill<<<(end - first + warps - 1) / warps, threads_per_block, 0, stream>>>(
+            state->position.data, state->ids.data, grid, list.cells.data, list.bin_offsets.data, list.bounds.data,
+            list.tile_offsets.data, state->shifts.data, radius2, first, end, state->ranges.data,
+            state->neighbors.data, state->fast_masks.data);
+        status = cudaGetLastError();
+        ends[spans++] = half_width * end;
+        first = end;
+    }
+    if (status == cudaSuccess) status = cudaMemsetAsync(&state->control.data->rebuild, 0, sizeof(unsigned), stream);
     status = state->sync(status);
     if (status == cudaSuccess) {
         state->span_ends = std::move(ends);
@@ -377,5 +520,22 @@ extern "C" int dynamol_nve_snapshot(ResidentNve* state, double* position, double
     cudaError_t status = state->download(position, state->position.data, components);
     if (status == cudaSuccess) status = state->download(velocity, state->velocity.data, components);
     if (status == cudaSuccess) status = state->download(images, state->images.data, components);
+    return state->sync(status);
+}
+
+// Used by the Rust regression test to compare the emitted mask bits against
+// an independent enumeration on a small periodic system.
+extern "C" int dynamol_nve_inspect_list(ResidentNve* state, unsigned* sizes, int* ids,
+                                       NeighborRange* ranges, Neighbor* neighbors, unsigned long long* masks) {
+    if (ids == nullptr) {
+        sizes[0] = state->slots;
+        sizes[1] = static_cast<unsigned>(state->neighbors.capacity);
+        return cudaSuccess;
+    }
+    if (sizes[0] != state->slots || sizes[1] != state->neighbors.capacity) return cudaErrorInvalidValue;
+    auto status = state->download(ids, state->ids.data, sizes[0]);
+    if (status == cudaSuccess) status = state->download(ranges, state->ranges.data, sizes[0] / half_width);
+    if (status == cudaSuccess && sizes[1] != 0) status = state->download(neighbors, state->neighbors.data, sizes[1]);
+    if (status == cudaSuccess && sizes[1] != 0) status = state->download(masks, state->fast_masks.data, sizes[1]);
     return state->sync(status);
 }

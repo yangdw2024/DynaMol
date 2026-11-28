@@ -317,9 +317,10 @@ fn run_cuda(
     fs::write(
         root.join("gpu-residency.txt"),
         format!(
-            "list_radius_nm={:.17e}\ncoordinate_readbacks={}\nframe_readbacks={}\nstep_batches={}\nscheduled_rebuilds={}\nrebuild_ns={}\npeak_neighbor_entries={}\nintegration_ns={}\n",
+            "list_radius_nm={:.17e}\ncoordinate_readbacks={}\ndevice_rebuilds={}\nframe_readbacks={}\nstep_batches={}\nscheduled_rebuilds={}\nrebuild_ns={}\npeak_neighbor_entries={}\nintegration_ns={}\n",
             system.list_radius(),
             storage.coordinate_readbacks,
+            storage.device_rebuilds,
             storage.frame_readbacks,
             storage.batches,
             storage.scheduled_rebuilds,

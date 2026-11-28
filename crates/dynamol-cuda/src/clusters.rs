@@ -26,7 +26,7 @@ fn image_index([x, y, z]: [i32; 3]) -> u32 {
     ((x + 1) * 9 + (y + 1) * 3 + z + 1) as u32
 }
 
-fn images(cell: Cell) -> [Vec3; 27] {
+pub(crate) fn images(cell: Cell) -> [Vec3; 27] {
     std::array::from_fn(|i| {
         let lattice = [
             (i / 9) as i32 - 1,
@@ -37,7 +37,7 @@ fn images(cell: Cell) -> [Vec3; 27] {
     })
 }
 
-fn bin_counts(cell: Cell, cutoff: f64, atoms: i32) -> Result<[i32; 3], String> {
+pub(crate) fn bin_counts(cell: Cell, cutoff: f64, atoms: i32) -> Result<[i32; 3], String> {
     let inverse_columns: [Vec3; 3] = std::array::from_fn(|k| {
         let mut basis = [0.0; 3];
         basis[k] = 1.0;

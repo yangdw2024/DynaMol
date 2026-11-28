@@ -26,6 +26,81 @@ struct FastCutoff {
     }
 };
 
+struct FastPotential {
+    double cutoff2;
+    float sigma2, epsilon4, start, start2, s_a, s_b, s_u;
+
+    __device__ explicit FastPotential(const double* p)
+        : cutoff2(p[8] * p[8]), sigma2(static_cast<float>(p[6] * p[6])),
+          epsilon4(static_cast<float>(4.0 * p[7])), start(static_cast<float>(p[9])),
+          start2(start * start), s_a(static_cast<float>(p[10])),
+          s_b(static_cast<float>(p[11])), s_u(static_cast<float>(p[12])) {}
+};
+
+enum class PairResult { outside, inside, invalid };
+
+template <bool sample>
+__device__ __forceinline__ PairResult fast_pair(
+    const double* coordinates, const double* p, const FastPotential& lj, FastCutoff cutoff,
+    const PackedPosition& a, const PackedPosition& b, const double* shift, unsigned image,
+    int id, int other_id, TiledError* error, float (&f)[3], float& u
+) {
+    const float d[3] = {
+        (a.high.x - b.high.x) + (a.low.x - b.low.x) - static_cast<float>(shift[0]),
+        (a.high.y - b.high.y) + (a.low.y - b.low.y) - static_cast<float>(shift[1]),
+        (a.high.z - b.high.z) + (a.low.z - b.low.z) - static_cast<float>(shift[2]),
+    };
+    const float r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+    if (isfinite(r2) && r2 > cutoff.above) return PairResult::outside;
+    if (!(r2 < cutoff.below && r2 >= cutoff.core) || image != 13) {
+        // Resolve the strict cutoff, repulsive core and lattice image in f64.
+        const double* ri = coordinates + 3 * static_cast<size_t>(id);
+        const double* rj = coordinates + 3 * static_cast<size_t>(other_id);
+        const double exact[3] = {(ri[0] - rj[0]) - shift[0], (ri[1] - rj[1]) - shift[1],
+                                 (ri[2] - rj[2]) - shift[2]};
+        const double distance2 = norm2(exact);
+        if (!isfinite(distance2)) {
+            tiled_error(error, 2, id, other_id);
+            return PairResult::invalid;
+        }
+        if (distance2 >= lj.cutoff2) return PairResult::outside;
+        if (distance2 == 0.0) {
+            tiled_error(error, 1, min(id, other_id), max(id, other_id));
+            return PairResult::invalid;
+        }
+        const float mixed_r2 = static_cast<float>(distance2);
+        if (mixed_r2 == 0.0f || !isfinite(mixed_r2)) {
+            tiled_error(error, 2, id, other_id);
+            return PairResult::invalid;
+        }
+        const MixedPair pair = MixedInteraction(p).evaluate(distance2, mixed_r2);
+        if constexpr (sample) u = pair.energy;
+        for (int k = 0; k < 3; ++k) {
+            f[k] = pair.compensated
+                ? (pair.factor * SplitFloat::from_double(exact[k])).leading
+                : pair.factor.leading * static_cast<float>(exact[k]);
+        }
+    } else {
+        const float inverse = __frcp_rn(r2);
+        const float s = lj.sigma2 * inverse;
+        const float q = s * s * s;
+        const float u6 = lj.epsilon4 * q;
+        float factor = (6.0f * u6) * (2.0f * q - 1.0f) * inverse;
+        if constexpr (sample) u = u6 * (q - 1.0f) - lj.s_u;
+        if (r2 > lj.start2) {
+            const float x = sqrtf(r2) - lj.start;
+            factor += x * x * (lj.s_a + x * lj.s_b) * rsqrtf(r2);
+            if constexpr (sample) u -= x * x * x * (lj.s_a / 3.0f + x * lj.s_b / 4.0f);
+        }
+        for (int k = 0; k < 3; ++k) f[k] = factor * d[k];
+    }
+    if (!(fabsf(f[0]) <= guard && fabsf(f[1]) <= guard && fabsf(f[2]) <= guard)) {
+        tiled_error(error, 4, min(id, other_id), max(id, other_id));
+        return PairResult::invalid;
+    }
+    return PairResult::inside;
+}
+
 __global__ void pack_fast_positions(const double* position, const int* ids, unsigned slots,
                                     PackedPosition* packed, TiledError* error,
                                     const unsigned* rebuild) {
@@ -47,10 +122,13 @@ __global__ void pack_fast_positions(const double* position, const int* ids, unsi
                                 static_cast<float>(p[2] - z), 0.0f)};
 }
 
-template <unsigned source_width, unsigned target_width>
+template <unsigned source_width, unsigned target_width, bool half = false>
 __device__ bool in_skin(const double* position, const int* ids, unsigned source,
                         unsigned target, unsigned pair, const double* shift, double radius2) {
     if (pair >= source_width * target_width) return false;
+    if constexpr (half) {
+        if (source == target && pair / target_width >= pair % target_width) return false;
+    }
     const int a = ids[source * source_width + pair / target_width];
     const int b = ids[target * target_width + pair % target_width];
     if (a < 0 || b < 0 || a == b) return false;
@@ -61,7 +139,7 @@ __device__ bool in_skin(const double* position, const int* ids, unsigned source,
     return norm2(d) <= radius2;
 }
 
-template <unsigned source_width, unsigned target_width>
+template <unsigned source_width, unsigned target_width, bool half = false>
 __global__ void prune_fast_tiles(const double* position, const int* ids, NeighborRange* ranges,
                                  Neighbor* neighbors, unsigned long long* masks, const double* shifts,
                                  unsigned first, unsigned end, double radius2) {
@@ -75,12 +153,15 @@ __global__ void prune_fast_tiles(const double* position, const int* ids, Neighbo
     // can touch the unread suffix of that range or any other source's list.
     for (unsigned entry = range.first; entry < range.end; ++entry) {
         const Neighbor neighbor = neighbors[entry];
+        // Even rejected tiles reach the ballot before compaction can overwrite
+        // their old entries. Every lane must see one decision per iteration.
+        const bool owned = !half || neighbor.cluster >= source;
         const double* shift = shifts + 3 * neighbor.image;
-        const bool lower = in_skin<source_width, target_width>(
+        const bool lower = owned && in_skin<source_width, target_width, half>(
             position, ids, source, neighbor.cluster, lane, shift, radius2);
         unsigned long long mask = __ballot_sync(0xffffffffu, lower);
         if constexpr (source_width * target_width == 64) {
-            const bool upper = in_skin<source_width, target_width>(
+            const bool upper = owned && in_skin<source_width, target_width, half>(
                 position, ids, source, neighbor.cluster, lane + 32, shift, radius2);
             mask |= static_cast<unsigned long long>(__ballot_sync(0xffffffffu, upper)) << 32;
         }
@@ -110,75 +191,19 @@ __global__ void fast_tiles(const double* coordinates, const PackedPosition* pack
         const PackedPosition a = packed[slot];
         const NeighborRange range = ranges[slot / source_width];
         const auto bit = 1ull << ((slot % source_width) * target_width + lane);
-        const float sigma2 = static_cast<float>(p[6] * p[6]);
-        const float epsilon4 = static_cast<float>(4.0 * p[7]);
-        const float start = static_cast<float>(p[9]);
-        const float start2 = start * start;
-        const float s_a = static_cast<float>(p[10]);
-        const float s_b = static_cast<float>(p[11]);
-        const float s_u = static_cast<float>(p[12]);
-        const double cutoff2 = p[8] * p[8];
+        const FastPotential lj(p);
         for (unsigned entry = range.first; entry < range.end; ++entry) {
             if ((masks[entry] & bit) == 0) continue;
             const Neighbor neighbor = neighbors[entry];
             const unsigned target = neighbor.cluster * target_width + lane;
             const int other_id = ids[target];
             if (other_id < 0 || id == other_id) continue;
-            const PackedPosition b = packed[target];
-            const double* shift = shifts + 3 * neighbor.image;
-            float d[3] = {
-                (a.high.x - b.high.x) + (a.low.x - b.low.x) - static_cast<float>(shift[0]),
-                (a.high.y - b.high.y) + (a.low.y - b.low.y) - static_cast<float>(shift[1]),
-                (a.high.z - b.high.z) + (a.low.z - b.low.z) - static_cast<float>(shift[2]),
-            };
-            float r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
-            if (isfinite(r2) && r2 > cutoff.above) continue;
             float f[3];
-            [[maybe_unused]] float u;
-            if (!(r2 < cutoff.below && r2 >= cutoff.core) || neighbor.image != 13) {
-                // Include the strict cutoff, repulsive core, and lattice images
-                // in the higher-precision path used by the checked mixed kernel.
-                const double* ri = coordinates + 3 * static_cast<size_t>(id);
-                const double* rj = coordinates + 3 * static_cast<size_t>(other_id);
-                const double exact[3] = {
-                    (ri[0] - rj[0]) - shift[0],
-                    (ri[1] - rj[1]) - shift[1],
-                    (ri[2] - rj[2]) - shift[2],
-                };
-                const double distance2 = norm2(exact);
-                if (!isfinite(distance2)) { tiled_error(error, 2, id, other_id); break; }
-                if (distance2 >= cutoff2) continue;
-                if (distance2 == 0.0) {
-                    tiled_error(error, 1, min(id, other_id), max(id, other_id));
-                    break;
-                }
-                r2 = static_cast<float>(distance2);
-                if (r2 == 0.0f || !isfinite(r2)) { tiled_error(error, 2, id, other_id); break; }
-                const MixedPair pair = MixedInteraction(p).evaluate(distance2, r2);
-                u = pair.energy;
-                for (int k = 0; k < 3; ++k) {
-                    f[k] = pair.compensated
-                        ? (pair.factor * SplitFloat::from_double(exact[k])).leading
-                        : pair.factor.leading * static_cast<float>(exact[k]);
-                }
-            } else {
-                const float inverse = __frcp_rn(r2);
-                const float s = sigma2 * inverse;
-                const float q = s * s * s;
-                const float u6 = epsilon4 * q;
-                float factor = (6.0f * u6) * (2.0f * q - 1.0f) * inverse;
-                u = u6 * (q - 1.0f) - s_u;
-                if (r2 > start2) {
-                    const float x = sqrtf(r2) - start;
-                    factor += x * x * (s_a + x * s_b) * rsqrtf(r2);
-                    if constexpr (sample) u -= x * x * x * (s_a / 3.0f + x * s_b / 4.0f);
-                }
-                for (int k = 0; k < 3; ++k) f[k] = factor * d[k];
-            }
-            if (!(fabsf(f[0]) <= guard && fabsf(f[1]) <= guard && fabsf(f[2]) <= guard)) {
-                tiled_error(error, 4, min(id, other_id), max(id, other_id));
-                break;
-            }
+            float u;
+            const PairResult result = fast_pair<sample>(coordinates, p, lj, cutoff, a, packed[target],
+                shifts + 3 * neighbor.image, neighbor.image, id, other_id, error, f, u);
+            if (result == PairResult::invalid) break;
+            if (result == PairResult::outside) continue;
             if constexpr (sample) accum[0] += 0.5f * u;
             for (int k = 0; k < 3; ++k) accum[1 + k] += f[k];
         }
