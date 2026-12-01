@@ -54,6 +54,7 @@ dependencies = [
  "dynamol-cpu",
  "dynamol-io",
  "dynamol-oracle",
+ "serde",
  "serde_json",
 ]
 

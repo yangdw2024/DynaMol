@@ -1,5 +1,6 @@
-use dynamol_core::SinglePoint;
+use dynamol_core::{Cell, SinglePoint, Vec3};
 use dynamol_cpu::bonded::{Potential, evaluate};
+use dynamol_io::{Model, top::Term};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -9,9 +10,13 @@ use std::{
 
 const USAGE: &str = "usage: dynamol bonded-point --gro FRAME.gro --top SYSTEM.top";
 
-pub(super) fn accumulate(out: &mut SinglePoint, local: &SinglePoint, indices: &[usize]) {
+pub(super) fn accumulate(
+    out: &mut SinglePoint,
+    local: &SinglePoint,
+    indices: impl IntoIterator<Item = usize>,
+) {
     out.energy += local.energy;
-    for (&i, force) in indices.iter().zip(&local.forces) {
+    for (i, force) in indices.into_iter().zip(&local.forces) {
         for (target, value) in out.forces[i].iter_mut().zip(force) {
             *target += value;
         }
@@ -37,7 +42,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let model = dynamol_io::load(Path::new(gro.ok_or(USAGE)?), Path::new(top.ok_or(USAGE)?))?;
-    let (total, components) = evaluate_model(&model)?;
+    let plan = BondedPlan::new(&model);
+    let positions: Vec<_> = model.gro.atoms.iter().map(|a| a.position).collect();
+    let mut components = empty_components(positions.len());
+    let total = plan.evaluate(&positions, Some(&mut components))?;
     let components:BTreeMap<_,_>=components.into_iter().map(|(name,value)| {
         let value=value.checked()?;
         Ok((name,json!({"energy_kj_mol":value.energy,"forces_kj_mol_nm":value.forces,"virial_kj_mol":value.virial})))
@@ -54,92 +62,126 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 pub(super) type Components = BTreeMap<&'static str, SinglePoint>;
 
-pub(super) fn evaluate_model(
-    model: &dynamol_io::Model,
-) -> Result<(SinglePoint, Components), String> {
-    let n = model.gro.atoms.len();
-    let mut components: BTreeMap<&str, SinglePoint> =
-        ["Bond", "Angle", "Proper-Dih.", "Per.-Imp.-Dih."]
-            .into_iter()
-            .map(|name| (name, SinglePoint::zeros(n)))
-            .collect();
-    let mut total = SinglePoint::zeros(n);
-    for (block, span) in model.top.blocks.iter().zip(model.layout.blocks()) {
-        let template = &model.top.templates[&block.name];
-        // Convert angles exactly once per term, before expanding template copies.
-        let terms: Vec<_> = template
-            .terms
+pub(super) fn empty_components(n: usize) -> Components {
+    ["Bond", "Angle", "Proper-Dih.", "Per.-Imp.-Dih."]
+        .into_iter()
+        .map(|name| (name, SinglePoint::zeros(n)))
+        .collect()
+}
+
+struct Block<'a> {
+    name: &'a str,
+    start: usize,
+    count: usize,
+    atoms_per_molecule: usize,
+    terms: Vec<(&'a Term, &'static str, Potential)>,
+}
+
+pub(super) struct BondedPlan<'a> {
+    cell: Cell,
+    blocks: Vec<Block<'a>>,
+}
+
+fn potential(term: &Term) -> Option<(&'static str, Potential)> {
+    let p = &term.params;
+    Some(match (term.kind.as_str(), term.function) {
+        ("bonds", Some(1)) => (
+            "Bond",
+            Potential::Bond {
+                length_nm: p[0],
+                k: p[1],
+            },
+        ),
+        ("angles", Some(1)) => (
+            "Angle",
+            Potential::Angle {
+                radians: p[0].to_radians(),
+                k: p[1],
+            },
+        ),
+        ("dihedrals", Some(function @ (4 | 9))) => (
+            if function == 4 {
+                "Per.-Imp.-Dih."
+            } else {
+                "Proper-Dih."
+            },
+            Potential::Periodic {
+                phase_radians: p[0].to_radians(),
+                k: p[1],
+                multiplicity: p[2] as u32,
+            },
+        ),
+        _ => return None,
+    })
+}
+
+impl<'a> BondedPlan<'a> {
+    pub(super) fn new(model: &'a Model) -> Self {
+        let blocks = model
+            .top
+            .blocks
             .iter()
-            .filter_map(|term| {
-                let p = &term.params;
-                let (label, potential) = match (term.kind.as_str(), term.function) {
-                    ("bonds", Some(1)) => (
-                        "Bond",
-                        Potential::Bond {
-                            length_nm: p[0],
-                            k: p[1],
-                        },
-                    ),
-                    ("angles", Some(1)) => (
-                        "Angle",
-                        Potential::Angle {
-                            radians: p[0].to_radians(),
-                            k: p[1],
-                        },
-                    ),
-                    ("dihedrals", Some(9)) => (
-                        "Proper-Dih.",
-                        Potential::Periodic {
-                            phase_radians: p[0].to_radians(),
-                            k: p[1],
-                            multiplicity: p[2] as u32,
-                        },
-                    ),
-                    ("dihedrals", Some(4)) => (
-                        "Per.-Imp.-Dih.",
-                        Potential::Periodic {
-                            phase_radians: p[0].to_radians(),
-                            k: p[1],
-                            multiplicity: p[2] as u32,
-                        },
-                    ),
-                    _ => return None,
-                };
-                Some((term, label, potential))
+            .zip(model.layout.blocks())
+            .map(|(block, span)| {
+                let terms = model.top.templates[&block.name]
+                    .terms
+                    .iter()
+                    .filter_map(|term| potential(term).map(|(label, kernel)| (term, label, kernel)))
+                    .collect();
+                Block {
+                    name: &block.name,
+                    start: span.atoms.start,
+                    count: block.count,
+                    atoms_per_molecule: span.atoms_per_molecule,
+                    terms,
+                }
             })
             .collect();
-        for copy in 0..block.count {
-            let base = span.atoms.start + copy * span.atoms_per_molecule;
-            for (term, label, potential) in &terms {
-                let indices: Vec<_> = term.atoms.iter().map(|i| base + i - 1).collect();
-                let xyz: Vec<_> = indices
-                    .iter()
-                    .map(|&i| model.gro.atoms[i].position)
-                    .collect();
-                let local = evaluate(model.gro.cell, &xyz, *potential).map_err(|error| {
-                    format!(
-                        "{}:{}: {} copy {} {:?} atoms {:?}: {error}",
-                        term.source.file,
-                        term.source.line,
-                        block.name,
-                        copy + 1,
-                        term.kind,
-                        indices.iter().map(|i| i + 1).collect::<Vec<_>>()
-                    )
-                })?;
-                accumulate(
-                    components.get_mut(label).expect("known bonded component"),
-                    &local,
-                    &indices,
-                );
-                accumulate(&mut total, &local, &indices);
-            }
+        Self {
+            cell: model.gro.cell,
+            blocks,
         }
     }
-    let total = total.checked()?;
-    let components = components
-        .into_iter()
-        .map(|(name, value)| Ok((name, value.checked()?)))
-        .collect::<Result<_, String>>()?;
-    Ok((total, components))
+
+    pub(super) fn evaluate(
+        &self,
+        positions: &[Vec3],
+        mut components: Option<&mut Components>,
+    ) -> Result<SinglePoint, String> {
+        let mut total = SinglePoint::zeros(positions.len());
+        // All supported bonded functions involve at most four atoms.
+        let mut xyz = [[0.; 3]; 4];
+        for block in &self.blocks {
+            for copy in 0..block.count {
+                let base = block.start + copy * block.atoms_per_molecule;
+                for &(term, label, kernel) in &block.terms {
+                    let indices = term.atoms.iter().map(|i| base + i - 1);
+                    for (out, i) in xyz.iter_mut().zip(indices.clone()) {
+                        *out = positions[i];
+                    }
+                    let local =
+                        evaluate(self.cell, &xyz[..term.atoms.len()], kernel).map_err(|error| {
+                            format!(
+                                "{}:{}: {} copy {} {:?} atoms {:?}: {error}",
+                                term.source.file,
+                                term.source.line,
+                                block.name,
+                                copy + 1,
+                                term.kind,
+                                indices.clone().map(|i| i + 1).collect::<Vec<_>>()
+                            )
+                        })?;
+                    if let Some(map) = components.as_deref_mut() {
+                        accumulate(
+                            map.get_mut(label).expect("known bonded component"),
+                            &local,
+                            indices.clone(),
+                        );
+                    }
+                    accumulate(&mut total, &local, indices);
+                }
+            }
+        }
+        total.checked()
+    }
 }
