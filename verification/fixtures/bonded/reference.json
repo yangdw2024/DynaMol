@@ -1,0 +1,1302 @@
+{
+  "engine": "GROMACS 2026.3 double",
+  "cases": [
+    {
+      "case": "reference-fl0OKi22/s6a-bond/original",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": 0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": 0.057143283185,
+          "Vir-ZX": 0.428574623886,
+          "Vir-ZY": 0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415923997,
+          3.80955221231995,
+          2.85716415923995,
+          -28.5716415923997,
+          -3.80955221231995,
+          -2.85716415923995
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "fdcdcfe1ae1f9269496c7031cbea1806bee5c48c89d4e0247afebd8261ca735d",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "34cdb663d4125ffaf18aaafa61013dba584a9b90716bff1f4b90102990008e44",
+          "point.edr": "d5e33d8c9053cd7653a4aa6c7e324f18aabda00f5a332280fd9161d3298e7eb4",
+          "point.trr": "14cd525df711f0bd1efb26d4b05f3090e32ccaac1eac987916345f9e4e3ea2d5",
+          "energy.xvg": "17d318949c7af5dc21d1aa25d1c07a967244cdc435272c0498d39f3e84fb8367",
+          "forces.xvg": "047cc89178efc30de8f73c4a9ba57b8d9c053239ca9c4611554817b48eea1af3"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "fdcdcfe1ae1f9269496c7031cbea1806bee5c48c89d4e0247afebd8261ca735d",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6a-bond/wrapped",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": 0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": 0.057143283185,
+          "Vir-ZX": 0.428574623886,
+          "Vir-ZY": 0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415924,
+          3.80955221232,
+          2.85716415924002,
+          -28.5716415924,
+          -3.80955221232,
+          -2.85716415924002
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "6a835cec24f9f4000d6ec857db4384babdd81c10cd8f8bd7ccb953392587e327",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "943ccea98e4e96516ac0af3d4e7d69eaedeafb2e3e92751dd78ccd84ac4f3f17",
+          "point.edr": "7555c6f6bea0260439352d94718e967b098e8a3610c2d148bbdc59f9861348a9",
+          "point.trr": "ba15d52bb21ddc78835ec123c6bc1cfe064d2d7134f14307e88f6252ce892f79",
+          "energy.xvg": "9abd3e450c894197b5c3e7047a95043c018dd57606ce1d27050342b317be09a9",
+          "forces.xvg": "246638468830f1e73b2258e6241b534697d6ba310621f456433637508c31057c"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "6a835cec24f9f4000d6ec857db4384babdd81c10cd8f8bd7ccb953392587e327",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6a-angle/original",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": 1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": 0.570269658234,
+          "Vir-ZX": 1.894330609246,
+          "Vir-ZY": 0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659417,
+          97.1454366623041,
+          11.6944817763451,
+          119.430333327708,
+          -141.491031247355,
+          -8.89131492045644,
+          -105.308160261766,
+          44.3455945850506,
+          -2.80316685588865
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "b4b1e38ec25a9650f5c893cec637706501fb09a6282bf8e6d6b3c9689a2ada07",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "1937cc8eda41bbff4bfd7215c31e9c75453ae687efc9ac03e30227663e60efd0",
+          "point.edr": "d8d338ecefeee9646db67b4387f0c8ee5d7d28f11874d38f3453952ae54b2e2b",
+          "point.trr": "a32b62645b0ea7cbf1e61f8a403f9c127affb95ee546f517101291d902ad06d2",
+          "energy.xvg": "b8d2016bcd839472615af95179fce7d93658ff374efa92dca6fe40bd9d809175",
+          "forces.xvg": "2c97609e64c430027910fd7ec3df79b86308f7e272b4549ad84c63914a6f3ad7"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "b4b1e38ec25a9650f5c893cec637706501fb09a6282bf8e6d6b3c9689a2ada07",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6a-angle/wrapped",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": 1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": 0.570269658234,
+          "Vir-ZX": 1.894330609246,
+          "Vir-ZY": 0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659417,
+          97.145436662304,
+          11.694481776345,
+          119.430333327708,
+          -141.491031247355,
+          -8.89131492045617,
+          -105.308160261766,
+          44.3455945850505,
+          -2.80316685588883
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "8dda649dd4d7db2dbe661691411031d692119252caf1407b78e1ba122cf0e2c8",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "7d7c6db65804b4fbe5640bea4ce5ab6ad606df8c5c1c96f3b20749c6154397b7",
+          "point.edr": "4c8e2a81a8671b5297d07368198c5008bab9c2fc7d167682e18934a9be9ef575",
+          "point.trr": "867cd30a4c98a756031b5acbe858b9446af1b1d5d7860c45a296665d8a914e62",
+          "energy.xvg": "ab92f4fe78afe473d10eb08853c5d9f5debf0b24f295219e40078e72c9abfd8e",
+          "forces.xvg": "5a89ead26d220fd1d9282eeccc3ec6642751c6ed8664ab550bb1f925f75d4239"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "8dda649dd4d7db2dbe661691411031d692119252caf1407b78e1ba122cf0e2c8",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6b-proper/original",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 1.980527665409,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.980527665409,
+          "Vir-XX": 0.016147371465,
+          "Vir-XY": -0.050895867676,
+          "Vir-XZ": 0.265006777394,
+          "Vir-YX": -0.050895867676,
+          "Vir-YY": 0.038102907761,
+          "Vir-YZ": -0.101377777376,
+          "Vir-ZX": 0.265006777394,
+          "Vir-ZY": -0.101377777376,
+          "Vir-ZZ": -0.054250279226
+        },
+        "forces": [
+          -0.187211269186156,
+          -0.300875254049182,
+          2.27327969726048,
+          -1.88665538496191,
+          1.30402128000647,
+          -3.10748921763403,
+          4.76336473688545,
+          -2.01990749626044,
+          0.211033135349036,
+          -2.68949808273739,
+          1.01676147030316,
+          0.623176385024515
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "84c15c03a125e7589161c4a54161c3ec605d63d6a9e3b9f708a5de4d3225470a",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "6cffddd59114cf75f1cc35c0cc307939fb978f638f2d4b183d0c7532ea8b818b",
+          "point.edr": "804cbab7ae8d4b7874436cd8de4644544eeb0e88a81aba3d7b40efc24cc8ab95",
+          "point.trr": "9e7624d1d442e1a420df31da4f833eded090e13a3498acfb48c2cec240f7b37e",
+          "energy.xvg": "089cef70dad8a75751e2ac9d7e1f9a8096d7a658d8b95e0b5b0a33da8861b1bf",
+          "forces.xvg": "5f0bd30c8846d6a690fc32af958ce98f68df83783f28a55042e5f05ab75df479"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "84c15c03a125e7589161c4a54161c3ec605d63d6a9e3b9f708a5de4d3225470a",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6b-proper/wrapped",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 1.980527665409,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.980527665409,
+          "Vir-XX": 0.016147371465,
+          "Vir-XY": -0.050895867676,
+          "Vir-XZ": 0.265006777394,
+          "Vir-YX": -0.050895867676,
+          "Vir-YY": 0.038102907761,
+          "Vir-YZ": -0.101377777376,
+          "Vir-ZX": 0.265006777394,
+          "Vir-ZY": -0.101377777376,
+          "Vir-ZZ": -0.054250279226
+        },
+        "forces": [
+          -0.187211269186158,
+          -0.300875254049179,
+          2.27327969726047,
+          -1.88665538496189,
+          1.30402128000646,
+          -3.10748921763401,
+          4.76336473688543,
+          -2.01990749626043,
+          0.211033135349031,
+          -2.68949808273738,
+          1.01676147030315,
+          0.623176385024515
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "d4159e6fb97105785fb5383df7ea169219695522017e7b80c0027ff38c2a5b3d",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "1f3bf7cfc43013cbb69906a88095949c0ec52b394093da6f4af3396a7aeaf044",
+          "point.edr": "3bc9de47c2a9a359be03869680aa668562d1e123d9bca771345d2f84c086abc2",
+          "point.trr": "11fb26b947cd35f52a92e29315e260ee300d8685887d9d96ccc23f79efbcd560",
+          "energy.xvg": "7cbb04e9c30f7ceee19c1f0f8d1041d9754269f7a36c100e6b3713c0a74457d9",
+          "forces.xvg": "634eda224f94673bbe925ea7b7e33cd1080fcc7926ce5d94c77351b7c838d2fc"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "d4159e6fb97105785fb5383df7ea169219695522017e7b80c0027ff38c2a5b3d",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6b-improper/original",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.599294665431,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.599294665431,
+          "Vir-XX": 0.001802013511,
+          "Vir-XY": -0.005679874364,
+          "Vir-XZ": 0.029574212403,
+          "Vir-YX": -0.005679874364,
+          "Vir-YY": 0.004252206296,
+          "Vir-YZ": -0.011313551867,
+          "Vir-ZX": 0.029574212403,
+          "Vir-ZY": -0.011313551867,
+          "Vir-ZZ": -0.006054219807
+        },
+        "forces": [
+          -0.0208923933707517,
+          -0.0335770607744227,
+          0.253693348073415,
+          -0.21054686840714,
+          0.145526098210657,
+          -0.346789418246093,
+          0.5315817273394,
+          -0.225417530514366,
+          0.0235508647376939,
+          -0.300142465561508,
+          0.113468493078131,
+          0.0695452054349835
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "5848bc1d2d78f4d70d5723ee66d51f67efeeec6afb4b73553063aaa6948febdc",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "efff213f9df40055090b1f89d696386a0fc140cd8814dcf0d181820ad5e3a101",
+          "point.edr": "f604affd04d977092c3c642f919da039943a06421dea72bd43f26161ca4b3f9f",
+          "point.trr": "01344b1fc1678e74145b2ea6d5b793827d555fa068b6ef667f5dc00e0e688817",
+          "energy.xvg": "fa680823ea8e0c9ff3b104ebc1c81686e706b7a4c8bc593673e988bad44618ae",
+          "forces.xvg": "b41f72c9344715a40648f729e8d2912006bde87217c46044c45546f9cff82de3"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "5848bc1d2d78f4d70d5723ee66d51f67efeeec6afb4b73553063aaa6948febdc",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "reference-fl0OKi22/s6b-improper/wrapped",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.599294665431,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.599294665431,
+          "Vir-XX": 0.001802013511,
+          "Vir-XY": -0.005679874364,
+          "Vir-XZ": 0.029574212403,
+          "Vir-YX": -0.005679874364,
+          "Vir-YY": 0.004252206296,
+          "Vir-YZ": -0.011313551867,
+          "Vir-ZX": 0.029574212403,
+          "Vir-ZY": -0.011313551867,
+          "Vir-ZZ": -0.006054219807
+        },
+        "forces": [
+          -0.0208923933707494,
+          -0.0335770607744183,
+          0.253693348073383,
+          -0.210546868407112,
+          0.145526098210638,
+          -0.346789418246048,
+          0.531581727339332,
+          -0.225417530514336,
+          0.0235508647376904,
+          -0.30014246556147,
+          0.113468493078117,
+          0.0695452054349749
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "17a0f87b4d63eaa06500afd3c95281f1175540206543951647f564b5d7d33e77",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "0a48a40d31f25b004231a04458b6cf15ad85abff6a764896ef3d95dde60f43d7",
+          "point.edr": "77caba6bc4a7d39a16be6758f2eca39737db5c16d9ae8b5d6f82e09b57740d12",
+          "point.trr": "5f53fe7a93a679816b2cf695450ec954e41e5775d11f769df5ff7cff970822d4",
+          "energy.xvg": "2cb1797911e54349844b83ed8e6559ae1b455235390a68016b180c05d849f014",
+          "forces.xvg": "2311a313d6b108e8fa0fa69741d1fa119c9ebc517cec34cf13557420ad8cb52e"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "17a0f87b4d63eaa06500afd3c95281f1175540206543951647f564b5d7d33e77",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-bond/original",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": 0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": 0.057143283185,
+          "Vir-ZX": 0.428574623886,
+          "Vir-ZY": 0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415923997,
+          3.80955221231995,
+          2.85716415923995,
+          -28.5716415923997,
+          -3.80955221231995,
+          -2.85716415923995
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "124080df9db2abd3164973bea643f188d9b6fd8900dc78d711a1df75a5489ba2",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "7985f24afc49b8e40e1ac6aa3e5825ac06a4ffcf63a1d3e1e52af77525f570d3",
+          "point.edr": "d5e33d8c9053cd7653a4aa6c7e324f18aabda00f5a332280fd9161d3298e7eb4",
+          "point.trr": "f5cf3c1b634789eb73aa792173b56b4a66e007970fa41fc05bed96d8bfab2a4f",
+          "energy.xvg": "a166850188a3d6d7c2f6648c61952752ac254296117fb706ef1e87304a375e21",
+          "forces.xvg": "047cc89178efc30de8f73c4a9ba57b8d9c053239ca9c4611554817b48eea1af3"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "124080df9db2abd3164973bea643f188d9b6fd8900dc78d711a1df75a5489ba2",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-bond/original-wrapped",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": 0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": 0.057143283185,
+          "Vir-ZX": 0.428574623886,
+          "Vir-ZY": 0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415924,
+          3.80955221231998,
+          2.85716415924002,
+          -28.5716415924,
+          -3.80955221231998,
+          -2.85716415924002
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "5a245e6db918b4abab43419fdf4ff8836ad05a3d7bc9e79c6e18e7093189c547",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "a8e3e24193788628842c7a067efc9c236ca001cf97a8cc2fa1ec7621929947ab",
+          "point.edr": "459195fb735d9a8e5a38c1270bcc14c540f6a210688c6fbee25135ef4e3a8fc6",
+          "point.trr": "dd613ca771041575f3f80b5b564f5f8aedd87c740e175d8a37cdc72fcbecc6db",
+          "energy.xvg": "78a1b57a1aade9d21a6623a81ed96d3036eb8825ee4ae88450f310b7602e7af6",
+          "forces.xvg": "3ec1a13fcd099617c67f0cc1f4b778613d670f4607caa0c3842a5b818ae4d6d2"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "5a245e6db918b4abab43419fdf4ff8836ad05a3d7bc9e79c6e18e7093189c547",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-bond/mirrored",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": -0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": -0.057143283185,
+          "Vir-ZX": -0.428574623886,
+          "Vir-ZY": -0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415923997,
+          3.80955221231995,
+          -2.85716415923997,
+          -28.5716415923997,
+          -3.80955221231995,
+          2.85716415923997
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "f64da93d6ee100db33395c679d035dff511c24a297919b139ad13224e90051f4",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "80d7a010b839599f329648efb3dc6eeb9606b867b11ccc04327caf5958abf49b",
+          "point.edr": "772dc016cc434bb6075f896c5ff99f057b5a83b2fe62caf3f09dbcd87d78faaa",
+          "point.trr": "ffc0bf2299711ed7907d490a833f8ce8a8ab3b14b1ed6930f481e3961d72c551",
+          "energy.xvg": "76875bb2a66815c50ad246cf5ba0cf9f6f924e09e8cb1205f3715aed9809586f",
+          "forces.xvg": "1027d75ab5ea6589cd4dfbee4080c92feef2b78597679283441c1baebd130cdf"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "f64da93d6ee100db33395c679d035dff511c24a297919b139ad13224e90051f4",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-bond/mirrored-wrapped",
+      "term": "Bond",
+      "reference": {
+        "energy": {
+          "Bond": 0.34958949099,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 0.34958949099,
+          "Vir-XX": 4.28574623886,
+          "Vir-XY": 0.571432831848,
+          "Vir-XZ": -0.428574623886,
+          "Vir-YX": 0.571432831848,
+          "Vir-YY": 0.076191044246,
+          "Vir-YZ": -0.057143283185,
+          "Vir-ZX": -0.428574623886,
+          "Vir-ZY": -0.057143283185,
+          "Vir-ZZ": 0.042857462389
+        },
+        "forces": [
+          28.5716415923995,
+          3.80955221231994,
+          -2.85716415923998,
+          -28.5716415923995,
+          -3.80955221231994,
+          2.85716415923998
+        ],
+        "sha256": {
+          "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "frame.gro": "0ee53b3d244740921fccfdf7253e0be1c0909cd2187645b8da19766975a50c61",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645",
+          "point.tpr": "69b97422ae884a318261c14c8dd34b9f489f21a9e2c4bdae316f3fb7887e4b51",
+          "point.edr": "4a5b85a7a1fb74778486adf77e4074a56e07696424b9b19bfeeed19fb3614a05",
+          "point.trr": "e4fa1d64bb4d9ef69513271e06a0afaa7417199cee8b9f00642ab6625954b0a0",
+          "energy.xvg": "ec53e7c4782265e0d688b8eb2513010b50b0f9a985ec60c284b8a40507e32046",
+          "forces.xvg": "72d7f945bd4494814a81294a2de23553d21ce96f0091e386228e3bd0ccd10c87"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "0ee53b3d244740921fccfdf7253e0be1c0909cd2187645b8da19766975a50c61",
+        "system.top": "eb869119effe1a16777cb4ae73a7a0cf7825c1734b81937689037338cbbac645"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-angle/original",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": 1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": 0.570269658234,
+          "Vir-ZX": 1.894330609246,
+          "Vir-ZY": 0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659417,
+          97.1454366623041,
+          11.6944817763451,
+          119.430333327708,
+          -141.491031247355,
+          -8.89131492045644,
+          -105.308160261766,
+          44.3455945850506,
+          -2.80316685588865
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "d292579fd16d6443d4f0d49de2d0eea94472dd889378b039ecf44c8f8e118e03",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "20b0ef2f612f8c210f90975af37e1be2124bf1c42fbf1938c0977ce323cafce0",
+          "point.edr": "d8d338ecefeee9646db67b4387f0c8ee5d7d28f11874d38f3453952ae54b2e2b",
+          "point.trr": "a48d1d44094f0719ec8aacaeacef2e798033f3b86c6e7d5c73fbd7c56f926e65",
+          "energy.xvg": "675568a4bb0b8a5fc14265ec4b8f5aff43034f71e13a4207c7c8b7524f588cec",
+          "forces.xvg": "2c97609e64c430027910fd7ec3df79b86308f7e272b4549ad84c63914a6f3ad7"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "d292579fd16d6443d4f0d49de2d0eea94472dd889378b039ecf44c8f8e118e03",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-angle/original-wrapped",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": 1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": 0.570269658234,
+          "Vir-ZX": 1.894330609246,
+          "Vir-ZY": 0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659416,
+          97.1454366623038,
+          11.694481776345,
+          119.430333327707,
+          -141.491031247354,
+          -8.89131492045613,
+          -105.308160261766,
+          44.3455945850505,
+          -2.80316685588884
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "74b088e4db4b27a2dda66947b688150bec975758b25088addb25beb70d5eac9a",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "0bfef7d1f0a49b556108de636cf1660977a1304d97451f9664474f9a750d4b06",
+          "point.edr": "fa8d7697df0a663b5357666c968d478991e534a58d1a1c3fc353b9880632527c",
+          "point.trr": "1f592ee25d231906b51c8a74c532d073d1b534cdb4ac0ed316977086014a8236",
+          "energy.xvg": "a64a7a384d62b25a1b02eb1688adcfc98a0be0b2df5e7bc8f15b3a30b891425c",
+          "forces.xvg": "fe8f8eed6068ca2fc55cf934ed0b1d781ffcb14b6b342c3893b665dad722b031"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "74b088e4db4b27a2dda66947b688150bec975758b25088addb25beb70d5eac9a",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-angle/mirrored",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": -1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": -0.570269658234,
+          "Vir-ZX": -1.894330609246,
+          "Vir-ZY": -0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659417,
+          97.1454366623041,
+          -11.694481776345,
+          119.430333327708,
+          -141.491031247355,
+          8.89131492045631,
+          -105.308160261766,
+          44.3455945850506,
+          2.80316685588874
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "038eb388e9b4e5fe7e34868b81328a27a8d2c462ae632604b3292156ec92368e",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "f57b5bf7462e7c44f7f8f9a738b207fc06dbb17d1822bce9d1ffb5b371bbb91a",
+          "point.edr": "ac8f845e8282941aebfa4e6e46eb4b38a400e84a9e7643c7f3fb04ccedb4a402",
+          "point.trr": "14e514804b77e9a20689cfa5e8d4d56e1dd6227efcc23fa827458d5d98dfad75",
+          "energy.xvg": "9457735e9ef17c3ac226e62e88acf3769e7968a05fc5295231c02c8d955fc895",
+          "forces.xvg": "52a67a3395b04c7e2e44144a636b1dca9eea86a7b38d61298e70be98f544a69b"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "038eb388e9b4e5fe7e34868b81328a27a8d2c462ae632604b3292156ec92368e",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6a-angle/mirrored-wrapped",
+      "term": "Angle",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Angle": 4.109284136318,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 4.109284136318,
+          "Vir-XX": 3.147082053197,
+          "Vir-XY": 12.354535770093,
+          "Vir-XZ": -1.894330609246,
+          "Vir-YX": 12.354535770093,
+          "Vir-YY": -3.37856261696,
+          "Vir-YZ": -0.570269658234,
+          "Vir-ZX": -1.894330609246,
+          "Vir-ZY": -0.570269658234,
+          "Vir-ZZ": 0.231480563763
+        },
+        "forces": [
+          -14.1221730659418,
+          97.1454366623044,
+          -11.694481776345,
+          119.430333327708,
+          -141.491031247355,
+          8.89131492045621,
+          -105.308160261766,
+          44.3455945850508,
+          2.80316685588884
+        ],
+        "sha256": {
+          "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "frame.gro": "4ec7fe0c9e473f20130061eedba5f53ebbc5a3681d1bb3bd429fcd789afe3438",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965",
+          "point.tpr": "ae6b6ea56865db7e5975920a30e371a0e8b79da8fb66237f6d068f585c7c5679",
+          "point.edr": "66392c84df056b9bf33fae580e252bc524eabfb687a64c3dc784847432b9cc9c",
+          "point.trr": "a3fcf9ecc3c803222c0aeb44159bf1a2b64fd71e40f5ae0b6f9dc58c00476eee",
+          "energy.xvg": "8cca1c7efefd8e99824ac14a6044d7172f3ddcec2b6cd34f9172502a4b3a4ea4",
+          "forces.xvg": "1efd037e7b0489b491ba59670724c3e1b6c0abc5d4d8c6395e8fc40428c50371"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "4ec7fe0c9e473f20130061eedba5f53ebbc5a3681d1bb3bd429fcd789afe3438",
+        "system.top": "add1d0e0e7ba0e34b8d10b38a18eabb11bf4d7a8b7c431c3a445255c68961965"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-proper/original",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 1.980527665409,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.980527665409,
+          "Vir-XX": 0.016147371465,
+          "Vir-XY": -0.050895867676,
+          "Vir-XZ": 0.265006777394,
+          "Vir-YX": -0.050895867676,
+          "Vir-YY": 0.038102907761,
+          "Vir-YZ": -0.101377777376,
+          "Vir-ZX": 0.265006777394,
+          "Vir-ZY": -0.101377777376,
+          "Vir-ZZ": -0.054250279226
+        },
+        "forces": [
+          -0.187211269186156,
+          -0.300875254049182,
+          2.27327969726048,
+          -1.88665538496191,
+          1.30402128000647,
+          -3.10748921763403,
+          4.76336473688545,
+          -2.01990749626044,
+          0.211033135349036,
+          -2.68949808273739,
+          1.01676147030316,
+          0.623176385024515
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "ae1c3a8711b196092b3d01121afe1439473805e08af0a7537d47a8155776bfd3",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "10697d3a336974eabeee2de816460999e236b12facb3dcc1163cb00ed10bd698",
+          "point.edr": "804cbab7ae8d4b7874436cd8de4644544eeb0e88a81aba3d7b40efc24cc8ab95",
+          "point.trr": "b2ec7c0362bd08bece1c740a4885edeeb492b6f0dfcb887f1ea6e0dd3c08bb65",
+          "energy.xvg": "a9c64d8b58909e7e6f1b5955b4844d0727dd7e8b55f90295254dd499eebaf320",
+          "forces.xvg": "5f0bd30c8846d6a690fc32af958ce98f68df83783f28a55042e5f05ab75df479"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "ae1c3a8711b196092b3d01121afe1439473805e08af0a7537d47a8155776bfd3",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-proper/original-wrapped",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 1.980527665409,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.980527665409,
+          "Vir-XX": 0.016147371465,
+          "Vir-XY": -0.050895867676,
+          "Vir-XZ": 0.265006777394,
+          "Vir-YX": -0.050895867676,
+          "Vir-YY": 0.038102907761,
+          "Vir-YZ": -0.101377777376,
+          "Vir-ZX": 0.265006777394,
+          "Vir-ZY": -0.101377777376,
+          "Vir-ZZ": -0.054250279226
+        },
+        "forces": [
+          -0.187211269186158,
+          -0.300875254049179,
+          2.27327969726047,
+          -1.88665538496189,
+          1.30402128000646,
+          -3.10748921763401,
+          4.76336473688543,
+          -2.01990749626043,
+          0.211033135349031,
+          -2.68949808273738,
+          1.01676147030315,
+          0.623176385024514
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "0472d812067d3f03c146b82695b5c38d022daaca11ebb484f15dbddb3f5751b3",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "8e3ab36eb4c4369da1bf68fc7919166ff78c0bca6c5ef89824573d428966af9a",
+          "point.edr": "517a82057aa163a484f8375f607fe059d3767f678086b62629fcbc13038c54a1",
+          "point.trr": "444728cc8c16e94b7fb3225e47359fd480485e74f5503b19fe7ed67722ba2cda",
+          "energy.xvg": "7a243334364d997a40fab5a90bc0c59741e38e9a2e406107eab9902f3ffe0990",
+          "forces.xvg": "c03c045ff604845664721c55af606b430186e9e2addc0cdabc0ae6d8faf205c3"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "0472d812067d3f03c146b82695b5c38d022daaca11ebb484f15dbddb3f5751b3",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-proper/mirrored",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 2.505679902495,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 2.505679902495,
+          "Vir-XX": -0.021101450446,
+          "Vir-XY": 0.066510926064,
+          "Vir-XZ": 0.346311930272,
+          "Vir-YX": 0.066510926064,
+          "Vir-YY": -0.049793034222,
+          "Vir-YZ": -0.132480890169,
+          "Vir-ZX": 0.346311930272,
+          "Vir-ZY": -0.132480890169,
+          "Vir-ZZ": 0.070894484667
+        },
+        "forces": [
+          0.244648444986972,
+          0.393185000871918,
+          2.97073111769894,
+          2.46548890012736,
+          -1.70410029145346,
+          -4.06087949840233,
+          -6.22478433510331,
+          2.63962329899201,
+          0.275778956193757,
+          3.51464698998898,
+          -1.32870800841047,
+          0.814369424509639
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "79294dc1739448b8cb975f81ff33f1d8ffba99369b2e4f32d798eb2171e517c8",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "d84dc040fdad40df1037ba2af29c00302a7088c1aff34ecc3c4f4e2905bb2517",
+          "point.edr": "4c91e74ac5eacf60a8c23ab423ddd13a7cb0a57db66203a7aec9e0d149f0056e",
+          "point.trr": "28b10ab11607d0162047404efd958d667c9247296166207acd141b8a407b9a54",
+          "energy.xvg": "c0c704860e1ae4f5c553a980bfc80212145157f9ea0eba94e68178ea1cdce76e",
+          "forces.xvg": "0ff6dd8f44df63d7356fa6e3ae7530cd7a76a3c5d3a5ea8899052c986b468f89"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "79294dc1739448b8cb975f81ff33f1d8ffba99369b2e4f32d798eb2171e517c8",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-proper/mirrored-wrapped",
+      "term": "Proper-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Proper-Dih.": 2.505679902495,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 2.505679902495,
+          "Vir-XX": -0.021101450446,
+          "Vir-XY": 0.066510926064,
+          "Vir-XZ": 0.346311930272,
+          "Vir-YX": 0.066510926064,
+          "Vir-YY": -0.049793034222,
+          "Vir-YZ": -0.132480890169,
+          "Vir-ZX": 0.346311930272,
+          "Vir-ZY": -0.132480890169,
+          "Vir-ZZ": 0.070894484667
+        },
+        "forces": [
+          0.244648444986978,
+          0.393185000871925,
+          2.97073111769899,
+          2.4654889001274,
+          -1.70410029145349,
+          -4.0608794984024,
+          -6.22478433510341,
+          2.63962329899205,
+          0.275778956193752,
+          3.51464698998903,
+          -1.32870800841049,
+          0.814369424509659
+        ],
+        "sha256": {
+          "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "frame.gro": "ca792b372e88df25ae9b6edcbd91c8b9095e3c792eea8b3e0be87d2929455855",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c",
+          "point.tpr": "1d33a39a88867dafca8518bc00381b12390cfb2f40d5569906ddfb98bb575325",
+          "point.edr": "a72859dba03c79b0c08d8dccb69e62ae1a335fdb832b6ec902020a06d2a25aae",
+          "point.trr": "27332179caa9508800444add6ebe9b214f2a5b00285bbb4c7c867de90c178b34",
+          "energy.xvg": "8ba0ea1b8a81754a564f3be6fce4eedd08e0c37fba7bdfd266beb2a2487e016a",
+          "forces.xvg": "f7c9bc97f0320aacee072ce53f0b7262556ff2f7de25fa6f7f27d60b2e1aca6a"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "ca792b372e88df25ae9b6edcbd91c8b9095e3c792eea8b3e0be87d2929455855",
+        "system.top": "a17cb2934cb669f28dd089e7ec61a9b774f43f7b65ec56b4b334443d3fa2947c"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-improper/original",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.599294665431,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.599294665431,
+          "Vir-XX": 0.001802013511,
+          "Vir-XY": -0.005679874364,
+          "Vir-XZ": 0.029574212403,
+          "Vir-YX": -0.005679874364,
+          "Vir-YY": 0.004252206296,
+          "Vir-YZ": -0.011313551867,
+          "Vir-ZX": 0.029574212403,
+          "Vir-ZY": -0.011313551867,
+          "Vir-ZZ": -0.006054219807
+        },
+        "forces": [
+          -0.0208923933707517,
+          -0.0335770607744227,
+          0.253693348073415,
+          -0.21054686840714,
+          0.145526098210657,
+          -0.346789418246093,
+          0.5315817273394,
+          -0.225417530514366,
+          0.0235508647376939,
+          -0.300142465561508,
+          0.113468493078131,
+          0.0695452054349835
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "521f2d3349ce566b91d76bcaa44a1f030ca75f003c39f8dc691424f32a2e11f4",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "55bb8f1c254d7a9202a716d2219f151f03a51b81bfbf7f35aa3d389e66e1df38",
+          "point.edr": "f604affd04d977092c3c642f919da039943a06421dea72bd43f26161ca4b3f9f",
+          "point.trr": "029047c87a3055adcbb0019991ac2bd8c731649a460ba21d9f6a997be5875ddc",
+          "energy.xvg": "5c5edfc8c42dc98cae60fa98aba31285ac39f144d61481ca49888c989d685956",
+          "forces.xvg": "b41f72c9344715a40648f729e8d2912006bde87217c46044c45546f9cff82de3"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "521f2d3349ce566b91d76bcaa44a1f030ca75f003c39f8dc691424f32a2e11f4",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-improper/original-wrapped",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.599294665431,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.599294665431,
+          "Vir-XX": 0.001802013511,
+          "Vir-XY": -0.005679874364,
+          "Vir-XZ": 0.029574212403,
+          "Vir-YX": -0.005679874364,
+          "Vir-YY": 0.004252206296,
+          "Vir-YZ": -0.011313551867,
+          "Vir-ZX": 0.029574212403,
+          "Vir-ZY": -0.011313551867,
+          "Vir-ZZ": -0.006054219807
+        },
+        "forces": [
+          -0.0208923933707494,
+          -0.0335770607744182,
+          0.253693348073383,
+          -0.210546868407112,
+          0.145526098210638,
+          -0.346789418246048,
+          0.531581727339332,
+          -0.225417530514337,
+          0.0235508647376902,
+          -0.30014246556147,
+          0.113468493078117,
+          0.0695452054349748
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "d5b21888d9550db683b7d3189a14a251fd3b7ff94fcb8945d7f307162daaa211",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "19cdae700d936dfcb6c74ffa58d2b6aad1b037e43ef35edd79ba89e60173ef7b",
+          "point.edr": "769ef1f8e9726e2abb4f92564173fbf0053ac5e1ad62479ad2cb5148b66d4ae6",
+          "point.trr": "80f2a7b1f651bb5ef24af6ed8516ee4fb43aae8b69f3a3b1b6aae919cb105f2a",
+          "energy.xvg": "d954cea0bcef1edddd92267ee498347f2e45048872fe2b09cf495ee75fc38780",
+          "forces.xvg": "860fdbae34316dec88e027dbb12e1764c39230a8e1e2051d6ad81171963e6991"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "d5b21888d9550db683b7d3189a14a251fd3b7ff94fcb8945d7f307162daaa211",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-improper/mirrored",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.228733899382,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.228733899382,
+          "Vir-XX": -0.036238297184,
+          "Vir-XY": 0.114221660303,
+          "Vir-XZ": 0.594734218859,
+          "Vir-YX": 0.114221660303,
+          "Vir-YY": -0.085511409581,
+          "Vir-YZ": -0.22751430673,
+          "Vir-ZX": 0.594734218859,
+          "Vir-ZY": -0.22751430673,
+          "Vir-ZZ": 0.121749706765
+        },
+        "forces": [
+          0.420143775324768,
+          0.675231067486234,
+          5.10174584322932,
+          4.23407479485914,
+          -2.92651412528463,
+          -6.97389776455994,
+          -10.6900511518561,
+          4.53312220452813,
+          0.47360534752853,
+          6.03583258167219,
+          -2.28183914672973,
+          1.39854657380209
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "08b3b308231de535847c0bc8807cfb1db9f8c746047648ad1a96e70177a4de75",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "0a9378e9f6f31d1eb1c94efc99da9111351e435fefe9135c373ae1f356be5fbd",
+          "point.edr": "091dac13526c5ca1712be58667349341bef0641cb9aa7d11f1b637c139fe8463",
+          "point.trr": "243f8269013dd7c730f3019680c9cbbd0751dd3b0394eab5092d146579775720",
+          "energy.xvg": "c4e839352777aec4f1786d6b0e1187a2cae35c979653e611051d3450556e2ecf",
+          "forces.xvg": "5e182871f966af721818b044f4cf4db35ec2300f26dcfa9dcb3cb0376e73c1d7"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "08b3b308231de535847c0bc8807cfb1db9f8c746047648ad1a96e70177a4de75",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "skew-IY7Eiz56/s6b-improper/mirrored-wrapped",
+      "term": "Per.-Imp.-Dih.",
+      "reference": {
+        "energy": {
+          "Bond": 0.0,
+          "Per.-Imp.-Dih.": 1.228733899382,
+          "LJ-(SR)": 0.0,
+          "Coulomb-(SR)": 0.0,
+          "Potential": 1.228733899382,
+          "Vir-XX": -0.036238297184,
+          "Vir-XY": 0.114221660303,
+          "Vir-XZ": 0.594734218859,
+          "Vir-YX": 0.114221660303,
+          "Vir-YY": -0.085511409581,
+          "Vir-YZ": -0.22751430673,
+          "Vir-ZX": 0.594734218859,
+          "Vir-ZY": -0.22751430673,
+          "Vir-ZZ": 0.121749706765
+        },
+        "forces": [
+          0.420143775324772,
+          0.675231067486235,
+          5.10174584322934,
+          4.23407479485915,
+          -2.92651412528464,
+          -6.97389776455996,
+          -10.6900511518561,
+          4.53312220452814,
+          0.473605347528517,
+          6.03583258167221,
+          -2.28183914672974,
+          1.39854657380211
+        ],
+        "sha256": {
+          "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "frame.gro": "6ba6feb2278b7672dd84b8927dc822791cac63cf8c5344f46d91ad85caf64ef0",
+          "point.mdp": "bbe782732c164e00a5103db02c1a1e1c94c59783b57fd49c5104163e6da75e25",
+          "resolved.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0",
+          "point.tpr": "e27e58cb52e8625a13b3c19c21a4747f1c15ca5aeb187c95645608b740e1c180",
+          "point.edr": "92185885aab1c4a05137802907843df1e9cf8549374adefbcdfae15f5f6260b8",
+          "point.trr": "0138512b562d6495c62363a67fa89a36b3ad48ff7b721dbed7e5a1e3303892f4",
+          "energy.xvg": "32b5c9da72a785fa2d0c76992ac33b84d3f1478006767b656f5b0dc2b326b989",
+          "forces.xvg": "dce5e562b31d4efae8e1ff3ca58aa38b301d01bc514bfcaadfa53947e72e95f2"
+        }
+      },
+      "input_sha256": {
+        "frame.gro": "6ba6feb2278b7672dd84b8927dc822791cac63cf8c5344f46d91ad85caf64ef0",
+        "system.top": "467296f958f5045eb04ec849d1f5911d7d09644c1d954041541b735485a82eb0"
+      },
+      "original_reference_report_sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "case": "mixed/aba",
+      "term": "Bonded",
+      "reference": {
+        "engine_sha256": "72b96bdb3675b8f4a8678a7ab7d5fb1462bb4a5d8262e481bf439cb68e1e5cb3",
+        "energy": {
+          "Bond": 0.248848027853,
+          "Angle": 0.459900300818,
+          "Proper-Dih.": 3.963312125632,
+          "Per.-Imp.-Dih.": 3.198830269105,
+          "LJ-14": 0.0,
+          "LJ-(SR)": 0.0,
+          "Potential": 7.870890723409,
+          "Vir-XX": -2.703589202686,
+          "Vir-XY": 1.716972347745,
+          "Vir-XZ": 2.128669616755,
+          "Vir-YX": 1.716972347745,
+          "Vir-YY": 3.44895983359,
+          "Vir-YZ": 5.449357981874,
+          "Vir-ZX": 2.128669616755,
+          "Vir-ZY": 5.449357981874,
+          "Vir-ZZ": -0.510946616978,
+          "Bonded": 7.870890723409
+        },
+        "forces": [
+          -11.9999999999999,
+          -2.84955330648165,
+          2.0475985572962,
+          16.4938181910153,
+          9.35346528653369,
+          19.0329340605843,
+          3.44309294786182,
+          13.2875961101528,
+          -25.1219169428771,
+          -7.93691113887715,
+          -19.7915080902048,
+          4.04138432499659,
+          -4.26031247063641,
+          -2.55618748238184,
+          -1.49110936472274,
+          4.26031247063641,
+          2.55618748238184,
+          1.49110936472274,
+          -12.0000000000002,
+          -2.84955330648202,
+          2.04759855729613,
+          16.4938181910152,
+          9.35346528653369,
+          19.0329340605848,
+          3.44309294786229,
+          13.2875961101536,
+          -25.1219169428774,
+          -7.93691113887725,
+          -19.7915080902052,
+          4.0413843249965
+        ],
+        "sha256": {
+          "reference.gro": "3aab61a738a2b96f652b9f57c7d62c5790b9bc8adba1f1216e12d99a8ef6ea25",
+          "reference.trr": "f21557c8f07ff3f2031f4d353ef3a0bc33c1d275544ff3de30f1f6ba5eecafd5",
+          "frame.gro": "7f3aedb1f5adeac0f8d58ce82245311c59c328046ad9952f9cf91d0f3e69b647",
+          "point.mdp": "20535b2ff5539f164c7eab01e298d70c0f43ebe34cb05bd195066f957f3e9c1d",
+          "reference.edr": "cd8dfe7f0e2ca4e0868f4ae55790730402f6b9f1fc397d007302e7c7a9580faa",
+          "mdout.mdp": "5a083cf5c2458c3c8920bde4189ebca4cc4b33ba76e3c5c0d6aba7fe027b33b2",
+          "traj.log": "641e281bcd987c117a28fe4e1e18e26d218dabbf9621795e2eede9447ff784cc",
+          "b.itp": "3b1e62675af8af8256b4b21ab3d97b83a4a71478d792192a0823289cc3ffb141",
+          "grompp.log": "e2f5fadd70624f4852082b5cee34ab0e12651262e0648764de43dd40bb299279",
+          "energy.log": "31cc4f94f1b52c0cb1ff2ebab55f0887429e709a06b5bf80c48cefb221437345",
+          "a.itp": "9b0ec3c398f520d83fc2780b448299554f275f5ef30d54b334683b2679a8d34a",
+          "resolved.top": "1378096268fbb8dc3258262190349ea533348c7ba72d2ecc5ea72f4180a24201",
+          "reference.tpr": "d1a24bf34036ce5c8ac2db4bbd53e7b0da439e608e77a75de2374e5cf67de68a",
+          "forces.xvg": "5c248ad52e1b95df5dd02e324b56632e662850d66c2eb16991a34d41c08bd61d",
+          "reference.log": "b5148d2df92b7d9dc0abe11b640b916e2b4de60204094a89586177dd12cdda22",
+          "mdrun.log": "d9a538b96249691a1663933fa1c6e2e1c7117fc090e0d61c4ecbcc96b279682e",
+          "system.top": "6bde84f3c1db23c4cc251d0f7c209dd4df61bfeb0f7426b89b88a9f2aa01e453",
+          "energy.xvg": "9dce32c4657640185d7e4dc2c03d060167ac34530e408ed472eae065bc7dc641",
+          "reference.cpt": "3e0ce5eebac8dbac60f595194f319c145cc9ce809e419203227b89ab77efc9ae"
+        }
+      },
+      "energy_components": {
+        "Bond": 0.248848027853,
+        "Angle": 0.459900300818,
+        "Proper-Dih.": 3.963312125632,
+        "Per.-Imp.-Dih.": 3.198830269105
+      },
+      "input_sha256": {
+        "frame.gro": "7f3aedb1f5adeac0f8d58ce82245311c59c328046ad9952f9cf91d0f3e69b647",
+        "system.top": "1378096268fbb8dc3258262190349ea533348c7ba72d2ecc5ea72f4180a24201"
+      },
+      "original_reference_report_sha256": "530d31faeca35a4e3dd89a16e3e26c28e65db5f43c1415d5b0af0d822b85bf27"
+    }
+  ],
+  "provenance": [
+    {
+      "report": "E:\\YDW\\DynaMol\\.cache\\runs\\m2-import-20261130\\bond-reference\\reference-fl0OKi22\\report.json",
+      "sha256": "e5bd2009876bcc9231abe5b89a54c0966db5c6941294feb5e8c45b962a0e4024"
+    },
+    {
+      "report": "E:\\YDW\\DynaMol\\.cache\\runs\\m2-import-20261130\\bond-reference\\skew-IY7Eiz56\\report.json",
+      "sha256": "45f8299bae8f179feb554b62422e73d8e278cb1c4ce13976e486b34a7466ebbb"
+    },
+    {
+      "report": "E:\\YDW\\DynaMol\\.cache\\runs\\m2-bonded-candidate-20261130\\mixed-reference\\report.json",
+      "sha256": "530d31faeca35a4e3dd89a16e3e26c28e65db5f43c1415d5b0af0d822b85bf27"
+    }
+  ],
+  "units": {
+    "energy": "kJ/mol",
+    "force": "kJ/(mol nm)",
+    "virial": "kJ/mol"
+  }
+}

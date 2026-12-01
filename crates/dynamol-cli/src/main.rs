@@ -1,9 +1,13 @@
+mod bonded;
 mod inspect;
 mod nve;
 use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "bonded-point") {
+        return bonded::run(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "inspect") {
         return inspect::run(&args[1..]);
     }
