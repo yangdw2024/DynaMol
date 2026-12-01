@@ -1,0 +1,38 @@
+[ defaults ]
+1 2 yes 0.5 1
+[ atomtypes ]
+XT 6 12.0 0 A 0.32 0.40
+YT 8 16.0 0 A 0.36 0.60
+[ moleculetype ]
+TPL_A 3
+[ atoms ]
+1 XT 1 MOLA A1 1 0 12
+2 YT 1 MOLA A2 1 0 16
+3 XT 1 MOLA A3 1 0 12
+4 YT 1 MOLA A4 1 0 16
+[ bonds ]
+1 2 1 0.31 1200
+2 3 1 0.29 1100
+3 4 1 0.30 1000
+[ angles ]
+1 2 3 1 110 100
+2 3 4 1 115 90
+[ dihedrals ]
+1 2 3 4 9 0 1.5 1
+1 2 3 4 9 30 0.7 3
+1 3 2 4 4 150 0.8 2
+[ pairs ]
+1 4 1 0.35 0.21
+[ moleculetype ]
+TPL_B 3
+[ atoms ]
+1 YT 1 MOLB B1 1 0 16
+2 XT 1 MOLB B2 1 0 12
+[ bonds ]
+1 2 1 0.25 800
+[ system ]
+M2 neutral A B A reference
+[ molecules ]
+TPL_A 1
+TPL_B 1
+TPL_A 1

@@ -9,7 +9,7 @@ use std::{
 
 const USAGE: &str = "usage: dynamol bonded-point --gro FRAME.gro --top SYSTEM.top";
 
-fn accumulate(out: &mut SinglePoint, local: &SinglePoint, indices: &[usize]) {
+pub(super) fn accumulate(out: &mut SinglePoint, local: &SinglePoint, indices: &[usize]) {
     out.energy += local.energy;
     for (&i, force) in indices.iter().zip(&local.forces) {
         for (target, value) in out.forces[i].iter_mut().zip(force) {
@@ -37,6 +37,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let model = dynamol_io::load(Path::new(gro.ok_or(USAGE)?), Path::new(top.ok_or(USAGE)?))?;
+    let (total, components) = evaluate_model(&model)?;
+    let components:BTreeMap<_,_>=components.into_iter().map(|(name,value)| {
+        let value=value.checked()?;
+        Ok((name,json!({"energy_kj_mol":value.energy,"forces_kj_mol_nm":value.forces,"virial_kj_mol":value.virial})))
+    }).collect::<Result<_,String>>()?;
+    let result = json!({"schema_version":1,"scope":"bonded_only_candidate","atom_count":model.gro.atoms.len(),
+        "energy_kj_mol":total.energy,"forces_kj_mol_nm":total.forces,"virial_kj_mol":total.virial,
+        "components":components,"gro_sha256":model.gro.sha256,"topology_files_sha256":model.top.files});
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    serde_json::to_writer_pretty(&mut output, &result).map_err(|e| e.to_string())?;
+    writeln!(output)
+        .and_then(|()| output.flush())
+        .map_err(|e| e.to_string())
+}
+
+pub(super) type Components = BTreeMap<&'static str, SinglePoint>;
+
+pub(super) fn evaluate_model(
+    model: &dynamol_io::Model,
+) -> Result<(SinglePoint, Components), String> {
     let n = model.gro.atoms.len();
     let mut components: BTreeMap<&str, SinglePoint> =
         ["Bond", "Angle", "Proper-Dih.", "Per.-Imp.-Dih."]
@@ -117,16 +137,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let total = total.checked()?;
-    let components:BTreeMap<_,_>=components.into_iter().map(|(name,value)| {
-        let value=value.checked()?;
-        Ok((name,json!({"energy_kj_mol":value.energy,"forces_kj_mol_nm":value.forces,"virial_kj_mol":value.virial})))
-    }).collect::<Result<_,String>>()?;
-    let result = json!({"schema_version":1,"scope":"bonded_only_candidate","atom_count":n,
-        "energy_kj_mol":total.energy,"forces_kj_mol_nm":total.forces,"virial_kj_mol":total.virial,
-        "components":components,"gro_sha256":model.gro.sha256,"topology_files_sha256":model.top.files});
-    let mut output = io::BufWriter::new(io::stdout().lock());
-    serde_json::to_writer_pretty(&mut output, &result).map_err(|e| e.to_string())?;
-    writeln!(output)
-        .and_then(|()| output.flush())
-        .map_err(|e| e.to_string())
+    let components = components
+        .into_iter()
+        .map(|(name, value)| Ok((name, value.checked()?)))
+        .collect::<Result<_, String>>()?;
+    Ok((total, components))
 }

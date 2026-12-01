@@ -1,6 +1,7 @@
 //! Canonical Cartesian coordinates (nm), energies (kJ/mol), and pair virials.
 pub type Vec3 = [f64; 3];
 pub mod molecule;
+pub mod nonbonded;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cell {

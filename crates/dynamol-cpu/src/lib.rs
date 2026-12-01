@@ -1,5 +1,6 @@
 //! f64 single-point engine with periodic fractional-space cell lists.
 pub mod bonded;
+pub mod molecular;
 pub mod nve;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 use std::collections::HashMap;
