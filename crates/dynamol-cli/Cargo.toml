@@ -9,6 +9,8 @@ name = "dynamol"
 path = "src/main.rs"
 
 [dependencies]
+dynamol-io = { path = "../dynamol-io" }
+serde_json = "1"
 dynamol-core = { path = "../dynamol-core" }
 dynamol-cpu = { path = "../dynamol-cpu" }
 dynamol-oracle = { path = "../dynamol-oracle" }

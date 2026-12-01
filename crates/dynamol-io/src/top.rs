@@ -1,0 +1,687 @@
+//! Reader for the parameterized, single-state GROMACS topology subset used by M2.
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    fs,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Source {
+    pub file: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Defaults {
+    pub nbfunc: u32,
+    pub comb_rule: u32,
+    pub gen_pairs: bool,
+    pub fudge_lj: f64,
+    pub fudge_qq: f64,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AtomType {
+    /// Index in the input type table, starting from zero.
+    pub index: usize,
+    pub bond_type: Option<String>,
+    pub atomic_number: Option<u32>,
+    pub mass: f64,
+    pub charge: f64,
+    pub particle_type: String,
+    pub sigma: f64,
+    pub epsilon: f64,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Atom {
+    pub nr: usize,
+    pub atom_type: String,
+    pub resnr: usize,
+    pub residue: String,
+    pub name: String,
+    pub cgnr: usize,
+    pub charge: f64,
+    pub mass: f64,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Term {
+    pub kind: String,
+    /// One-based local atom numbers in input order.
+    pub atoms: Vec<usize>,
+    pub function: Option<u32>,
+    /// Values in original topology units. An empty pair uses generated parameters.
+    pub params: Vec<f64>,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Molecule {
+    pub name: String,
+    pub nrexcl: usize,
+    pub atoms: Vec<Atom>,
+    pub terms: Vec<Term>,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Block {
+    pub name: String,
+    pub count: usize,
+    pub source: Source,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Topology {
+    pub system: String,
+    pub defaults: Defaults,
+    pub atom_types: BTreeMap<String, AtomType>,
+    pub templates: BTreeMap<String, Molecule>,
+    pub blocks: Vec<Block>,
+    /// Root-relative (slash-separated) file names and SHA-256 of the actual input bytes.
+    pub files: BTreeMap<String, String>,
+}
+
+fn integer<T: FromStr>(s: &str, field: &str) -> Result<T, String> {
+    s.parse().map_err(|_| format!("invalid {field}: {s}"))
+}
+
+fn number(s: &str, field: &str) -> Result<f64, String> {
+    let value: f64 = integer(s, field)?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!("non-finite {field}: {s}"))
+    }
+}
+
+fn nonnegative(s: &str, field: &str) -> Result<f64, String> {
+    let v = number(s, field)?;
+    if v < 0.0 {
+        return Err(format!("negative {field}: {s}"));
+    }
+    Ok(v)
+}
+
+impl Defaults {
+    fn read(fields: &[&str], source: Source) -> Result<Self, String> {
+        let [nb, comb, gen_pairs, lj, qq] = fields else {
+            return Err("expected nbfunc comb-rule gen-pairs fudgeLJ fudgeQQ".into());
+        };
+        let nbfunc = integer(nb, "nbfunc")?;
+        let comb_rule = integer(comb, "comb-rule")?;
+        if nbfunc != 1 || comb_rule != 2 {
+            return Err(format!("unsupported nbfunc {nb} or comb-rule {comb}"));
+        }
+        let gen_pairs = match gen_pairs.to_ascii_lowercase().as_str() {
+            "yes" => true,
+            "no" => false,
+            _ => return Err(format!("invalid gen-pairs value {gen_pairs}")),
+        };
+        Ok(Self {
+            nbfunc,
+            comb_rule,
+            gen_pairs,
+            fudge_lj: nonnegative(lj, "fudgeLJ")?,
+            fudge_qq: nonnegative(qq, "fudgeQQ")?,
+            source,
+        })
+    }
+}
+
+impl AtomType {
+    fn read(fields: &[&str], index: usize, source: Source) -> Result<Self, String> {
+        let [_name, optional @ .., mass, charge, ptype, sigma, epsilon] = fields else {
+            return Err("incomplete atom type".into());
+        };
+        let (bond_type, atomic_number) = match optional {
+            [] => (None, None),
+            [v] if v.parse::<i64>().is_ok() => (None, Some(integer(v, "atomic number")?)),
+            [bond] => (Some((*bond).to_owned()), None),
+            [bond, v] => (Some((*bond).to_owned()), Some(integer(v, "atomic number")?)),
+            _ => return Err("unsupported atom type field count".into()),
+        };
+        if *ptype != "A" {
+            return Err(format!("unsupported particle type {ptype}"));
+        }
+        // A negative sigma has a distinct GROMACS meaning. This subset only
+        // supports conventional nonnegative sigma and rejects that encoding.
+        Ok(Self {
+            index,
+            bond_type,
+            atomic_number,
+            mass: nonnegative(mass, "mass")?,
+            charge: number(charge, "charge")?,
+            particle_type: (*ptype).into(),
+            sigma: nonnegative(sigma, "sigma")?,
+            epsilon: nonnegative(epsilon, "epsilon")?,
+            source,
+        })
+    }
+}
+
+impl Atom {
+    fn read(
+        fields: &[&str],
+        types: &BTreeMap<String, AtomType>,
+        source: Source,
+    ) -> Result<Self, String> {
+        let [nr, atom_type, resnr, residue, name, cgnr, optional @ ..] = fields else {
+            return Err("incomplete atom definition".into());
+        };
+        let ty = types
+            .get(*atom_type)
+            .ok_or_else(|| format!("unknown atom type {atom_type}"))?;
+        let (charge, mass) = match optional {
+            [] => (ty.charge, ty.mass),
+            [q] => (number(q, "charge")?, ty.mass),
+            [q, m] => (number(q, "charge")?, nonnegative(m, "mass")?),
+            _ => return Err("unsupported B-state or extra atom parameters".into()),
+        };
+        Ok(Self {
+            nr: integer(nr, "atom number")?,
+            atom_type: (*atom_type).into(),
+            resnr: integer(resnr, "residue number")?,
+            residue: (*residue).into(),
+            name: (*name).into(),
+            cgnr: integer(cgnr, "charge group")?,
+            charge,
+            mass,
+            source,
+        })
+    }
+}
+
+fn indices(fields: &[&str], atom_count: usize) -> Result<Vec<usize>, String> {
+    let mut atoms = Vec::with_capacity(fields.len());
+    for f in fields {
+        let n = integer(f, "local atom number")?;
+        if n == 0 || n > atom_count {
+            return Err(format!("local atom {n} outside 1..={atom_count}"));
+        }
+        if atoms.contains(&n) {
+            return Err(format!("repeated local atom {n}"));
+        }
+        atoms.push(n);
+    }
+    Ok(atoms)
+}
+
+impl Term {
+    fn read(
+        kind: &str,
+        fields: &[&str],
+        natoms: usize,
+        gen_pairs: bool,
+        source: Source,
+    ) -> Result<Self, String> {
+        if kind == "exclusions" {
+            if fields.len() < 2 {
+                return Err("expected origin and at least one excluded atom".into());
+            }
+            return Ok(Self {
+                kind: kind.into(),
+                atoms: indices(fields, natoms)?,
+                function: None,
+                params: Vec::new(),
+                source,
+            });
+        }
+        let (arity, required) = match kind {
+            "bonds" | "pairs" => (2, 2),
+            "angles" => (3, 2),
+            "dihedrals" => (4, 3),
+            _ => return Err(format!("unsupported term {kind}")),
+        };
+        let (refs, tail) = fields
+            .split_at_checked(arity)
+            .ok_or_else(|| format!("missing atoms in {kind}"))?;
+        let (f, values) = tail
+            .split_first()
+            .ok_or_else(|| format!("missing function in {kind}"))?;
+        let function: u32 = integer(f, "function")?;
+        let valid = if kind == "dihedrals" {
+            matches!(function, 4 | 9)
+        } else {
+            function == 1
+        };
+        if !valid {
+            return Err(format!("unsupported {kind} function {function}"));
+        }
+        if values.len() != required && !(kind == "pairs" && values.is_empty() && gen_pairs) {
+            return Err(format!(
+                "{kind}/{function} requires {required} explicit parameters (gen-pairs={gen_pairs})"
+            ));
+        }
+        let mut params = Vec::new();
+        for (i, value) in values.iter().enumerate() {
+            let param = if kind == "dihedrals" && i == 2 {
+                f64::from(integer::<u32>(value, "dihedral multiplicity")?)
+            } else if kind == "pairs" {
+                nonnegative(value, "1-4 parameter")?
+            } else {
+                number(value, "interaction parameter")?
+            };
+            params.push(param);
+        }
+        Ok(Self {
+            kind: kind.into(),
+            atoms: indices(refs, natoms)?,
+            function: Some(function),
+            params,
+            source,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Parser {
+    section: String,
+    defaults: Option<Defaults>,
+    atom_types: BTreeMap<String, AtomType>,
+    templates: BTreeMap<String, Molecule>,
+    current_molecule: Option<String>,
+    system: Option<String>,
+    blocks: Vec<Block>,
+    files: BTreeMap<String, String>,
+    section_source: Option<Source>,
+    section_has_data: bool,
+    atom_count: usize,
+}
+
+impl Parser {
+    fn check_section(&self) -> Result<(), String> {
+        if !self.section_has_data
+            && matches!(
+                self.section.as_str(),
+                "defaults" | "system" | "moleculetype" | "atoms" | "molecules"
+            )
+        {
+            let src = self
+                .section_source
+                .as_ref()
+                .expect("section header recorded");
+            return Err(format!(
+                "{}:{}: empty [{}]",
+                src.file, src.line, self.section
+            ));
+        }
+        Ok(())
+    }
+
+    fn header(&mut self, text: &str, source: Source) -> Result<(), String> {
+        self.check_section()?;
+        let new = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or("invalid section header")?
+            .trim()
+            .to_ascii_lowercase();
+        match new.as_str() {
+            "defaults" if self.defaults.is_none() && self.section.is_empty() => {}
+            "atomtypes"
+                if self.defaults.is_some()
+                    && self.templates.is_empty()
+                    && self.system.is_none() => {}
+            "moleculetype" if !self.atom_types.is_empty() && self.system.is_none() => {
+                self.current_molecule = None;
+            }
+            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions"
+                if self.current_molecule.is_some() => {}
+            "system" if !self.templates.is_empty() && self.system.is_none() => {
+                self.current_molecule = None;
+            }
+            "molecules" if self.system.is_some() => {}
+            _ => return Err(format!("unsupported or misplaced section [{new}]")),
+        }
+        self.section = new;
+        self.section_has_data = false;
+        self.section_source = Some(source);
+        Ok(())
+    }
+
+    fn row(&mut self, text: &str, source: Source) -> Result<(), String> {
+        if text.starts_with('[') {
+            return self.header(text, source);
+        }
+        let f: Vec<_> = text.split_whitespace().collect();
+        match self.section.as_str() {
+            "defaults" if self.defaults.is_none() => {
+                self.defaults = Some(Defaults::read(&f, source)?);
+            }
+            "atomtypes" => {
+                let ty = AtomType::read(&f, self.atom_types.len(), source)?;
+                match self.atom_types.entry(f[0].to_owned()) {
+                    Entry::Vacant(v) => {
+                        v.insert(ty);
+                    }
+                    Entry::Occupied(_) => return Err(format!("duplicate atom type {}", f[0])),
+                }
+            }
+            "moleculetype" if !self.section_has_data => {
+                let [name, nrexcl] = f.as_slice() else {
+                    return Err("expected name and nrexcl".into());
+                };
+                match self.templates.entry((*name).to_string()) {
+                    Entry::Vacant(v) => {
+                        v.insert(Molecule {
+                            name: (*name).into(),
+                            nrexcl: integer(nrexcl, "nrexcl")?,
+                            atoms: Vec::new(),
+                            terms: Vec::new(),
+                            source,
+                        });
+                    }
+                    Entry::Occupied(_) => return Err(format!("duplicate molecule type {name}")),
+                }
+                self.current_molecule = Some((*name).into());
+            }
+            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" => {
+                let name = self
+                    .current_molecule
+                    .as_ref()
+                    .ok_or("expected molecule type definition")?;
+                let molecule = self
+                    .templates
+                    .get_mut(name)
+                    .expect("current molecule exists");
+                if self.section == "atoms" {
+                    let atom = Atom::read(&f, &self.atom_types, source)?;
+                    if atom.nr != molecule.atoms.len() + 1 || !molecule.terms.is_empty() {
+                        return Err(format!(
+                            "atoms must be consecutive from one and precede interactions in {name}"
+                        ));
+                    }
+                    molecule.atoms.push(atom);
+                } else {
+                    let gen_pairs = self
+                        .defaults
+                        .as_ref()
+                        .expect("defaults precede molecules")
+                        .gen_pairs;
+                    molecule.terms.push(Term::read(
+                        &self.section,
+                        &f,
+                        molecule.atoms.len(),
+                        gen_pairs,
+                        source,
+                    )?);
+                }
+            }
+            "system" if self.system.is_none() => self.system = Some(text.into()),
+            "molecules" => {
+                let [name, n] = f.as_slice() else {
+                    return Err("expected molecule type and count".into());
+                };
+                let mol = self
+                    .templates
+                    .get(*name)
+                    .ok_or_else(|| format!("unknown molecule type {name}"))?;
+                let count: usize = integer(n, "molecule count")?;
+                let size = mol
+                    .atoms
+                    .len()
+                    .checked_mul(count)
+                    .ok_or("atom count overflow")?;
+                self.atom_count = self
+                    .atom_count
+                    .checked_add(size)
+                    .ok_or("total atom count overflow")?;
+                if count != 0
+                    && let Some(atom) = mol.atoms.iter().find(|a| a.mass <= 0.0)
+                {
+                    return Err(format!(
+                        "nonpositive mass of instantiated {name} atom {} ({}:{})",
+                        atom.nr, atom.source.file, atom.source.line
+                    ));
+                }
+                self.blocks.push(Block {
+                    name: (*name).into(),
+                    count,
+                    source,
+                });
+            }
+            other => return Err(format!("unexpected data in [{}]", other)),
+        }
+        self.section_has_data = true;
+        Ok(())
+    }
+
+    fn file(&mut self, root: &Path, file: &Path, stack: &mut Vec<PathBuf>) -> Result<(), String> {
+        let file = fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let rel = file
+            .strip_prefix(root)
+            .map_err(|_| format!("include outside the input root: {}", file.display()))?;
+        let label = rel
+            .to_str()
+            .ok_or("input file name is not UTF-8")?
+            .replace('\\', "/");
+        if stack.contains(&file) {
+            return Err(format!("include cycle at {label}"));
+        }
+        if stack.len() >= 64 {
+            return Err(format!("maximum include depth exceeded at {label}"));
+        }
+        let bytes = fs::read(&file).map_err(|e| format!("{label}: {e}"))?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| format!("{label}: {e}"))?;
+        self.files
+            .insert(label.clone(), format!("{:x}", Sha256::digest(&bytes)));
+        stack.push(file.clone());
+        for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            let text = line.split_once(';').map_or(line, |(s, _)| s).trim();
+            if text.is_empty() {
+                continue;
+            }
+            let source = Source {
+                file: label.clone(),
+                line: n + 1,
+            };
+            if let Some(command) = text.strip_prefix('#') {
+                let (directive, arg) = command
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((command.trim(), ""));
+                if directive != "include" {
+                    return Err(format!(
+                        "{label}:{}: unsupported preprocessor directive #{directive}",
+                        n + 1
+                    ));
+                }
+                let path = arg
+                    .trim()
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .filter(|s| !s.is_empty() && !s.contains('"'))
+                    .ok_or_else(|| {
+                        format!("{label}:{}: expected a quoted relative include path", n + 1)
+                    })?;
+                let include = Path::new(path);
+                if include.has_root()
+                    || include
+                        .components()
+                        .any(|p| matches!(p, std::path::Component::Prefix(_)))
+                {
+                    return Err(format!("{label}:{}: include must be relative", n + 1));
+                }
+                self.file(
+                    root,
+                    &file
+                        .parent()
+                        .ok_or("missing include directory")?
+                        .join(include),
+                    stack,
+                )
+                .map_err(|e| format!("{label}:{}: {e}", n + 1))?;
+            } else {
+                self.row(text, source)
+                    .map_err(|e| format!("{label}:{}: {e}", n + 1))?;
+            }
+        }
+        stack.pop();
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Topology, String> {
+        self.check_section()?;
+        for mol in self.templates.values() {
+            if mol.atoms.is_empty() {
+                return Err(format!(
+                    "{}:{}: molecule {} has no atoms",
+                    mol.source.file, mol.source.line, mol.name
+                ));
+            }
+        }
+        if self.blocks.is_empty() || self.atom_count == 0 {
+            return Err("missing populated [molecules]".into());
+        }
+        Ok(Topology {
+            defaults: self.defaults.ok_or("missing [defaults]")?,
+            system: self.system.ok_or("missing [system]")?,
+            atom_types: self.atom_types,
+            templates: self.templates,
+            blocks: self.blocks,
+            files: self.files,
+        })
+    }
+}
+
+pub fn read_top(path: &Path) -> Result<Topology, String> {
+    let entry = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = entry.parent().ok_or("topology has no input directory")?;
+    let mut parser = Parser::default();
+    parser.file(root, &entry, &mut Vec::new())?;
+    parser
+        .finish()
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const HEADER: &str =
+        "[defaults]\n1 2 yes 0.5 1\n[atomtypes]\nX 6 12 0.25 A 0.3 0.1\nW 0 0 A 0.3 0.1\n";
+    const MOL: &str =
+        "[moleculetype]\nM 3\n[atoms]\n1 X 1 MOL A 1\n2 X 1 MOL B 1 -0.5 15\n[pairs]\n1 2 1\n";
+    const END: &str = "[system]\nTest\n[molecules]\nM 2\nM 1\n";
+
+    struct Inputs(PathBuf);
+    impl Inputs {
+        fn new(top: &str, itp: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "dynamol-top-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("x.top"), top).unwrap();
+            fs::write(dir.join("mol.itp"), itp).unwrap();
+            Self(dir)
+        }
+        fn parse(&self) -> Result<Topology, String> {
+            read_top(&self.0.join("x.top"))
+        }
+    }
+    impl Drop for Inputs {
+        fn drop(&mut self) {
+            for f in ["x.top", "mol.itp"] {
+                fs::remove_file(self.0.join(f)).unwrap();
+            }
+            fs::remove_dir(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn preserve_sources_block_order_and_pair_parameters() {
+        for (pair, expected) in [("1 2 1", vec![]), ("1 2 1 0.31 0.53", vec![0.31, 0.53])] {
+            let mol = MOL.replace("1 2 1\n", &format!("{pair}\n"));
+            let inputs = Inputs::new(&format!("{HEADER}#include \"mol.itp\"\n{END}"), &mol);
+            let top = inputs.parse().unwrap();
+            assert_eq!(
+                top.files["mol.itp"],
+                format!("{:x}", Sha256::digest(mol.as_bytes()))
+            );
+            assert_eq!(
+                top.blocks.iter().map(|b| b.count).collect::<Vec<_>>(),
+                [2, 1]
+            );
+            let m = &top.templates["M"];
+            assert_eq!(m.terms[0].params, expected);
+            assert_eq!(m.terms[0].source.file, "mol.itp");
+            assert_eq!(m.terms[0].source.line, 7);
+            assert_eq!(m.atoms[0].charge, 0.25);
+            assert_eq!(m.atoms[0].mass, 12.0);
+            assert_eq!(m.atoms[1].mass, 15.0);
+            assert_eq!(top.atom_types["W"].mass, 0.0);
+        }
+    }
+
+    #[test]
+    fn refuse_unresolved_or_invalid_input_with_location() {
+        let base = format!("{HEADER}#include \"mol.itp\"\n{END}");
+        let cases = [
+            (base.replace("yes", "no"), MOL.into(), "mol.itp:7"),
+            (
+                base.clone(),
+                MOL.replace("1 2 1\n", "1 3 1\n"),
+                "local atom 3",
+            ),
+            (
+                base.clone(),
+                MOL.replace("1 X ", "1 Y "),
+                "unknown atom type Y",
+            ),
+            (base.clone(), MOL.replace("2 X 1", "3 X 1"), "consecutive"),
+            (
+                base.clone(),
+                MOL.replace("1 2 1\n", "1 2 2\n"),
+                "unsupported pairs function 2",
+            ),
+            (
+                base.clone(),
+                MOL.replace("-0.5", "NaN"),
+                "non-finite charge",
+            ),
+            (base.clone(), "#include \"x.top\"".into(), "include cycle"),
+            (
+                base.clone(),
+                "#ifdef POSITION_RESTRAINTS".into(),
+                "unsupported preprocessor directive",
+            ),
+            (
+                base.clone(),
+                MOL.replace("[pairs]", "[constraints]"),
+                "[constraints]",
+            ),
+            (
+                base.clone(),
+                MOL.replace("1 X ", "1 W "),
+                "nonpositive mass",
+            ),
+            (
+                base.replace("M 2\n", "M 18446744073709551615\n"),
+                MOL.into(),
+                "overflow",
+            ),
+            (
+                base.replace("M 2\n", "Q 2\n"),
+                MOL.into(),
+                "unknown molecule type Q",
+            ),
+        ];
+        for (top, mol, msg) in cases {
+            let e = Inputs::new(&top, &mol).parse().unwrap_err();
+            assert!(e.contains(msg), "{e}: expected {msg}");
+            assert!(e.contains("x.top:"), "{e}");
+        }
+    }
+}
