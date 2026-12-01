@@ -19,6 +19,17 @@ fn atom_record(model: &Model, number: usize) -> Result<Value, String> {
     let atom = &template.atoms[loc.local_atom];
     let coord = &model.gro.atoms[index];
     let base = index - loc.local_atom;
+    let normalized = &model.normalized[&block.name];
+    let excluded: Vec<_> = normalized.exclusions[loc.local_atom]
+        .iter()
+        .map(|i| base + i + 1)
+        .collect();
+    let pairs: Vec<_> = normalized
+        .pairs
+        .iter()
+        .filter(|pair| pair.atoms.contains(&loc.local_atom))
+        .map(|pair| json!({"parameters":pair,"global_atom_numbers":pair.atoms.map(|i|base+i+1)}))
+        .collect();
     let terms: Vec<_> = template
         .terms
         .iter()
@@ -33,7 +44,8 @@ fn atom_record(model: &Model, number: usize) -> Result<Value, String> {
         "molecule_number":loc.molecule+1,"copy_in_block":loc.copy_in_block+1,"template":block.name,
         "atom":atom,"gro_line":coord.line,"gro_display_id":coord.display_id,
         "gro_residue_number":coord.residue_number,"position_nm":coord.position,
-        "velocity_nm_ps":coord.velocity,"interactions":terms}),
+        "velocity_nm_ps":coord.velocity,"interactions":terms,
+        "excluded_atom_numbers":excluded,"resolved_pairs":pairs}),
     )
 }
 
@@ -80,7 +92,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             (
                 name,
-                json!({"nrexcl":t.nrexcl,"atoms":t.atoms.len(),"terms":counts,"source":t.source}),
+                json!({"nrexcl":t.nrexcl,"atoms":t.atoms.len(),"terms":counts,"source":t.source,
+                    "excluded_unordered_nonself_pairs":model.normalized[name].excluded_pair_count()}),
             )
         })
         .collect();
@@ -96,6 +109,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         result["selected_atom"] = atom_record(&model, number)?;
     }
     if details {
+        result["normalized_templates"] =
+            serde_json::to_value(&model.normalized).map_err(|e| e.to_string())?;
         let (positions, velocities) = gro.vector_digests();
         result["gro"]["position_f64le_sha256"] = json!(positions);
         result["gro"]["velocity_f64le_sha256"] = json!(velocities);

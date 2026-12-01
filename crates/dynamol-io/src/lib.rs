@@ -1,5 +1,6 @@
 //! Read-only import for the explicit subset of GROMACS molecular inputs.
 pub mod gro;
+pub mod normalize;
 pub mod top;
 
 use dynamol_core::molecule::Layout;
@@ -14,6 +15,7 @@ pub struct Model {
     pub charge_e: f64,
     pub charged_atoms: usize,
     pub terms: BTreeMap<String, usize>,
+    pub normalized: BTreeMap<String, normalize::Molecule>,
 }
 
 #[derive(Default)]
@@ -41,6 +43,7 @@ pub fn term_label(term: &top::Term) -> String {
 
 pub fn load(gro_path: &Path, top_path: &Path) -> Result<Model, String> {
     let top = top::read_top(top_path)?;
+    let normalized = normalize::resolve(&top)?;
     let gro = gro::read_gro(gro_path)?;
     let mut layout = Layout::default();
     for block in &top.blocks {
@@ -102,5 +105,6 @@ pub fn load(gro_path: &Path, top_path: &Path) -> Result<Model, String> {
         charge_e: charge.value,
         charged_atoms,
         terms,
+        normalized,
     })
 }

@@ -22,3 +22,5 @@ python -B verification/compare_topology.py import.json dump.txt
 ```
 
 验证器检查有序分子段、局部原子属性、原子元组、各项参数及排除关系，并用 GROMACS 的 C6/C12 表核对 1–4 参数。坐标及速度指纹比较要求 dump 的显示精度能还原原始 GRO 数字。键合参数比较使用各个 dump 字段的实际打印精度。来源拓扑中的零幅周期二面角与 TPR 实际省去的行分列保留。分子受力与积分使用各自后续的科学验证流程。
+
+`--details` 的 `normalized_templates` 给出可供后端使用的归一化数据。`exclusions[i]` 是第 i 个模板原子的有序排除索引，含自身，采用零基编号。集合合并了 `nrexcl` 键图距离和显式排除，并按模板复用。`pairs` 保留原始行的方向、次序、重复项及源位置，每条给出 σ、ε、C6/C12 和 explicit/generated 来源。生成参数按组合规则 2 计算并应用 `fudgeLJ`，显式参数直接使用。缺参 pair 本身不创建键图连接或额外排除。`--atom N` 的 `excluded_atom_numbers` 与 `resolved_pairs` 将模板数据转换为当前分子实例的全局一基编号。摘要中的 `excluded_unordered_nonself_pairs` 统计每个模板的无序、非自身排除对数。

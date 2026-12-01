@@ -155,8 +155,35 @@ def check_template(name, local, reference, doc):
         visited.update(explicit_exclusions[atom])
         check(visited == reference["exclusions"][atom], f"{name} exclusions for {atom}")
         excluded_pairs += sum(other > atom for other in visited)
+    if "normalized_templates" in doc:
+        normalized = doc["normalized_templates"][name]
+        exclusions = normalized["exclusions"]
+        check(len(exclusions) == len(atoms), f"{name} normalized exclusion row count")
+        for i,row in enumerate(exclusions,1):
+            expected = sorted(j-1 for j in reference["exclusions"][i])
+            check(row == expected, f"{name} normalized exclusions {i}")
+        raw_pairs = [t for t in local["terms"] if t["kind"] == "pairs"]
+        pairs = normalized["pairs"]
+        check(len(pairs) == len(raw_pairs), f"{name} normalized pair count")
+        compiled = defaultdict(list)
+        for pair,raw in zip(pairs,raw_pairs,strict=True):
+            ids = tuple(raw["atoms"])
+            check(pair["atoms"] == [i-1 for i in ids], f"{name} pair indices")
+            check(pair["source"] == raw["source"], f"{name} pair source")
+            check(pair["origin"] == ("explicit" if raw["params"] else "generated"), f"{name} pair origin")
+            expected = terms["LJ14",ids][len(compiled[ids])]
+            for key,value in zip(("c6_kj_mol_nm6","c12_kj_mol_nm12"),expected,strict=True):
+                check(math.isclose(pair[key],value,rel_tol=1e-14,abs_tol=0.0), f"{name} resolved {key}")
+            compiled[ids].append([pair["c6_kj_mol_nm6"],pair["c12_kj_mol_nm12"]])
+        for ids,values in compiled.items():
+            actual = reference["terms"]["LJ14",ids]
+            check(len(values) == len(actual), f"{name} resolved LJ14 count")
+            for a,b in zip(values,actual,strict=True):
+                for value,token in zip(a,b,strict=True):
+                    printed(value,token,f"{name} normalized LJ14 {ids}")
     return {"compiled_terms_checked": compared, "omitted_zero_amplitude_terms": zeros,
-            "excluded_unordered_nonself_pairs": excluded_pairs}
+            "excluded_unordered_nonself_pairs": excluded_pairs,
+            "normalized_input_checked": "normalized_templates" in doc}
 
 
 def compare(doc, path):
