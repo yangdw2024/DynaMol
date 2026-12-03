@@ -46,15 +46,7 @@ impl Input<'_> {
         {
             return Err("invalid molecular force-switch start".into());
         }
-        for r in self.positions {
-            if !cell
-                .fractional(*r)
-                .iter()
-                .all(|v| v.abs() < (1_u64 << 52) as f64)
-            {
-                return Err("unrepresentable molecular coordinates".into());
-            }
-        }
+        validate_positions(cell, self.positions)?;
         for t in self
             .types
             .iter()
@@ -89,4 +81,20 @@ impl Input<'_> {
         }
         Ok(cell)
     }
+}
+
+pub fn validate_positions(cell: Cell, positions: &[Vec3]) -> Result<(), String> {
+    if positions.is_empty() {
+        return Err("empty molecular coordinates".into());
+    }
+    for r in positions {
+        if !cell
+            .fractional(*r)
+            .iter()
+            .all(|v| v.abs() < (1_u64 << 52) as f64)
+        {
+            return Err("unrepresentable molecular coordinates".into());
+        }
+    }
+    Ok(())
 }

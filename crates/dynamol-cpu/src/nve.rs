@@ -4,6 +4,28 @@ use dynamol_core::verlet::Motion;
 pub use dynamol_core::verlet::Sample;
 use dynamol_core::{Cell, Lj, Vec3, validate};
 
+/// Select a representable buffer inside the unique short-image range.
+pub(super) fn buffered_radius(cell: Cell, cutoff: f64) -> f64 {
+    let min_axis = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min);
+    let skin = (0.25 * cutoff).min((0.5 * min_axis - cutoff) * 0.5);
+    let proposed = cutoff + skin;
+    // If the box leaves no representable skin, rebuild each step.
+    if proposed < 0.5 * min_axis {
+        proposed
+    } else {
+        cutoff
+    }
+}
+
+pub(super) fn anchors_cover(anchors: &[Vec3], positions: &[Vec3], skin: f64) -> bool {
+    let limit = (0.5 * skin).powi(2);
+    anchors.len() == positions.len()
+        && positions
+            .iter()
+            .zip(anchors)
+            .all(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < limit)
+}
+
 struct Pair {
     i: usize,
     j: usize,
@@ -19,13 +41,7 @@ struct List {
 
 impl List {
     fn update(&mut self, cell: Cell, positions: &[Vec3]) {
-        let limit = (0.5 * self.skin).powi(2);
-        if self.anchors.len() == positions.len()
-            && positions
-                .iter()
-                .zip(&self.anchors)
-                .all(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < limit)
-        {
+        if anchors_cover(&self.anchors, positions, self.skin) {
             return;
         }
         self.pairs.clear();
@@ -68,15 +84,7 @@ impl Nve {
         velocities: Vec<Vec3>,
     ) -> Result<Self, String> {
         let cell = validate(cell, &positions, lj)?;
-        let min_axis = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min);
-        let skin = (0.25 * lj.cutoff).min((0.5 * min_axis - lj.cutoff) * 0.5);
-        let proposed = lj.cutoff + skin;
-        // If the box leaves no representable skin, rebuild each step.
-        let radius = if proposed < 0.5 * min_axis {
-            proposed
-        } else {
-            lj.cutoff
-        };
+        let radius = buffered_radius(cell, lj.cutoff);
         let skin = radius - lj.cutoff;
         let mut s = Self {
             cell,

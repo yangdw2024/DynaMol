@@ -150,3 +150,62 @@ fn malformed_exclusions_are_rejected_before_traversal() {
         assert!(dynamol_oracle::molecular::evaluate(cell, &input).is_err());
     }
 }
+#[test]
+fn displacement_checked_list_tracks_entering_pairs_and_periodic_crossings() {
+    let cell = Cell {
+        diagonal: [4.5; 3],
+        tilt: [0.; 3],
+    };
+    let types = [AtomType {
+        sigma: 0.34,
+        epsilon: 0.4,
+    }];
+    let atom_types = [0, 0];
+    let exclusions = [vec![0], vec![1]];
+    let pairs = [];
+    let frames = [
+        [[0.20, 0.4, 0.4], [1.64, 0.4, 0.4]],
+        [[0.08, 0.4, 0.4], [0.98, 0.4, 0.4]],
+        [[4.49, 0.4, 0.4], [4.69, 0.4, 0.4]],
+        [[4.54, 0.4, 0.4], [4.74, 0.4, 0.4]],
+    ];
+    let initial = Input {
+        positions: &frames[0],
+        types: &types,
+        atom_types: &atom_types,
+        exclusions: &exclusions,
+        pairs: &pairs,
+        cutoff: 1.,
+        modifier: Modifier::ForceSwitch { start: 0.8 },
+    };
+    let mut list = dynamol_cpu::molecular::VerletList::new(cell, &initial).unwrap();
+    for positions in frames {
+        let input = Input {
+            positions: &positions,
+            types: &types,
+            atom_types: &atom_types,
+            exclusions: &exclusions,
+            pairs: &pairs,
+            cutoff: 1.,
+            modifier: Modifier::ForceSwitch { start: 0.8 },
+        };
+        let buffered = list.evaluate(&positions).unwrap();
+        let direct = dynamol_cpu::molecular::evaluate(cell, &input).unwrap();
+        let oracle = dynamol_oracle::molecular::evaluate(cell, &input).unwrap();
+        for expected in [&direct.regular, &oracle.regular] {
+            assert!((buffered.regular.energy - expected.energy).abs() < 1e-12);
+            for (a, b) in buffered
+                .regular
+                .forces
+                .iter()
+                .flatten()
+                .zip(expected.forces.iter().flatten())
+            {
+                assert!((a - b).abs() < 1e-11);
+            }
+        }
+        if positions == frames[1] {
+            assert_ne!(buffered.regular.energy, 0.0);
+        }
+    }
+}

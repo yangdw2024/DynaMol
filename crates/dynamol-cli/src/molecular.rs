@@ -16,7 +16,10 @@ pub enum Operation {
     Nve,
 }
 
-type Nonbonded = fn(Cell, &Input<'_>) -> Result<Output, String>;
+enum Nonbonded {
+    Point(fn(Cell, &Input<'_>) -> Result<Output, String>),
+    Buffered(Box<dynamol_cpu::molecular::VerletList>),
+}
 
 struct ForceField<'a> {
     bonded: BondedPlan<'a>,
@@ -86,22 +89,25 @@ impl<'a> ForceField<'a> {
     }
 
     fn evaluate(
-        &self,
+        &mut self,
         positions: &[Vec3],
         mut components: Option<&mut Components>,
     ) -> Result<SinglePoint, String> {
-        let nonbonded = (self.nonbonded)(
-            self.cell,
-            &Input {
-                positions,
-                types: &self.types,
-                atom_types: &self.atom_types,
-                exclusions: &self.exclusions,
-                pairs: &self.pairs,
-                cutoff: self.cutoff,
-                modifier: self.modifier,
-            },
-        )?;
+        let nonbonded = match &mut self.nonbonded {
+            Nonbonded::Point(evaluate) => evaluate(
+                self.cell,
+                &Input {
+                    positions,
+                    types: &self.types,
+                    atom_types: &self.atom_types,
+                    exclusions: &self.exclusions,
+                    pairs: &self.pairs,
+                    cutoff: self.cutoff,
+                    modifier: self.modifier,
+                },
+            )?,
+            Nonbonded::Buffered(list) => list.evaluate(positions)?,
+        };
         let mut total = self.bonded.evaluate(positions, components.as_deref_mut())?;
         for (label, value) in [("LJ-(SR)", nonbonded.regular), ("LJ-14", nonbonded.special)] {
             accumulate(&mut total, &value, 0..positions.len());
@@ -110,6 +116,27 @@ impl<'a> ForceField<'a> {
             }
         }
         total.checked()
+    }
+
+    fn enable_buffered_nve(&mut self, positions: &[Vec3]) -> Result<(), String> {
+        let list = {
+            let input = Input {
+                positions,
+                types: &self.types,
+                atom_types: &self.atom_types,
+                exclusions: &self.exclusions,
+                pairs: &self.pairs,
+                cutoff: self.cutoff,
+                modifier: self.modifier,
+            };
+            dynamol_cpu::molecular::VerletList::new(self.cell, &input)?
+        };
+        drop(std::mem::take(&mut self.types));
+        drop(std::mem::take(&mut self.atom_types));
+        drop(std::mem::take(&mut self.exclusions));
+        drop(std::mem::take(&mut self.pairs));
+        self.nonbonded = Nonbonded::Buffered(Box::new(list));
+        Ok(())
     }
 }
 
@@ -124,8 +151,8 @@ pub fn run(operation: Operation, args: &[String]) -> Result<(), String> {
     };
     let (backend, rest) = args.split_first().ok_or(usage)?;
     let evaluator: Nonbonded = match backend.as_str() {
-        "cpu" => dynamol_cpu::molecular::evaluate,
-        "oracle" => dynamol_oracle::molecular::evaluate,
+        "cpu" => Nonbonded::Point(dynamol_cpu::molecular::evaluate),
+        "oracle" => Nonbonded::Point(dynamol_oracle::molecular::evaluate),
         _ => return Err(usage.into()),
     };
     let mut options = BTreeMap::new();
@@ -168,6 +195,9 @@ pub fn run(operation: Operation, args: &[String]) -> Result<(), String> {
     }
     let positions: Vec<_> = model.gro.atoms.iter().map(|a| a.position).collect();
     let mut field = ForceField::new(&model, cutoff, modifier, evaluator);
+    if matches!(operation, Operation::Nve) && backend == "cpu" {
+        field.enable_buffered_nve(&positions)?;
+    }
     if matches!(operation, Operation::Nve) {
         let dt = number("--dt")?;
         let steps = get("--steps")?
