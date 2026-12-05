@@ -6,7 +6,7 @@ M0 的单组分 Lennard–Jones CPU 原型，支持单点计算和固定盒 NVE 
 
 ## 跑第一个算例
 
-在 Windows PowerShell 进入 E:\YDW\DynaMol。当前本机使用 D 盘的 Rust、MSVC 和 CUDA 工具链。
+在 Windows PowerShell 进入仓库根目录。当前本机使用隔离磁盘的 Rust、MSVC 和 CUDA 工具链。
 
 ```powershell
 . ./scripts/enter-build.ps1
@@ -56,7 +56,7 @@ L1 脚本分别调用两个后端，对指定的全部粒子和六个独立应�
 开工前快照位置记录在 `.cache/implementation-current.txt`。恢复命令只接受新的 D/E 盘候选目录，逐文件验证 SHA-256，失败保留现场。
 
 ```powershell
-./scripts/restore-candidate.ps1 -Snapshot (Get-Content .cache/implementation-current.txt) -Destination E:/YDW/DynaMol/.cache/runs/restore-candidate-new
+./scripts/restore-candidate.ps1 -Snapshot (Get-Content .cache/implementation-current.txt) -Destination .cache/runs/restore-candidate-new
 ```
 
 ## 运行 NVE

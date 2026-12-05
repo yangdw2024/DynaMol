@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Build & test CPU workspace
+        run: cargo test --release --workspace --exclude dynamol-cuda --locked
+      - name: Clippy (strict)
+        run: cargo clippy --release --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings
+      - name: Python L1 & Ewald verification
+        run: |
+          python3 -B verification/verify_l1.py
+          python3 -B verification/check_lj_reference.py
