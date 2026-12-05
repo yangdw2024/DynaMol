@@ -1,0 +1,35 @@
+# This file was created Sat Dec  5 07:33:04 2026
+# Created by:
+#            :-) GROMACS - gmx energy, 2026.3 (double precision) (-:
+# 
+# Executable:   /home/administrator/.local/share/dynamol-wsl/experiments/m1-resident-20261128T114706Z/reference/gmx-double/bin/gmx_d
+# Data prefix:  /mnt/e/YDW/DynaMol/.cache/gromacs-2026.3-double/install
+# Working dir:  /mnt/e/YDW/DynaMol/.cache/runs/fl004-verify
+# Command line:
+#   gmx_d energy -f ref.edr -o energies.xvg -dp
+# gmx energy is part of G R O M A C S:
+#
+# GROningen Mixture of Alchemy and Childrens' Stories
+#
+@    title "GROMACS Energies"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "(kJ/mol)"
+@TYPE xy
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "Coulomb-14"
+@ s1 legend "Potential"
+@ s2 legend "Vir-XX"
+@ s3 legend "Vir-XY"
+@ s4 legend "Vir-XZ"
+@ s5 legend "Vir-YX"
+@ s6 legend "Vir-YY"
+@ s7 legend "Vir-YZ"
+@ s8 legend "Vir-ZX"
+@ s9 legend "Vir-ZY"
+@ s10 legend "Vir-ZZ"
+    0.000000  -14.781460360013  -16.109170972123    5.689258598817    2.548361433781    1.275874543739    2.548361433781    1.884128060888    1.008135059627    1.275874543739    1.008135059627    0.481207644055

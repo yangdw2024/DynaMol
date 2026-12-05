@@ -1,0 +1,23 @@
+[ defaults ]
+1 2 yes 0.5 0.8333333333333333
+[ atomtypes ]
+A 1 1.0 0 A 0 0
+[ moleculetype ]
+CHAIN 3
+[ atoms ]
+1 A 1 CHN A1 1 0.7 1.0
+2 A 1 CHN A2 1 -0.7 1.0
+3 A 1 CHN A3 1 0.4 1.0
+4 A 1 CHN A4 1 -0.4 1.0
+[ bonds ]
+1 2 1 0.663 0
+2 3 1 0.812 0
+3 4 1 0.866 0
+[ dihedrals ]
+1 2 3 4 1 0 0 1
+[ pairs ]
+1 4 1
+[ system ]
+neutral Ewald chain with exclusions and generated 1-4
+[ molecules ]
+CHAIN 1

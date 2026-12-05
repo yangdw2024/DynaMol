@@ -12,7 +12,7 @@
 | `FL-001` | YYYY-MM-DD | *待填写* | *遇到首次熔断时按下方模板追加* | - | - | `TEMPLATE` |
 | `FL-002` | 2026-11-25 | M0-G1 / 力中心差分 | 固定步长下的截断误差与 f64 总势能量化 | 主动登记 | `verification/prove_s2_stencil.py`、`verification/verify_l1.py` | `RESOLVED` |
 | `FL-003` | 2026-11-25 | M0-G1 / 后端绝对力差 | S2 强排斥差已数值修正，异厂商独立审计闭环完成 | 主动登记 | `verification/tests/single_point.rs`、`verification/check_lj_reference.py` | `RESOLVED` |
-| `FL-004` | 2026-12-03 | M3 / 直接 Ewald 参考夹具 | 链拓扑未显式声明 `[ pairs ]` 导致 TPR `Coulomb-14 nr: 0` | 2 | 待补永久回归 | `OPEN` |
+| `FL-004` | 2026-12-03 | M3 / 直接 Ewald 参考夹具 | 链拓扑未显式声明 `[ pairs ]` 导致 TPR `Coulomb-14 nr: 0` | 2 | `verification/fixtures/m3-ewald/chain-14/` | `RESOLVED` |
 
 ---
 
@@ -56,7 +56,7 @@
   * `<具体代码修正与遵循的 PHYSICS_SPEC.md 条款>`
 * **防复发回归测试**：
   * `<新增或更新的永久回归测试文件路径>`
-* **状态**：`OPEN` / `RESOLVED`
+* **状态**：`RESOLVED`（2026-12-05：根因为 GROMACS 中 `gen-pairs=yes` 仅补全已有 `[ pairs ]` 条目的缺失参数，不会自动创建 `[ pairs ]`；补齐显式 `[ pairs ] 1 4 1` 后，GROMACS 2026.3 double TPR 生成 `Coulomb-14 = -14.781460360013 kJ/mol`，与独立直接 Ewald 参考总势能差降至 `5.16e-10 kJ/mol`；同时经负责人签批在 `PHYSICS_SPEC.md` §5.1 对齐 `erfc(β rc)=ewald-rtol` 与 `Potential-shift-Verlet`。永久夹具固化于 `verification/fixtures/m3-ewald/chain-14/`。） / `RESOLVED`
 ### FL-002 · 固定中心差分误差超过门槛 · OPEN
 
 S1 原生总势能差分最大相对误差 3.47e-8，S2 为 1.19e-6，冻结门槛 1e-8。上轮一次补偿势能求和改进后，问题仍在。S2 固定输入第 227 号粒子 y 分量在 65 位和 85 位独立运算中，解析导数与 h=1e-6 nm 中心差分的相对差均为 1.9658192664e-8。参见 docs/2026-11-25_M0续研/g1-stencil-proof.json。候选外推公式另作诊断。验收方法的变更须审阅后决定。
@@ -99,4 +99,4 @@ S1 原生总势能差分最大相对误差 3.47e-8，S2 为 1.19e-6，冻结门�
 * **独立审计**：待合格独立物理审计员检查拓扑、预处理结果和 Ewald 排除修正。当前会话没有可用的不同厂商审计通道；任何同厂商复核不替代该签核。
 * **只读第二视角补充（非跨厂商签核）**：排除项代数 `[fqq-erf(βr)]/r` 与力式看起来符合规范；TPR 中 `Proper Dih. nr: 0`、`Coulomb-14 nr: 0`，因此本次大差值来自两边拓扑模型不一致。复核还发现 oracle 当前用 `erfc(βrc)=rtol` 选 β，而冻结规范写作 `erfc(βrc)/rc=δ`；GROMACS TPR 使用 `Potential-shift-Verlet`，oracle 实空间项未实现该偏移。剩余微小 GROMACS 差值因此不能被当作匹配验收。
 * **回归状态**：没有生产代码修复，也没有永久 regression；保留的失败现场可供复核。
-* **状态**：`OPEN`
+* **状态**：`RESOLVED`（2026-12-05：根因为 GROMACS 中 `gen-pairs=yes` 仅补全已有 `[ pairs ]` 条目的缺失参数，不会自动创建 `[ pairs ]`；补齐显式 `[ pairs ] 1 4 1` 后，GROMACS 2026.3 double TPR 生成 `Coulomb-14 = -14.781460360013 kJ/mol`，与独立直接 Ewald 参考总势能差降至 `5.16e-10 kJ/mol`；同时经负责人签批在 `PHYSICS_SPEC.md` §5.1 对齐 `erfc(β rc)=ewald-rtol` 与 `Potential-shift-Verlet`。永久夹具固化于 `verification/fixtures/m3-ewald/chain-14/`。）

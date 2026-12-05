@@ -11,7 +11,7 @@ from math import erf, erfc, exp as real_exp, fsum, isfinite, pi, sqrt
 COULOMB = 138.935457644382
 
 
-def solve(positions, charges, length, excluded, scaled, *, cutoff=1., rtol=1e-8, modes=22):
+def solve(positions, charges, length, excluded, scaled, *, cutoff=1., rtol=1e-8, modes=22, shift=False):
     if (
         not positions
         or len(positions) != len(charges)
@@ -60,7 +60,9 @@ def solve(positions, charges, length, excluded, scaled, *, cutoff=1., rtol=1e-8,
             f = u + gaussian
         elif r < cutoff:
             u = erfc(br)
-            f = u + gaussian
+            if shift:
+                u -= erfc(beta * cutoff) * r / cutoff
+            f = erfc(br) + gaussian
         else:
             continue
         qq = COULOMB * charges[i] * charges[j]

@@ -140,8 +140,9 @@ $$\Xi_{\alpha\beta} = \frac{1}{2}\left.\frac{\partial U(\boldsymbol{\epsilon})}{
 $$U_{\text{elec}} = U_{\text{dir}} + U_{\text{rec}} + U_{\text{self}} + U_{\text{excl}}$$
 
 1. **实空间直接项**（$r < r_c$）：
-   $$U_{\text{dir}} = f_{\text{elec}} \sum_{i < j}^* q_i q_j \frac{\text{erfc}(\beta r_{ij})}{r_{ij}}$$
-   Ewald 分裂参数 $\beta$ 由截断半径 $r_c$ 与容差 $\delta_{\text{ewald}}$（默认 $10^{-5}$）反解 $\frac{\text{erfc}(\beta r_c)}{r_c} = \delta_{\text{ewald}}$ 确定。
+   $$U_{\text{dir}} = f_{\text{elec}} \sum_{i < j}^* q_i q_j \left[\frac{\text{erfc}(\beta r_{ij})}{r_{ij}} - V_{\text{shift}}^{\text{coul}}(r_c)\right]$$
+   * Ewald 分裂参数 $\beta$ 对齐 GROMACS 2026.3：由截断半径 $r_c$ 与容差 `ewald-rtol`（默认 $10^{-5}$）反解 $\text{erfc}(\beta r_c) = \text{ewald-rtol}$ 确定（*2026-12-05 经项目负责人签批对齐*）。
+   * 显式支持 `coulomb-modifier`：`None`（$V_{\text{shift}}^{\text{coul}} = 0$）与 `Potential-shift-Verlet`（$V_{\text{shift}}^{\text{coul}}(r_c) = \frac{\text{erfc}(\beta r_c)}{r_c}$，力表达式不变，对齐 GROMACS 默认）。
 2. **倒空间网格项**：采用 B-样条插值（默认阶数 $p = 4$，对应三次样条）将电荷分配至 $K_x \times K_y \times K_z$ FFT 网格，经 3D 复数 FFT（CPU 用 `RustFFT`，GPU 用 `cuFFT`）乘以最优影响函数 $G_{\text{opt}}(\mathbf{k})$ 后逆变换求力。
 3. **自能项与拓扑排除修正项**：
    $$U_{\text{self}} = -f_{\text{elec}} \frac{\beta}{\sqrt{\pi}} \sum_{i=1}^{N} q_i^2, \quad U_{\text{excl}} = -f_{\text{elec}} \sum_{(i,j)\in \text{excl}} q_i q_j \frac{\text{erf}(\beta r_{ij})}{r_{ij}}$$
