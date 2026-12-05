@@ -36,7 +36,7 @@ M0 交付物包含 `dynamol-core`、`dynamol-cpu`（纯 Rust `f64` + 邻居表�
 | 验收项 | 测试方法 | 量化通过标准 |
 | :--- | :--- | :--- |
 | **邻居表 vs 暴力 Oracle 一致性** | 对比 `dynamol-cpu`（Cell/Verlet 邻居表）与 `dynamol-oracle`（纯 $O(N^2)$ 双循环）的单点能量与逐原子力 | $\epsilon_{\text{rel}}(U_{\text{pot}}) < 10^{-13}$；$\epsilon_{\text{abs},\max}(\mathbf{F}) < 10^{-12}\ \text{kJ/(mol}\cdot\text{nm)}$ |
-| **解析力 vs 中心有限差分** | 对每个粒子的 $x, y, z$ 坐标施加步长 $h = 10^{-6}\ \text{nm}$ 的中心差分：$F_{i,\alpha}^{\text{FD}} = -\frac{U(r_{i,\alpha}+h) - U(r_{i,\alpha}-h)}{2h}$（使用 `Force-switch` 平滑势） | 所有测试体系中，力分量最大相对误差 $\epsilon_{\text{rel}}(F_{i,\alpha}) < 10^{-8}$ |
+| **解析力 vs 中心有限差分** | 对每个粒子的 $x, y, z$ 坐标施加步长 $h = 10^{-6}\ \text{nm}$ 的高精度（$\ge 65$ 位十进制）四阶 Richardson 外推中心差分 $R(h) = \frac{4D(h/2) - D(h)}{3}$（$D(h) = -\frac{U(r+h)-U(r-h)}{2h}$，使用 `Force-switch` 平滑势，且核查四点位于同一光滑分段与唯一最小镜像；保留原两点差分作为诊断输出；*2026-12-05 经项目负责人与异厂商独立审计签批，见 `docs/2026-12-05_M0_Audit_and_Closure.md`*） | 所有测试体系中，力分量最大相对误差 $\epsilon_{\text{rel}}(F_{i,\alpha}) < 10^{-8}$（阈值保持不变） |
 | **解析维里 vs 仿射盒微扰差分** | 对盒矩阵施加应变 $\epsilon_{\alpha\beta} = \pm 10^{-6}$，计算 $\Xi_{\alpha\beta}^{\text{FD}} = \frac{U(+\epsilon) - U(-\epsilon)}{4\epsilon}$ 并与解析维里比对 | 6 个独立张量分量 $\Xi_{xx}, \Xi_{yy}, \Xi_{zz}, \Xi_{xy}, \Xi_{xz}, \Xi_{yz}$ 的相对误差均 $< 10^{-7}$ |
 | **牛顿第三定律（内力守恒）** | 计算全体系所有原子受力矢量和 $\|\sum_{i=1}^N \mathbf{F}_i\|$ | $\|\sum_{i=1}^N \mathbf{F}_i\| < 10^{-11}\ \text{kJ/(mol}\cdot\text{nm)}$ |
 

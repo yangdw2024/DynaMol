@@ -10,8 +10,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `FL-000` | 2026-11-25 | M0 / `dynamol-core` | *[示例条目]* 跨周期边界对力维里使用单原子坐标累加导致三斜盒压强偏差 | 2 | `tests/virial_triclinic_pbc.rs` | `RESOLVED` |
 | `FL-001` | YYYY-MM-DD | *待填写* | *遇到首次熔断时按下方模板追加* | - | - | `TEMPLATE` |
-| `FL-002` | 2026-11-25 | M0-G1 / 力中心差分 | 固定步长下的截断误差与 f64 总势能量化 | 主动登记 | `verification/prove_s2_stencil.py`、`verification/verify_l1.py` | `OPEN` |
-| `FL-003` | 2026-11-25 | M0-G1 / 后端绝对力差 | S2 强排斥差已数值修正，独立审计闭环待完成 | 主动登记 | `verification/tests/single_point.rs`、`verification/check_lj_reference.py` | `OPEN` |
+| `FL-002` | 2026-11-25 | M0-G1 / 力中心差分 | 固定步长下的截断误差与 f64 总势能量化 | 主动登记 | `verification/prove_s2_stencil.py`、`verification/verify_l1.py` | `RESOLVED` |
+| `FL-003` | 2026-11-25 | M0-G1 / 后端绝对力差 | S2 强排斥差已数值修正，异厂商独立审计闭环完成 | 主动登记 | `verification/tests/single_point.rs`、`verification/check_lj_reference.py` | `RESOLVED` |
 
 ---
 
@@ -76,3 +76,7 @@ S1 原生总势能差分最大相对误差 3.47e-8，S2 为 1.19e-6，冻结门�
 ### 2026-11-26 更新 · FL-002 的待批参考方法
 
 原有中心差分脚本仍返回失败，S1 原生最大相对差为 3.46919e-8，S2 为 1.18734e-6。独立高精度的固定 h=1e-6 nm 两点参考仍超限。候选独立高精度四阶外推在全部 966 个分量上对 CPU 的最大相对差为 6.39e-12，另附分段间隔检查、第五阶导数截断界及 65/85 位复算。具体拟议文字见本轮实测与待批方案。负责人审批与合格独立审阅仍待完成，冻结规范、阈值及现行门禁继续生效，本条保持 OPEN。
+
+### 2026-12-05 结案更新 · FL-002 与 FL-003 经异厂商独立审计与负责人签批关闭（`RESOLVED`）
+
+由异厂商独立物理审计官（Google Antigravity / Gemini）独立核验 Codex 编写的 `dynamol-oracle` 距离平方力等价式、算法独立性、永久回归 `fl003_repulsive_pair_matches_independent_backend`，以及 FL-002 四阶 Richardson 外推 `[4D(h/2)-D(h)]/3` 的 Taylor 余项与分段光滑性边界。经项目负责人签批，保持 `h=1e-6 nm` 与 `1e-8` 门槛不变，保留原两点差分作为诊断字段。审计与结案详情见 `docs/2026-12-05_M0_Audit_and_Closure.md`。`FL-002` 与 `FL-003` 状态变更为 `RESOLVED`。
