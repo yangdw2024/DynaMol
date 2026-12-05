@@ -10,6 +10,12 @@ import tempfile
 from fixtures import RUNS, fixture, point
 
 
+COMPONENTS = tuple((i, j) for i in range(3) for j in range(3))
+VIRIAL_NAMES = tuple(f"Vir-{'XYZ'[i]}{'XYZ'[j]}" for i, j in COMPONENTS)
+PRESSURE_NAMES = tuple(f"Pres-{'XYZ'[i]}{'XYZ'[j]}" for i, j in COMPONENTS)
+ENERGY_NAMES = ("Potential", "Kinetic-En.", "Pressure", *VIRIAL_NAMES, *PRESSURE_NAMES)
+
+
 def call(exe, folder, label, args, selection=None):
     p = subprocess.run([exe,*args], cwd=folder, input=selection, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
@@ -19,11 +25,13 @@ def call(exe, folder, label, args, selection=None):
     return p.stdout
 
 
-def inputs(folder, system, modifier):
+def inputs(folder, system, modifier, cutoff=1, switch_start=0.8, decimal_places=5):
     ax,by,cz,bx,cx,cy = system.box
     gro = ["DynaMol G2 synthetic neutral LJ",str(len(system.xyz))]
     for i, (x,y,z) in enumerate(system.xyz, 1):
-        gro.append(f"{i:5}ARGON{'AR':>5}{i:5}{x:10.5f}{y:10.5f}{z:10.5f}")
+        display = i % 100_000
+        xyz = "".join(f"{value:{decimal_places + 5}.{decimal_places}f}" for value in (x, y, z))
+        gro.append(f"{display:5}ARGON{'AR':>5}{display:5}{xyz}")
     gro.append(" ".join(map(str,(ax,by,cz,0,0,bx,0,cx,cy))))
     (folder/"frame.gro").write_text("\n".join(gro)+"\n",encoding="ascii")
     (folder/"system.top").write_text(f"""[ defaults ]
@@ -45,13 +53,13 @@ nsteps = 0
 cutoff-scheme = Verlet
 nstlist = 1
 verlet-buffer-tolerance = -1
-rlist = 1
+rlist = {cutoff}
 vdwtype = Cut-off
 vdw-modifier = {modifier}
-rvdw = 1
-rvdw-switch = 0.8
+rvdw = {cutoff}
+rvdw-switch = {switch_start}
 coulombtype = Cut-off
-rcoulomb = 1
+rcoulomb = {cutoff}
 DispCorr = no
 constraints = none
 tcoupl = no
@@ -75,18 +83,10 @@ def frame(path, count):
     return values
 
 
-def compare(exe,folder,name,modifier,local,backend="cpu"):
-    folder.mkdir()
-    system = fixture(name)
-    inputs(folder,system,modifier)
-    energy,forces,virial = point(folder,system,local,backend)
+def reference_point(exe, folder, atoms):
     call(exe,folder,"grompp",["grompp","-f","point.mdp","-c","frame.gro","-p","system.top","-o","point.tpr"])
     call(exe,folder,"mdrun",["mdrun","-s","point.tpr","-deffnm","point","-ntmpi","1","-ntomp","1","-nb","cpu"])
-    components = [(i,j) for i in range(3) for j in range(3)]
-    virial_names = ["Vir-"+"XYZ"[i]+"XYZ"[j] for i,j in components]
-    pressure_names = ["Pres-"+"XYZ"[i]+"XYZ"[j] for i,j in components]
-    names = ["Potential","Kinetic-En.","Pressure"] + virial_names + pressure_names
-    call(exe,folder,"energy",["energy","-f","point.edr","-o","energy.xvg","-dp"],"\n".join(names)+"\n0\n")
+    call(exe,folder,"energy",["energy","-f","point.edr","-o","energy.xvg","-dp"],"\n".join(ENERGY_NAMES)+"\n0\n")
     call(exe,folder,"traj",["traj","-f","point.trr","-s","point.tpr","-of","forces.xvg","-fp","-xvg","none"],"0\n")
     # gmx energy emits columns in menu order. Read legends rather than assuming order.
     labels = []
@@ -94,32 +94,40 @@ def compare(exe,folder,name,modifier,local,backend="cpu"):
         if " legend " in line and line.lstrip().startswith("@ s"):
             label = line.split('"')[1]
             labels.append({"Kinetic En.":"Kinetic-En."}.get(label,label))
-    if sorted(labels) != sorted(names):
+    if sorted(labels) != sorted(ENERGY_NAMES):
         raise ValueError(f"incomplete energy selection: {labels}")
-    energies = dict(zip(labels,frame(folder/"energy.xvg",len(names))))
+    energies = dict(zip(labels,frame(folder/"energy.xvg",len(ENERGY_NAMES))))
     if energies["Kinetic-En."] != 0.0:
         raise ValueError("reference frame has nonzero kinetic energy")
+    return energies, frame(folder / "forces.xvg", 3 * atoms)
+
+
+def compare(exe,folder,name,modifier,local,backend="cpu"):
+    folder.mkdir()
+    system = fixture(name)
+    inputs(folder,system,modifier)
+    energy,forces,virial = point(folder,system,local,backend)
+    energies, reference = reference_point(exe, folder, len(forces))
     flat = [v for force in forces for v in force]
-    reference = frame(folder/"forces.xvg",len(flat))
     diff = [a-b for a,b in zip(flat,reference)]
     rel = lambda a,b: abs(a-b)/max(abs(b),1e-12)
     metrics = {"energy_rel": rel(energy,energies["Potential"]),
                "force_rmsd": math.sqrt(math.fsum(x*x for x in diff)/len(diff)),
                "force_max_abs": max(map(abs,diff)),
-               "virial_max_rel": max(rel(virial[i][j],energies[k]) for (i,j),k in zip(components,virial_names))}
+               "virial_max_rel": max(rel(virial[i][j],energies[k]) for (i,j),k in zip(COMPONENTS,VIRIAL_NAMES))}
     limits = dict(energy_rel=1e-6,force_rmsd=1e-6,force_max_abs=1e-5,virial_max_rel=1e-5)
     volume = math.prod(system.box[:3])
     pressure = [[-2*x*16.6053906660/volume for x in row] for row in virial]
     return {"metrics":metrics, "within_limits":all(x < limits[k] for k,x in metrics.items()),
             "reference_kinetic_kj_mol":energies["Kinetic-En."],
-            "pressure_max_abs_bar":max(abs(pressure[i][j]-energies[k]) for (i,j),k in zip(components,pressure_names)),
+            "pressure_max_abs_bar":max(abs(pressure[i][j]-energies[k]) for (i,j),k in zip(COMPONENTS,PRESSURE_NAMES)),
             "pressure_iso_abs_bar":abs(sum(pressure[k][k] for k in range(3))/3-energies["Pressure"])}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gmx",default="gmx")
-    parser.add_argument("--backend", choices=("cpu", "oracle"), default="cpu")
+    parser.add_argument("--backend", choices=("cpu", "oracle", "cuda-f64", "cuda-tiled-f64"), default="cpu")
     args = parser.parse_args()
     path = shutil.which(args.gmx)
     if path is None:

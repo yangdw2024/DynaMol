@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/dynamol-core", "crates/dynamol-oracle", "crates/dynamol-cpu", "crates/dynamol-cli", "crates/dynamol-io", "verification"]
+members = [
+    "crates/dynamol-core",
+    "crates/dynamol-oracle",
+    "crates/dynamol-cpu",
+    "crates/dynamol-cuda",
+    "crates/dynamol-io",
+    "crates/dynamol-cli",
+    "verification",
+]
 
 [workspace.package]
 version = "0.1.0"

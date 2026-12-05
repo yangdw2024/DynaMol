@@ -4,7 +4,15 @@ param(
     [string]$EvidenceCsv
 )
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '..\scripts\enter-build.ps1')
+$projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+# Inspect the calling process's actual build paths. Running vcvars here can
+# mask a misconfigured parent and grow PATH on each in-process storage check.
+$paths = [ordered]@{}
+foreach ($name in 'CARGO_TARGET_DIR','TEMP','TMP','CUDA_CACHE_PATH','CARGO_HOME','RUSTUP_HOME') {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ($value -notmatch '^[DE]:\\') { throw "Unexpected $name path; initialize scripts/enter-build.ps1 before running checks" }
+    $paths[$name] = $value
+}
 # NTFS USN records have file names and file IDs, but no originating process ID.
 $header = (& fsutil usn queryjournal C:) -join [Environment]::NewLine
 if ($LASTEXITCODE) { throw 'Cannot read NTFS journal' }
@@ -26,7 +34,8 @@ $events = 0
 $columns = $false
 $csvHeader = $null
 $signature = '(?i)\.(rlib|rmeta|obj|pdb|cubin|fatbin|ptx|tpr|edr|trr|xtc)$|^(tmpxft_|dynamol|native[-_]stencil|smoke\.(exe|lib|exp|dll)$|target$|cargo_target$|nv_compute$|gromacs-2026\.3-double$|gmx_d$)'
-& fsutil usn readjournal C: csv "startusn=$StartUsn" | ForEach-Object {
+if ($start -lt $end) {
+    & fsutil usn readjournal C: csv "startusn=$StartUsn" | ForEach-Object {
     if ($_ -like 'Usn,File name,*') {
         $columns = $true
         $csvHeader = $_
@@ -49,21 +58,21 @@ $signature = '(?i)\.(rlib|rmeta|obj|pdb|cubin|fatbin|ptx|tpr|edr|trr|xtc)$|^(tmp
             }
         }
     }
+    }
+    if ($LASTEXITCODE -or !$columns) { throw 'Journal scan incomplete' }
 }
-if ($LASTEXITCODE -or !$columns) { throw 'Journal scan incomplete' }
 if ($EvidenceCsv) {
     $evidencePath = [IO.Path]::GetFullPath($EvidenceCsv)
     $cachePrefix = [IO.Path]::GetFullPath((Join-Path $projectRoot '.cache')) + '\'
     if (!$evidencePath.StartsWith($cachePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'USN evidence must be retained within the workspace cache'
     }
-    $retained | Set-Content -LiteralPath $evidencePath -Encoding utf8
-}
-$paths = [ordered]@{}
-foreach ($name in 'CARGO_TARGET_DIR','TEMP','TMP','CUDA_CACHE_PATH','CARGO_HOME','RUSTUP_HOME') {
-    $value = [Environment]::GetEnvironmentVariable($name)
-    if ($value -notmatch '^[DE]:\\') { throw "Unexpected $name path" }
-    $paths[$name] = $value
+    if ($retained.Count) {
+        $retained | Set-Content -LiteralPath $evidencePath -Encoding utf8
+    } else {
+        # Equal, verified USN anchors delimit a valid interval without records.
+        [IO.File]::WriteAllText($evidencePath, '')
+    }
 }
 $prefetchQuery = (& fsutil file queryfileid (Join-Path $env:windir 'Prefetch')) -join ' '
 $prefetchId = if (!$LASTEXITCODE -and $prefetchQuery -match '0x([0-9a-fA-F]{32})') {
