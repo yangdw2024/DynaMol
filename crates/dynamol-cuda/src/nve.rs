@@ -543,6 +543,14 @@ mod tests {
             [0.5, 2.2, 3.6],
             [1.999_999, 2.2, 3.6],
             [2.000_001, 2.2, 4.15],
+            // Near the skin boundary across the x face, with distances
+            // rounding to the same f32 value on both sides.
+            [0.25, 1.7, 5.9],
+            [3.750_000_000_001, 1.7, 5.9],
+            [0.25, 3.3, 5.9],
+            [3.749_999_999_999, 3.3, 5.9],
+            [0.25, 4.9, 5.9],
+            [3.75, 4.9, 5.9],
         ];
         for x in 0..4 {
             for y in 0..4 {

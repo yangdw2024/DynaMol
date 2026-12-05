@@ -2,8 +2,9 @@
 // target lane of the rectangular tile and contributes through a shuffle tree.
 #include <float.h>
 #include <limits>
+#include "compact_float_math.cuh"
 
-struct PackedPosition {
+struct alignas(32) PackedPosition {
     float4 high;
     float4 low;
 };
@@ -16,7 +17,8 @@ struct FastCutoff {
         // and squared norm. Resolve the resulting cutoff interval in f64.
         double span = p[8];
         for (int k = 0; k < 6; ++k) span += fabs(p[k]);
-        const double band = 32.0 * FLT_EPSILON * span;
+        // An absolute term covers squared-distance underflow in very small boxes.
+        const double band = 32.0 * FLT_EPSILON * span + 8.0 * sqrt(static_cast<double>(FLT_MIN));
         const double lower = fmax(0.0, p[8] - band);
         const double upper = p[8] + band;
         const double core = p[6] + band;
@@ -30,7 +32,8 @@ struct FastPotential {
     double cutoff2;
     float sigma2, epsilon4, start, start2, s_a, s_b, s_u;
 
-    __device__ explicit FastPotential(const double* p)
+    FastPotential() = default;
+    __host__ __device__ explicit FastPotential(const double* p)
         : cutoff2(p[8] * p[8]), sigma2(static_cast<float>(p[6] * p[6])),
           epsilon4(static_cast<float>(4.0 * p[7])), start(static_cast<float>(p[9])),
           start2(start * start), s_a(static_cast<float>(p[10])),
@@ -39,21 +42,60 @@ struct FastPotential {
 
 enum class PairResult { outside, inside, invalid };
 
-template <bool sample>
+// Reduce the larger operand before subtracting the smaller one. For an
+// opposite-face pair the first subtraction is exact by Sterbenz's lemma.
+// Pairs outside that interval retain the original f64 evaluation.
+template <bool bounded = false>
+__device__ __forceinline__ float shifted_delta(
+    float ah, float al, float bh, float bl, float2 shift, bool& compensated
+) {
+    if constexpr (bounded) {
+        const float left = shift.x > 0.0f ? ah - shift.x : ah;
+        const float right = shift.x < 0.0f ? bh + shift.x : bh;
+        return (left - right) + ((al - bl) - shift.y);
+    }
+    float leading = ah - bh;
+    if (shift.x > 0.0f) {
+        compensated &= ah >= 0.5f * shift.x && ah <= 2.0f * shift.x;
+        leading = (ah - shift.x) - bh;
+    } else if (shift.x < 0.0f) {
+        compensated &= bh >= -0.5f * shift.x && bh <= -2.0f * shift.x;
+        leading = ah - (bh + shift.x);
+    }
+    return leading + ((al - bl) - shift.y);
+}
+
+template <bool sample, bool periodic = false, bool normal_math = false, bool bounded = false>
 __device__ __forceinline__ PairResult fast_pair(
     const double* coordinates, const double* p, const FastPotential& lj, FastCutoff cutoff,
     const PackedPosition& a, const PackedPosition& b, const double* shift, unsigned image,
-    int id, int other_id, TiledError* error, float (&f)[3], float& u
+    int id, int other_id, TiledError* error, float (&f)[3], float& u,
+    const float2* packed_shifts = nullptr
 ) {
-    const float d[3] = {
-        (a.high.x - b.high.x) + (a.low.x - b.low.x) - static_cast<float>(shift[0]),
-        (a.high.y - b.high.y) + (a.low.y - b.low.y) - static_cast<float>(shift[1]),
-        (a.high.z - b.high.z) + (a.low.z - b.low.z) - static_cast<float>(shift[2]),
-    };
+    static_assert((!normal_math && !bounded) || periodic);
+    float d[3];
+    bool usable = true;
+    if constexpr (periodic) {
+        if (image != 13) {
+            const float2* s = packed_shifts + 3 * image;
+            d[0] = shifted_delta<bounded>(a.high.x, a.low.x, b.high.x, b.low.x, s[0], usable);
+            d[1] = shifted_delta<bounded>(a.high.y, a.low.y, b.high.y, b.low.y, s[1], usable);
+            d[2] = shifted_delta<bounded>(a.high.z, a.low.z, b.high.z, b.low.z, s[2], usable);
+        } else {
+            // The orthorhombic device list assigns zero translation to image 13.
+            d[0] = (a.high.x - b.high.x) + (a.low.x - b.low.x);
+            d[1] = (a.high.y - b.high.y) + (a.low.y - b.low.y);
+            d[2] = (a.high.z - b.high.z) + (a.low.z - b.low.z);
+        }
+    } else {
+        d[0] = (a.high.x - b.high.x) + (a.low.x - b.low.x) - static_cast<float>(shift[0]);
+        d[1] = (a.high.y - b.high.y) + (a.low.y - b.low.y) - static_cast<float>(shift[1]);
+        d[2] = (a.high.z - b.high.z) + (a.low.z - b.low.z) - static_cast<float>(shift[2]);
+    }
     const float r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
-    if (isfinite(r2) && r2 > cutoff.above) return PairResult::outside;
-    if (!(r2 < cutoff.below && r2 >= cutoff.core) || image != 13) {
-        // Resolve the strict cutoff, repulsive core and lattice image in f64.
+    if (usable && (bounded || isfinite(r2)) && r2 > cutoff.above) return PairResult::outside;
+    if (!(usable && r2 < cutoff.below && r2 >= cutoff.core) || (!periodic && image != 13)) {
+        // Resolve the strict cutoff, repulsive core and unsafe shifts in f64.
         const double* ri = coordinates + 3 * static_cast<size_t>(id);
         const double* rj = coordinates + 3 * static_cast<size_t>(other_id);
         const double exact[3] = {(ri[0] - rj[0]) - shift[0], (ri[1] - rj[1]) - shift[1],
@@ -81,16 +123,24 @@ __device__ __forceinline__ PairResult fast_pair(
                 : pair.factor.leading * static_cast<float>(exact[k]);
         }
     } else {
-        const float inverse = __frcp_rn(r2);
+        const float inverse = normal_math ? compact_float_math::reciprocal(r2)
+                                          : __frcp_rn(r2);
         const float s = lj.sigma2 * inverse;
         const float q = s * s * s;
         const float u6 = lj.epsilon4 * q;
         float factor = (6.0f * u6) * (2.0f * q - 1.0f) * inverse;
         if constexpr (sample) u = u6 * (q - 1.0f) - lj.s_u;
         if (r2 > lj.start2) {
-            const float x = sqrtf(r2) - lj.start;
-            factor += x * x * (lj.s_a + x * lj.s_b) * rsqrtf(r2);
-            if constexpr (sample) u -= x * x * x * (lj.s_a / 3.0f + x * lj.s_b / 4.0f);
+            if constexpr (normal_math) {
+                const auto roots = compact_float_math::roots(r2);
+                const float x = roots.root - lj.start;
+                factor += x * x * (lj.s_a + x * lj.s_b) * roots.inverse_root;
+                if constexpr (sample) u -= x * x * x * (lj.s_a / 3.0f + x * lj.s_b / 4.0f);
+            } else {
+                const float x = sqrtf(r2) - lj.start;
+                factor += x * x * (lj.s_a + x * lj.s_b) * rsqrtf(r2);
+                if constexpr (sample) u -= x * x * x * (lj.s_a / 3.0f + x * lj.s_b / 4.0f);
+            }
         }
         for (int k = 0; k < 3; ++k) f[k] = factor * d[k];
     }
@@ -108,7 +158,10 @@ __global__ void pack_fast_positions(const double* position, const int* ids, unsi
     const unsigned slot = blockIdx.x * blockDim.x + threadIdx.x;
     if (slot >= slots) return;
     const int id = ids[slot];
-    if (id < 0) return;
+    if (id < 0) {
+        packed[slot] = {make_float4(0.0f, 0.0f, 0.0f, __int_as_float(-1)), make_float4(0.0f, 0.0f, 0.0f, 0.0f)};
+        return;
+    }
     const double* p = position + 3 * static_cast<size_t>(id);
     const float x = static_cast<float>(p[0]);
     const float y = static_cast<float>(p[1]);
@@ -117,9 +170,17 @@ __global__ void pack_fast_positions(const double* position, const int* ids, unsi
         tiled_error(error, 2, id, id);
         return;
     }
-    packed[slot] = {make_float4(x, y, z, 0.0f),
+    packed[slot] = {make_float4(x, y, z, __int_as_float(id)),
                     make_float4(static_cast<float>(p[0] - x), static_cast<float>(p[1] - y),
                                 static_cast<float>(p[2] - z), 0.0f)};
+}
+
+__device__ double skin_distance2(const double* position, int a, int b, const double* shift) {
+    const double* ri = position + 3 * static_cast<size_t>(a);
+    const double* rj = position + 3 * static_cast<size_t>(b);
+    const double d[3] = {(ri[0] - rj[0]) - shift[0], (ri[1] - rj[1]) - shift[1],
+                         (ri[2] - rj[2]) - shift[2]};
+    return norm2(d);
 }
 
 template <unsigned source_width, unsigned target_width, bool half = false>
@@ -131,12 +192,7 @@ __device__ bool in_skin(const double* position, const int* ids, unsigned source,
     }
     const int a = ids[source * source_width + pair / target_width];
     const int b = ids[target * target_width + pair % target_width];
-    if (a < 0 || b < 0 || a == b) return false;
-    const double* ri = position + 3 * static_cast<size_t>(a);
-    const double* rj = position + 3 * static_cast<size_t>(b);
-    const double d[3] = {(ri[0] - rj[0]) - shift[0], (ri[1] - rj[1]) - shift[1],
-                         (ri[2] - rj[2]) - shift[2]};
-    return norm2(d) <= radius2;
+    return a >= 0 && b >= 0 && a != b && skin_distance2(position, a, b, shift) <= radius2;
 }
 
 template <unsigned source_width, unsigned target_width, bool half = false>

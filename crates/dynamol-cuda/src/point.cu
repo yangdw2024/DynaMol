@@ -285,7 +285,10 @@ struct MixedInteraction {
 
 __device__ bool resident_ready(TiledError* error, const unsigned* rebuild) {
     __shared__ unsigned ready;
-    if (threadIdx.x == 0) ready = (atomicAdd(&error->flags, 0u) == 0 && *rebuild == 0);
+    if (threadIdx.x == 0) {
+        const unsigned flags = __nv_atomic_load_n(&error->flags, __NV_ATOMIC_RELAXED, __NV_THREAD_SCOPE_DEVICE);
+        ready = flags == 0 && *rebuild == 0;
+    }
     __syncthreads();
     return ready != 0;
 }

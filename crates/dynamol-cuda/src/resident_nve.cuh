@@ -5,6 +5,7 @@
 #include "fast_nve.cuh"
 #include "half_nve.cuh"
 #include "device_nve_list.cuh"
+#include "compact_nve.cuh"
 
 static constexpr unsigned batch_capacity = 20;
 static constexpr unsigned thermo_columns = 5;
@@ -56,7 +57,8 @@ __global__ void rebase_nve(double* positions, double* anchors, long long* images
 
 __global__ void drift_nve(double* positions, double* velocities, const double* mass,
                           const double* forces, const double* anchors, unsigned atoms,
-                          double dt, double limit2, unsigned expected, bool scheduled, NveControl* control) {
+                          double dt, double limit2, unsigned expected, bool scheduled, NveControl* control,
+                          double inner_limit2, unsigned* inner_expired) {
     // The full-step counter is constant during drift. All lanes complete this
     // drift even if one requests a rebuild, and later queued drifts then stop.
     if (control->completed != expected) return;
@@ -76,7 +78,9 @@ __global__ void drift_nve(double* positions, double* velocities, const double* m
         positions[i + k] = q;
         travel[k] = q - anchors[i + k];
     }
-    if ((scheduled && id == 0) || norm2(travel) >= limit2) atomicOr(&control->rebuild, 1u);
+    const double travel2 = norm2(travel);
+    if ((scheduled && id == 0) || travel2 >= limit2) atomicOr(&control->rebuild, 1u);
+    if (inner_expired != nullptr && !(travel2 < inner_limit2)) atomicOr(inner_expired, 1u);
 }
 
 template <bool sample, bool half_list = false>
@@ -162,8 +166,14 @@ struct ResidentNve {
     unsigned mode = 0;
     unsigned source_width = cluster_width, target_width = cluster_width;
     FastCutoff fast_cutoff{};
+    FastPotential compact_potential{};
+    InnerSkin inner_skin{};
     double limit2 = 0.0;
+    double compact_box[3]{};
+    bool bounded_images = false;
     std::unique_ptr<unsigned[]> span_ends;
+    std::unique_ptr<NeighborRange[]> rebuilt_ranges;
+    unsigned rebuilt_capacity = 0;
     DeviceBuffer<double> position, velocity, mass, force, anchor, potential, shifts, rows, partial, samples;
     DeviceBuffer<long long> images;
     DeviceBuffer<int> ids;
@@ -173,8 +183,10 @@ struct ResidentNve {
     DeviceBuffer<unsigned long long> fast_masks;
     DeviceBuffer<unsigned long long> half_forces;
     DeviceBuffer<PackedPosition> packed;
+    DeviceBuffer<float2> packed_shifts;
     DeviceBuffer<NveControl> control;
     DeviceNveList device_list;
+    CompactNveList compact_list;
 
     ~ResidentNve() { if (stream != nullptr) cudaStreamDestroy(stream); }
 
@@ -209,6 +221,21 @@ struct ResidentNve {
 
     bool half_list() const { return mode == 5 || mode == 6; }
 
+
+    bool packable_image_window(const double* image_shifts, double radius2) const {
+        if (mode != 7 || !(radius2 > 0.0 && limit2 > 0.0)) return false;
+        const auto limits = std::minmax_element(compact_box, compact_box + 3);
+        if (!(*limits.first >= 0x1p-16 && *limits.second <= 0x1p16 &&
+              sqrt(radius2) + sqrt(limit2) <= 0.25 * *limits.first)) return false;
+        for (int image = 0; image < 27; ++image) {
+            const int digit[3] = {image / 9 - 1, (image / 3) % 3 - 1, image % 3 - 1};
+            for (int k = 0; k < 3; ++k) {
+                if (image_shifts[3 * image + k] != digit[k] * compact_box[k]) return false;
+            }
+        }
+        return true;
+    }
+
     cudaError_t allocate_fast_layout(unsigned slots_to_allocate, unsigned entries) {
         auto status = packed.allocate(slots_to_allocate);
         if (status == cudaSuccess && half_list()) {
@@ -225,6 +252,27 @@ struct ResidentNve {
                 position.data, packed.data, ids.data, ranges.data, neighbors.data, fast_masks.data,
                 shifts.data, potential.data, fast_cutoff, first / half_width,
                 half_forces.data, rows.data, &control.data->error, &control.data->rebuild);
+            return cudaGetLastError();
+        }
+        if (compact_list.active) {
+            const size_t work = static_cast<size_t>(end - first) * compact_force_width;
+            const unsigned blocks = static_cast<unsigned>((work + threads_per_block - 1) / threads_per_block);
+            auto kernel = compact_list.inner_active ? compact_force_rows<sample, true> : compact_force_rows<sample, false>;
+            // Every admitted compact f32 distance lies inside this normal interval.
+            if (compact_float_math::supports(fast_cutoff.core, fast_cutoff.below)) {
+                if (bounded_images) {
+                    kernel = compact_list.inner_active ? compact_force_rows<sample, true, true, true>
+                                                       : compact_force_rows<sample, false, true, true>;
+                } else {
+                    kernel = compact_list.inner_active ? compact_force_rows<sample, true, true>
+                                                       : compact_force_rows<sample, false, true>;
+                }
+            }
+            kernel<<<blocks, threads_per_block, 0, stream>>>(
+                position.data, packed.data, ids.data, compact_list.offsets.data, compact_list.entries.data,
+                compact_list.inner_ends.data, compact_list.expired.data,
+                shifts.data, packed_shifts.data, potential.data, compact_potential, fast_cutoff, first, end, rows.data, &control.data->error,
+                &control.data->rebuild);
             return cudaGetLastError();
         }
         auto kernel = fast_tiles<4, 4, sample>;
@@ -315,6 +363,13 @@ extern "C" int dynamol_nve_create(const double* position, const double* velocity
     state->source_width = mode >= 3 ? 8 : 4;
     state->target_width = mode >= 4 ? 8 : 4;
     if (mode >= 2) state->fast_cutoff = FastCutoff::build(parameters);
+    if (mode == 7) {
+        if (parameters[3] == 0.0 && parameters[4] == 0.0 && parameters[5] == 0.0) {
+            std::copy_n(parameters, 3, state->compact_box);
+        }
+        state->compact_potential = FastPotential(parameters);
+        state->inner_skin = InnerSkin::build(parameters, limit2);
+    }
     state->limit2 = limit2;
     const size_t components = 3 * static_cast<size_t>(atoms);
     status = state->upload(state->position, position, components);
@@ -380,6 +435,8 @@ extern "C" int dynamol_nve_install(ResidentNve* state, const int* ids, const Nei
                                                        sizeof(unsigned), state->stream);
     status = state->sync(status);
     if (status == cudaSuccess) {
+        state->compact_list.active = false;
+        state->compact_list.inner_active = false;
         state->span_ends = std::move(ends);
         state->spans = spans;
         state->slots = slots;
@@ -396,6 +453,11 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
     const unsigned atoms = state->atoms;
     const auto stream = state->stream;
     DeviceNveList& list = state->device_list;
+    // For a nonzero image axis the corresponding endpoint starts within
+    // radius of that face. Adding its allowed travel still keeps the endpoint
+    // inside the original half-box cancellation guard, with a quarter-box
+    // margin for conversion. The bounded box also keeps f32 norms finite.
+    state->bounded_images = state->packable_image_window(shifts, radius2);
     auto status = list.key.allocate(atoms);
     if (status == cudaSuccess) status = list.sorted_key.allocate(atoms);
     if (status == cudaSuccess) status = list.atom.allocate(atoms);
@@ -404,6 +466,14 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
     if (status == cudaSuccess) status = list.bin_sizes.allocate(cells + 1);
     if (status == cudaSuccess) status = list.bin_offsets.allocate(cells + 1);
     if (status == cudaSuccess) status = state->upload(state->shifts, shifts, 27 * 3);
+    float2 packed_shifts[27 * 3];
+    if (status == cudaSuccess && state->mode == 7) {
+        for (unsigned k = 0; k < 27 * 3; ++k) {
+            const float leading = static_cast<float>(shifts[k]);
+            packed_shifts[k] = make_float2(leading, static_cast<float>(shifts[k] - leading));
+        }
+        status = state->upload(state->packed_shifts, packed_shifts, 27 * 3);
+    }
     if (status == cudaSuccess) status = state->rebase();
     if (status != cudaSuccess) return state->sync(status);
     const unsigned atom_blocks = (atoms + threads_per_block - 1) / threads_per_block;
@@ -411,7 +481,7 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
         state->position.data, state->potential.data, atoms, grid, list.key.data, list.atom.data,
         &state->control.data->error);
     status = cudaGetLastError();
-    if (status == cudaSuccess) status = list.sort(atoms, stream);
+    if (status == cudaSuccess) status = list.sort(atoms, cells, stream);
     if (status == cudaSuccess) status = cudaMemsetAsync(list.bin_ranges.data, 0,
         static_cast<size_t>(cells) * sizeof(NeighborRange), stream);
     if (status != cudaSuccess) return state->sync(status);
@@ -434,6 +504,7 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
     if (status == cudaSuccess) status = state->ranges.allocate(clusters);
     if (status == cudaSuccess) status = list.cells.allocate(clusters);
     if (status == cudaSuccess) status = list.bounds.allocate(clusters);
+    if (status == cudaSuccess) status = list.skin_positions.allocate(slots);
     if (status == cudaSuccess) status = list.tile_sizes.allocate(clusters + 1);
     if (status == cudaSuccess) status = list.tile_offsets.allocate(clusters + 1);
     if (status == cudaSuccess) status = list.maximum.allocate(1);
@@ -441,7 +512,7 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
     if (status != cudaSuccess) return state->sync(status);
     cluster_nve_bins<<<cells, threads_per_block, 0, stream>>>(
         state->position.data, list.sorted_atom.data, list.bin_ranges.data, list.bin_offsets.data,
-        state->ids.data, list.cells.data, list.bounds.data);
+        state->ids.data, list.skin_positions.data, list.cells.data, list.bounds.data);
     status = cudaGetLastError();
     if (status != cudaSuccess) return state->sync(status);
     auto reserve = state->half_list() ? reserve_nve_tiles<true> : reserve_nve_tiles<false>;
@@ -457,6 +528,30 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
     if (status != cudaSuccess) return status;
     constexpr unsigned tile_limit = (8u * 1024u * 1024u) / (half_width * half_width);
     if (entries > UINT_MAX || maximum > tile_limit) return cudaErrorInvalidConfiguration;
+    const unsigned chunk = tile_limit / std::max(1u, maximum);
+    constexpr unsigned warps = threads_per_block / 32;
+    const SkinBand band = SkinBand::build(radius2, shifts + 3 * 26);
+    if (state->mode == 7) {
+        // Keep the original per-launch work bound while sizing the three tile buffers
+        // by geometric candidates. Tile order and exact pair selection are untouched.
+        for (unsigned first = 0; status == cudaSuccess && first < clusters;) {
+            const unsigned end = first + std::min(chunk, clusters - first);
+            bound_nve_tile_storage<<<(end - first + warps - 1) / warps, threads_per_block, 0, stream>>>(
+                grid, list.cells.data, list.bin_offsets.data, list.bounds.data, state->shifts.data,
+                band.outside, first, end, list.tile_sizes.data);
+            status = cudaGetLastError();
+            first = end;
+        }
+        if (status == cudaSuccess) {
+            status = list.scan(list.tile_sizes.data, list.tile_offsets.data, clusters + 1, stream);
+        }
+        unsigned long long bounded_entries = 0;
+        if (status == cudaSuccess) status = state->download(&bounded_entries, list.tile_offsets.data + clusters, 1);
+        status = state->sync(status);
+        if (status != cudaSuccess) return status;
+        if (bounded_entries > entries) return cudaErrorInvalidConfiguration;
+        entries = bounded_entries;
+    }
     *capacity = static_cast<unsigned>(entries);
     status = state->neighbors.allocate(*capacity);
     if (status == cudaSuccess) status = state->allocate_fast_layout(slots, *capacity);
@@ -467,28 +562,58 @@ extern "C" int dynamol_nve_rebuild_device(ResidentNve* state, const unsigned* sh
 
     std::unique_ptr<unsigned[]> ends(new (std::nothrow) unsigned[clusters]);
     if (!ends) return cudaErrorMemoryAllocation;
-    const unsigned chunk = tile_limit / std::max(1u, maximum);
     unsigned spans = 0;
-    constexpr unsigned warps = threads_per_block / 32;
     auto fill = state->half_list() ? fill_nve_tiles<true> : fill_nve_tiles<false>;
+    bool inner = false;
+    if (!state->half_list() && state->inner_skin.travel_limit2 > 0.0 && state->inner_skin.radius2 < radius2) {
+        status = state->compact_list.prepare_inner(slots, *capacity, inner);
+        if (status != cudaSuccess) return state->sync(status);
+    }
+    if (inner) fill = fill_nve_tiles<false, true>;
     for (unsigned first = 0; status == cudaSuccess && first < clusters;) {
         const unsigned end = first + std::min(chunk, clusters - first);
         fill<<<(end - first + warps - 1) / warps, threads_per_block, 0, stream>>>(
-            state->position.data, state->ids.data, grid, list.cells.data, list.bin_offsets.data, list.bounds.data,
-            list.tile_offsets.data, state->shifts.data, radius2, first, end, state->ranges.data,
-            state->neighbors.data, state->fast_masks.data);
+            state->position.data, list.skin_positions.data, grid, list.cells.data, list.bin_offsets.data,
+            list.bounds.data, list.tile_offsets.data, state->shifts.data, radius2, band, state->inner_skin,
+            first, end, state->ranges.data, state->neighbors.data, state->fast_masks.data,
+            state->compact_list.inner_masks.data);
         status = cudaGetLastError();
+        first = end;
+    }
+    if (status != cudaSuccess) return state->sync(status);
+    if (!state->half_list()) {
+        status = state->compact_list.rebuild(list, state->ranges.data, state->neighbors.data,
+                                             state->fast_masks.data, slots, inner, stream);
+        if (status != cudaSuccess) return state->sync(status);
+    }
+    // Bound each force launch by the full compact row, even after the
+    // displacement guard selects the suffix.
+    const NeighborRange* dispatch_ranges = state->ranges.data;
+    unsigned pairs_per_entry = half_width * half_width;
+    if (state->compact_list.active) {
+        status = state->compact_list.dispatch(clusters, stream, dispatch_ranges, pairs_per_entry);
+        if (status != cudaSuccess) return state->sync(status);
+    }
+    if (clusters > state->rebuilt_capacity) {
+        std::unique_ptr<NeighborRange[]> ranges(new (std::nothrow) NeighborRange[clusters]);
+        if (!ranges) return state->sync(cudaErrorMemoryAllocation);
+        state->rebuilt_ranges = std::move(ranges);
+        state->rebuilt_capacity = clusters;
+    }
+    status = state->download(state->rebuilt_ranges.get(), dispatch_ranges, clusters);
+    if (status == cudaSuccess) status = cudaMemsetAsync(&state->control.data->rebuild, 0, sizeof(unsigned), stream);
+    status = state->sync(status);
+    if (status != cudaSuccess) return status;
+    for (unsigned first = 0; first < clusters;) {
+        const unsigned end = tiled_end(state->rebuilt_ranges.get(), first, clusters, pairs_per_entry);
+        if (end == first) return cudaErrorInvalidConfiguration;
         ends[spans++] = half_width * end;
         first = end;
     }
-    if (status == cudaSuccess) status = cudaMemsetAsync(&state->control.data->rebuild, 0, sizeof(unsigned), stream);
-    status = state->sync(status);
-    if (status == cudaSuccess) {
-        state->span_ends = std::move(ends);
-        state->spans = spans;
-        state->slots = slots;
-    }
-    return status;
+    state->span_ends = std::move(ends);
+    state->spans = spans;
+    state->slots = slots;
+    return cudaSuccess;
 }
 
 extern "C" int dynamol_nve_finish(ResidentNve* state, double dt, unsigned sample,
@@ -504,13 +629,17 @@ extern "C" int dynamol_nve_batch(ResidentNve* state, double dt, unsigned count, 
     if (count == 0 || count > batch_capacity) return cudaErrorInvalidValue;
     const unsigned blocks = (state->atoms + threads_per_block - 1) / threads_per_block;
     cudaError_t status = state->clear_completed();
+    auto expired = state->compact_list.inner_active ? state->compact_list.expired.data : nullptr;
     for (unsigned step = 0; status == cudaSuccess && step < count; ++step) {
+        const bool scheduled = rebuild_last != 0 && step + 1 == count;
         drift_nve<<<blocks, threads_per_block, 0, state->stream>>>(
             state->position.data, state->velocity.data, state->mass.data, state->force.data,
             state->anchor.data, state->atoms, dt, state->limit2, step,
-            rebuild_last != 0 && step + 1 == count, state->control.data);
+            scheduled, state->control.data, state->inner_skin.travel_limit2, expired);
         status = cudaGetLastError();
-        if (status == cudaSuccess) status = state->finish_step(dt, (sample_mask & (1u << step)) != 0);
+        if (status == cudaSuccess && !scheduled) {
+            status = state->finish_step(dt, (sample_mask & (1u << step)) != 0);
+        }
     }
     return state->read_status(status, output, result, count);
 }
