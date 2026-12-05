@@ -1,0 +1,22 @@
+[ defaults ]
+1 2 no 1 1
+[ atomtypes ]
+X 6 12 0 A 0.3 0
+[ moleculetype ]
+MOL 3
+[ atoms ]
+1 X 1 MOL A1 1 0 12
+2 X 1 MOL A2 1 0 12
+3 X 1 MOL A3 1 0 12
+4 X 1 MOL A4 1 0 12
+[ bonds ]
+1 2 1 0.3 0
+2 3 1 0.3 0
+3 4 1 0.3 0
+[ dihedrals ]
+1 2 3 4 9 0 1.5 1
+1 2 3 4 9 30 0.7 3
+[ system ]
+s6b-proper
+[ molecules ]
+MOL 1

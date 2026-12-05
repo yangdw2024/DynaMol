@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "engine": "GROMACS 2026.3 double",
+  "gromacs_sha256": "72b96bdb3675b8f4a8678a7ab7d5fb1462bb4a5d8262e481bf439cb68e1e5cb3",
+  "coulombtype": "Ewald",
+  "geometry": "3d",
+  "ewald_rtol": 1e-09,
+  "box_nm": [
+    5.0,
+    5.0,
+    5.0
+  ],
+  "positions_nm": [
+    [
+      0.4,
+      0.5,
+      0.6
+    ],
+    [
+      1.4,
+      1.2,
+      0.8
+    ],
+    [
+      2.2,
+      2.3,
+      1.7
+    ],
+    [
+      3.3,
+      0.9,
+      2.8
+    ]
+  ],
+  "charges_e": [
+    0.7,
+    -0.7,
+    0.4,
+    -0.4
+  ],
+  "cutoff_nm": 1.5,
+  "modes": 24,
+  "potential_kj_mol": -75.673669992536,
+  "forces_kj_mol_nm": [
+    30.84665446059,
+    22.6536001894518,
+    6.1036688902626,
+    -28.9993662929648,
+    -14.6728136074464,
+    -1.30104773044991,
+    -2.52474761166767,
+    -9.38821587870572,
+    -3.41406728861737,
+    0.677459444042027,
+    1.40742929670012,
+    -1.38855387119531
+  ],
+  "virial_kj_mol": [
+    19.525899078469,
+    12.599486022362,
+    5.065801429028,
+    12.599486022362,
+    13.903480267218,
+    4.322752442327,
+    5.065801429028,
+    4.322752442327,
+    4.407452916029
+  ],
+  "fourier_spacing_sensitivity": {
+    "default_0.12_potential_kj_mol": -75.673669992536,
+    "0.06_potential_kj_mol": -75.673669992536
+  },
+  "inputs_sha256": {
+    "frame.gro": "4ab0f5cb8960be3304e380782bd0b687832ef577114b8380ae9c1b92b7260ad0",
+    "system.top": "a154ef2d5ea96f5295ab54d32f38d8632ecabe27ad08828e88bc2aac08b87404",
+    "point.mdp": "20a320b7dc8e8008fa91d150565ff4aaedd473d999de958a0bc67aaada398827"
+  },
+  "diagnostic_only": true,
+  "threshold_status": "No M3 acceptance tolerance was introduced or changed; raw residuals are reported only.",
+  "gromacs_output_sha256": {
+    "gromacs-energies.xvg": "21c62bc7c9ff84b52757f709f03b9cbce8ff27c52435b17be8179a53f2fb130b",
+    "gromacs-forces.xvg": "6c3315546561dca63954d61643b027fd1ee2af0a6da40306cce2b8e58e903d8f"
+  }
+}

@@ -1,6 +1,30 @@
 //! Velocity Verlet with a fixed periodic box and a displacement-checked Verlet list.
 use super::{Grid, Potential, image};
+use dynamol_core::verlet::Motion;
+pub use dynamol_core::verlet::Sample;
 use dynamol_core::{Cell, Lj, Vec3, validate};
+
+/// Select a representable buffer inside the unique short-image range.
+pub(super) fn buffered_radius(cell: Cell, cutoff: f64) -> f64 {
+    let min_axis = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min);
+    let skin = (0.25 * cutoff).min((0.5 * min_axis - cutoff) * 0.5);
+    let proposed = cutoff + skin;
+    // If the box leaves no representable skin, rebuild each step.
+    if proposed < 0.5 * min_axis {
+        proposed
+    } else {
+        cutoff
+    }
+}
+
+pub(super) fn anchors_cover(anchors: &[Vec3], positions: &[Vec3], skin: f64) -> bool {
+    let limit = (0.5 * skin).powi(2);
+    anchors.len() == positions.len()
+        && positions
+            .iter()
+            .zip(anchors)
+            .all(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < limit)
+}
 
 struct Pair {
     i: usize,
@@ -17,13 +41,7 @@ struct List {
 
 impl List {
     fn update(&mut self, cell: Cell, positions: &[Vec3]) {
-        let limit = (0.5 * self.skin).powi(2);
-        if self.anchors.len() == positions.len()
-            && positions
-                .iter()
-                .zip(&self.anchors)
-                .all(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < limit)
-        {
+        if anchors_cover(&self.anchors, positions, self.skin) {
             return;
         }
         self.pairs.clear();
@@ -48,21 +66,13 @@ impl List {
 
 pub struct Nve {
     cell: Cell,
-    mass: Vec<f64>,
-    positions: Vec<Vec3>,
-    velocities: Vec<Vec3>,
+    motion: Motion,
     forces: Vec<Vec3>,
     potential: Potential,
     energy: f64,
     list: List,
     // On failure the partially advanced state cannot be resumed or sampled.
     valid: bool,
-}
-
-pub struct Sample {
-    pub potential: f64,
-    pub kinetic: f64,
-    pub momentum: Vec3,
 }
 
 impl Nve {
@@ -74,31 +84,12 @@ impl Nve {
         velocities: Vec<Vec3>,
     ) -> Result<Self, String> {
         let cell = validate(cell, &positions, lj)?;
-        if mass.len() != positions.len()
-            || velocities.len() != positions.len()
-            || !mass.iter().all(|m| m.is_finite() && *m > 0.)
-            || !velocities.iter().flatten().all(|v| v.is_finite())
-        {
-            return Err(
-                "expected one positive finite mass and one finite velocity per atom".into(),
-            );
-        }
-        let min_axis = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min);
-        let skin = (0.25 * lj.cutoff).min((0.5 * min_axis - lj.cutoff) * 0.5);
-        let proposed = lj.cutoff + skin;
-        // If the box leaves no representable skin, rebuild each step.
-        let radius = if proposed < 0.5 * min_axis {
-            proposed
-        } else {
-            lj.cutoff
-        };
+        let radius = buffered_radius(cell, lj.cutoff);
         let skin = radius - lj.cutoff;
         let mut s = Self {
             cell,
             forces: vec![[0.; 3]; positions.len()],
-            positions,
-            velocities,
-            mass,
+            motion: Motion::new(positions, mass, velocities)?,
             potential: Potential::new(lj),
             energy: 0.,
             list: List {
@@ -115,14 +106,14 @@ impl Nve {
     }
 
     fn refresh(&mut self) -> Result<(), String> {
-        self.list.update(self.cell, &self.positions);
+        self.list.update(self.cell, self.motion.positions());
         self.forces.fill([0.; 3]);
         let mut total: f64 = 0.;
         let mut correction = 0.;
         let rc2 = self.potential.lj.cutoff.powi(2);
         for &Pair { i, j, translation } in &self.list.pairs {
             let d: Vec3 = std::array::from_fn(|k| {
-                (self.positions[i][k] - self.positions[j][k]) - translation[k]
+                (self.motion.positions()[i][k] - self.motion.positions()[j][k]) - translation[k]
             });
             let r2 = d.iter().map(|x| x * x).sum();
             if r2 >= rc2 {
@@ -157,24 +148,10 @@ impl Nve {
             return Err("invalid state or timestep".into());
         }
         self.valid = false;
-        for i in 0..self.positions.len() {
-            let half = 0.5 * dt / self.mass[i];
-            for k in 0..3 {
-                self.velocities[i][k] += half * self.forces[i][k];
-                self.positions[i][k] += dt * self.velocities[i][k];
-            }
-        }
-        validate(self.cell, &self.positions, self.potential.lj)?;
+        self.motion.drift(dt, &self.forces)?;
+        validate(self.cell, self.motion.positions(), self.potential.lj)?;
         self.refresh()?;
-        for (i, v) in self.velocities.iter_mut().enumerate() {
-            let half = 0.5 * dt / self.mass[i];
-            for (x, f) in v.iter_mut().zip(self.forces[i]) {
-                *x += half * f;
-                if !x.is_finite() {
-                    return Err("nonfinite velocity".into());
-                }
-            }
-        }
+        self.motion.half_kick(dt, &self.forces)?;
         self.valid = true;
         Ok(())
     }
@@ -183,33 +160,15 @@ impl Nve {
         if !self.valid {
             return Err("failed integration state".into());
         }
-        let mut kinetic = 0.;
-        let mut momentum = [0.; 3];
-        for (&m, v) in self.mass.iter().zip(&self.velocities) {
-            kinetic += 0.5 * m * v.iter().map(|x| x * x).sum::<f64>();
-            for (p, x) in momentum.iter_mut().zip(v) {
-                *p += m * x
-            }
-        }
-        if !kinetic.is_finite()
-            || !(kinetic + self.energy).is_finite()
-            || !momentum.iter().all(|p| p.is_finite())
-        {
-            return Err("nonfinite observables".into());
-        }
-        Ok(Sample {
-            potential: self.energy,
-            kinetic,
-            momentum,
-        })
+        self.motion.sample(self.energy)
     }
 
     /// Unwrapped Cartesian positions retain continuous particle motion across box faces.
     pub fn positions(&self) -> &[Vec3] {
-        &self.positions
+        self.motion.positions()
     }
     pub fn velocities(&self) -> &[Vec3] {
-        &self.velocities
+        self.motion.velocities()
     }
     pub fn forces(&self) -> &[Vec3] {
         &self.forces

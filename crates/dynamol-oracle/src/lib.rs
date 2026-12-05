@@ -1,4 +1,5 @@
 //! Independent direct sum. No bins, neighbor lists or production cutoff tables.
+pub mod molecular;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 
 /// Outside the cutoff no image contributes. Since 2 rc < each diagonal,

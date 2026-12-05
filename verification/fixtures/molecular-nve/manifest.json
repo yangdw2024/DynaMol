@@ -1,0 +1,50 @@
+{
+  "engine": "GROMACS 2026.3 double",
+  "binary_sha256": "72b96bdb3675b8f4a8678a7ab7d5fb1462bb4a5d8262e481bf439cb68e1e5cb3",
+  "cases": {
+    "explicit-force-switch": {
+      "a.itp": "5748e7c6d42e956d544f7dfbe9c1a4a358b267a0fd36d0fd3fb11b1f80184bc4",
+      "b.itp": "3b1e62675af8af8256b4b21ab3d97b83a4a71478d792192a0823289cc3ffb141",
+      "energies.xvg": "60f0e6dbf968603a5fcd9fd5cdc5f01190479341a36bb1b5c68fb2438d3f3edc",
+      "energy.log": "1d2033c43a84f305bbd39e0c8c0e31b35db139809511ef34b9d7a976c2177249",
+      "frame.gro": "cb4abde125eee14fa42d2867c7b3c124f295b7991476861d94142cd2782c5cc3",
+      "grompp.log": "6b13a4a99870d09a9ecfe59045976a83bba63ac263196e49f21cdea5d0136987",
+      "mdout.mdp": "8b056bb57a5de60819d176c0a9d2fc93c2dfc23e455d2f89b70e238ad6e94dc5",
+      "mdrun.log": "84f35d9cd040b5426c2d19e3cb107f47c68892cf2bb238f3f7788ec98dc19c36",
+      "nve.mdp": "98ea401f06d90ebf70f7b5105bff70514ae5ac77357594d779d6344abe3d767c",
+      "positions.xvg": "fca54b52eee265c684f36b965328585b444a5c5a53ed9503b2a17c6e0e1e2369",
+      "ref.cpt": "d862f57f6971f823ff99c1eae7e2b5c06e8d50cfb82c65b989d7c7d9b5c2e145",
+      "ref.edr": "1c3debc539d50f8a1f56ffbec62a7a3de1be71e5d9ea74f3126d9d998e8441fb",
+      "ref.gro": "8bc85f82f05c16c83b107fbe52458c176a22d7035d6f07436b82827356128535",
+      "ref.log": "13653310958625771f999263bfb7fdf7a27d910fbe8186f4788a141b591bbd09",
+      "ref.tpr": "0ffe2cddfa4b7efeccd967a8759f0d1101c9b5551a203a5e2ff71700880487e3",
+      "ref.trr": "5a7cf7dd2da34c952e9eba2dabc27e14902df7eb48ce86bb6f1c10cf1764c334",
+      "resolved.top": "ec1f945313f6c438b6c9e29d5ace5bd9c0caeb02e9e2dedf8666bba26bfb13d9",
+      "system.top": "9301454de80ad5f0e3f4fe81af5cb6f1e93c708ccd8dbe07f7c198f9c61e85ce",
+      "traj.log": "f28f59a2620f60cb21f1969f45210bcfcdb4e508d9d1f024dfc2cef1754be266",
+      "velocities.xvg": "85c8c3f099122c5fd8db17f3abd2302b52e7375285316ca74263d570113c379f"
+    },
+    "generated-skew": {
+      "a.itp": "c9d96bb248c0ba82a280232e091a24a6c9b06782eed7865a5a32357052106c06",
+      "b.itp": "3b1e62675af8af8256b4b21ab3d97b83a4a71478d792192a0823289cc3ffb141",
+      "energies.xvg": "4469f09561dfe73fc457a709a0880d67eb60505409badafaf44a772e50d80e5c",
+      "energy.log": "f4d68865b89ab88baeb6d9389035798d358485b621b166c8bfd9092540a58338",
+      "frame.gro": "005c70c049799524486bbf48b976a9a6766b815ad3c1bbcc40935b17cdb5613d",
+      "grompp.log": "6251402bf459eb1c33764f41c28b62a7a6a97de22eaa11b2b9eb068931a87dd0",
+      "mdout.mdp": "c31f889ea89f5e85573b94465a5105a843a0e286ab1ff1adab78569a43c422c1",
+      "mdrun.log": "5cab21c920ae68eceba6effabd908cd894e5d4031f112b8066878c69a754398f",
+      "nve.mdp": "98ea401f06d90ebf70f7b5105bff70514ae5ac77357594d779d6344abe3d767c",
+      "positions.xvg": "8f829c03f935732a89601f48bd2f137b946fc399e1406a701281271a6ff5b8c4",
+      "ref.cpt": "01f1dcdfe62f951571c0db1661c11fe9a3d3c783472bc43d3f24cb70631d9844",
+      "ref.edr": "f1cef5d464c9701ec4d899ea71a7746dc1783913f4793fcac6a61e5184fe5d69",
+      "ref.gro": "6236dec7bb58fdcc7d2b07e698e57ecdb74969947ad886450dac4abd2fe219e6",
+      "ref.log": "249f2f72b38073613d76acd76d3d9adabfe977645dffd36f8e3edf84182de80a",
+      "ref.tpr": "4e13274fe0f98df2dfa9a8a3842c30d05d20eb8ba6c75eaf5a3c582c385ea7a6",
+      "ref.trr": "45104ce512267bca7dbf689c71e11f335c281d4ba415a05aca47edcfd575777a",
+      "resolved.top": "42146907e1a8c8b6c5d2cde1097b1081fa870062ccb623128d3f43c203132a58",
+      "system.top": "9301454de80ad5f0e3f4fe81af5cb6f1e93c708ccd8dbe07f7c198f9c61e85ce",
+      "traj.log": "43e2ee937da06bbdd240e3b84df901679b85cbaa075c5a8299ba7d7d551194e4",
+      "velocities.xvg": "c2c5b4d00dc82edcdcc1e2d230140b696be0fa188a5b110dc0d045c7be6b12e4"
+    }
+  }
+}

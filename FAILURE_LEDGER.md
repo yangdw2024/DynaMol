@@ -12,6 +12,7 @@
 | `FL-001` | YYYY-MM-DD | *待填写* | *遇到首次熔断时按下方模板追加* | - | - | `TEMPLATE` |
 | `FL-002` | 2026-11-25 | M0-G1 / 力中心差分 | 固定步长下的截断误差与 f64 总势能量化 | 主动登记 | `verification/prove_s2_stencil.py`、`verification/verify_l1.py` | `RESOLVED` |
 | `FL-003` | 2026-11-25 | M0-G1 / 后端绝对力差 | S2 强排斥差已数值修正，异厂商独立审计闭环完成 | 主动登记 | `verification/tests/single_point.rs`、`verification/check_lj_reference.py` | `RESOLVED` |
+| `FL-004` | 2026-12-03 | M3 / 直接 Ewald 参考夹具 | 链拓扑未显式声明 `[ pairs ]` 导致 TPR `Coulomb-14 nr: 0` | 2 | 待补永久回归 | `OPEN` |
 
 ---
 
@@ -80,3 +81,22 @@ S1 原生总势能差分最大相对误差 3.47e-8，S2 为 1.19e-6，冻结门�
 ### 2026-12-05 结案更新 · FL-002 与 FL-003 经异厂商独立审计与负责人签批关闭（`RESOLVED`）
 
 由异厂商独立物理审计官（Google Antigravity / Gemini）独立核验 Codex 编写的 `dynamol-oracle` 距离平方力等价式、算法独立性、永久回归 `fl003_repulsive_pair_matches_independent_backend`，以及 FL-002 四阶 Richardson 外推 `[4D(h/2)-D(h)]/3` 的 Taylor 余项与分段光滑性边界。经项目负责人签批，保持 `h=1e-6 nm` 与 `1e-8` 门槛不变，保留原两点差分作为诊断字段。审计与结案详情见 `docs/2026-12-05_M0_Audit_and_Closure.md`。`FL-002` 与 `FL-003` 状态变更为 `RESOLVED`。
+
+---
+
+### `[FL-004]` M3 直接 Ewald 的排除/缩放 1-4 参考夹具未生成 Coulomb-14 项
+
+* **发现日期**：2026-12-03
+* **所属阶段与模块**：M3 / `verification/m3_ewald_oracle.py` 与 GROMACS 参考夹具构造；尚未改动生产物理代码。
+* **触发条件与复现现场**：
+  * 测试体系：5 nm 立方盒，4 个净中性电荷，`nrexcl=3`，三条键及零能 proper dihedral，`rc=2.48 nm`、`ewald-rtol=1e-9`。
+  * 复现命令：`wsl -d Ubuntu -- bash /mnt/e/YDW/DynaMol/.cache/runs/m3-ewald-minimal-20261203/run-chain.sh`。
+  * 现场：`.cache/runs/m3-ewald-minimal-20261203/chain-run/`，包括输入、预处理 topology、TPR、能量/力和 `tpr-dump.txt`。GROMACS 2026.3 double 的 TPR 明确显示 `Coulomb-14: nr: 0`。独立参考按 `fudgeQQ=0.8333333333` 计算 1-4 缩放项，因此总势能差 14.78146036 kJ/mol、最大力差 5.53152333 kJ/(mol nm)、最大维里差 4.97836419 kJ/mol。这个大差异表明比较夹具没有实现预定拓扑，不是生产引擎验收结果。
+* **已被证伪的错误假设**：
+  * *尝试 1*：假定 `nrexcl=3` 的键图距离会自动生成 Coulomb 1-4 对。TPR 对应 `Coulomb-14 nr: 0`，假设不成立。
+  * *尝试 2*：加入零能 proper dihedral 后假定会生成缩放项。TPR 仍为 `Coulomb-14 nr: 0`，假设仍未成立。
+* **根因状态**：尚未独立确认 GROMACS 该版本下生成/显式 `[ pairs ]` 的最小拓扑契约；禁止在此账目关闭前继续盲改或将对照包装成通过。
+* **独立审计**：待合格独立物理审计员检查拓扑、预处理结果和 Ewald 排除修正。当前会话没有可用的不同厂商审计通道；任何同厂商复核不替代该签核。
+* **只读第二视角补充（非跨厂商签核）**：排除项代数 `[fqq-erf(βr)]/r` 与力式看起来符合规范；TPR 中 `Proper Dih. nr: 0`、`Coulomb-14 nr: 0`，因此本次大差值来自两边拓扑模型不一致。复核还发现 oracle 当前用 `erfc(βrc)=rtol` 选 β，而冻结规范写作 `erfc(βrc)/rc=δ`；GROMACS TPR 使用 `Potential-shift-Verlet`，oracle 实空间项未实现该偏移。剩余微小 GROMACS 差值因此不能被当作匹配验收。
+* **回归状态**：没有生产代码修复，也没有永久 regression；保留的失败现场可供复核。
+* **状态**：`OPEN`

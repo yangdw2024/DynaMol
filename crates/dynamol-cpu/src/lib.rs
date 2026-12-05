@@ -1,4 +1,6 @@
 //! f64 single-point engine with periodic fractional-space cell lists.
+pub mod bonded;
+pub mod molecular;
 pub mod nve;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 use std::collections::HashMap;
@@ -42,26 +44,24 @@ impl Grid {
     }
 
     fn neighbors(&self, i: usize, candidates: &mut Vec<usize>) {
-        let mut bins = [[0_i64; 3]; 27];
-        let mut slot = 0;
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    bins[slot] = std::array::from_fn(|k| {
-                        (self.keys[i][k] + [x, y, z][k]).rem_euclid(self.count[k])
-                    });
-                    slot += 1;
-                }
-            }
-        }
-        bins.sort_unstable();
+        // On one- and two-bin axes, periodic images share neighbor bins.
+        // Enumerate the distinct indices on each axis before taking their product.
+        let axes = std::array::from_fn::<_, 3, _>(|k| {
+            let current = self.keys[i][k];
+            let count = self.count[k];
+            let next = if current == count - 1 { 0 } else { current + 1 };
+            let previous = if current == 0 { count - 1 } else { current - 1 };
+            [current, next, previous]
+        });
+        let lengths = self.count.map(|n| n.min(3) as usize);
         candidates.clear();
-        for (idx, key) in bins.iter().enumerate() {
-            if idx > 0 && bins[idx - 1] == *key {
-                continue;
-            }
-            if let Some(atoms) = self.bins.get(key) {
-                candidates.extend(atoms.iter().copied().filter(|&j| j > i));
+        for &x in &axes[0][..lengths[0]] {
+            for &y in &axes[1][..lengths[1]] {
+                for &z in &axes[2][..lengths[2]] {
+                    if let Some(atoms) = self.bins.get(&[x, y, z]) {
+                        candidates.extend(atoms.iter().copied().filter(|&j| j > i));
+                    }
+                }
             }
         }
         candidates.sort_unstable();
@@ -186,4 +186,43 @@ pub fn evaluate(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, S
     }
     out.energy += energy_correction;
     out.checked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_neighbors_match_cyclic_distance_with_sorted_unique_atom_indices() {
+        for count in [[1, 1, 1], [1, 2, 3], [4, 1, 2], [2, 3, 5], [4, 4, 4]] {
+            let mut keys = Vec::new();
+            for z in 0..count[2] {
+                for y in 0..count[1] {
+                    for x in 0..count[0] {
+                        keys.push([x, y, z]);
+                    }
+                }
+            }
+            // Different atom indices can occupy the same bin.
+            keys.extend_from_within(..);
+            let mut bins = HashMap::<_, Vec<_>>::new();
+            for (i, &key) in keys.iter().enumerate() {
+                bins.entry(key).or_default().push(i);
+            }
+            let grid = Grid { count, keys, bins };
+            let mut actual = Vec::new();
+            for (i, a) in grid.keys.iter().enumerate() {
+                let expected: Vec<_> = (i + 1..grid.keys.len())
+                    .filter(|&j| {
+                        (0..3).all(|k| {
+                            let d = (a[k] - grid.keys[j][k]).abs();
+                            d.min(count[k] - d) <= 1
+                        })
+                    })
+                    .collect();
+                grid.neighbors(i, &mut actual);
+                assert_eq!(actual, expected, "bin counts {count:?}, atom {i}");
+            }
+        }
+    }
 }

@@ -1,0 +1,378 @@
+//! Candidate exact bonded single points. Uses local forward links and pair virials.
+use dynamol_core::{Cell, SinglePoint, Vec3};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Potential {
+    Bond {
+        length_nm: f64,
+        k: f64,
+    },
+    Angle {
+        radians: f64,
+        k: f64,
+    },
+    Periodic {
+        phase_radians: f64,
+        k: f64,
+        multiplicity: u32,
+    },
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn scale(a: Vec3, s: f64) -> Vec3 {
+    a.map(|x| s * x)
+}
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+/// Coordinates and forces follow the local topology order.
+/// Links at or beyond half the smallest reduced diagonal are outside this candidate's scope.
+pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<SinglePoint, String> {
+    let cell = cell.reduced()?;
+    let (arity, parameter, k) = match potential {
+        Potential::Bond { length_nm, k } => (2, length_nm, k),
+        Potential::Angle { radians, k } => (3, radians, k),
+        Potential::Periodic {
+            phase_radians, k, ..
+        } => (4, phase_radians, k),
+    };
+    if xyz.len() != arity || !parameter.is_finite() || !k.is_finite() {
+        return Err("invalid bonded parameter or atom count".into());
+    }
+    for r in xyz {
+        if !cell
+            .fractional(*r)
+            .iter()
+            .all(|v| v.abs() < (1_u64 << 52) as f64)
+        {
+            return Err("non-finite or unrepresentable bonded coordinates".into());
+        }
+    }
+    let mut out = SinglePoint::zeros(arity);
+    if k == 0.0 {
+        return Ok(out);
+    }
+    if let Potential::Periodic {
+        phase_radians,
+        k,
+        multiplicity: 0,
+    } = potential
+    {
+        out.energy = k * (1.0 + phase_radians.cos());
+        return out.checked();
+    }
+    let limit = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min) / 2.0;
+    let mut links = Vec::new();
+    for (i, pair) in xyz.windows(2).enumerate() {
+        let d = super::image(cell, std::array::from_fn(|j| pair[1][j] - pair[0][j]));
+        let r2 = dot(d, d);
+        if r2 == 0.0 {
+            return Err(format!("zero bonded link {}-{}", i + 1, i + 2));
+        }
+        if !r2.is_finite() || r2 >= limit * limit {
+            return Err(format!(
+                "bonded link {}-{} outside unique short-image range",
+                i + 1,
+                i + 2
+            ));
+        }
+        links.push(d);
+    }
+    let (energy, gradients) = match potential {
+        Potential::Bond { length_nm, k } => {
+            let r = dot(links[0], links[0]).sqrt();
+            let delta = r - length_nm;
+            (
+                0.5 * k * delta * delta,
+                vec![scale(links[0], k * delta / r)],
+            )
+        }
+        Potential::Angle { radians, k } => {
+            let u = scale(links[0], -1.0);
+            let v = links[1];
+            let u2 = dot(u, u);
+            let v2 = dot(v, v);
+            let normal = cross(u, v);
+            let s = dot(normal, normal).sqrt();
+            if s == 0.0 {
+                return Err("collinear harmonic angle".into());
+            }
+            let c = dot(u, v);
+            let delta = s.atan2(c) - radians;
+            let g = k * delta / s;
+            let du = scale(add(scale(u, c / u2), scale(v, -1.0)), g);
+            let dv = scale(add(scale(v, c / v2), scale(u, -1.0)), g);
+            (0.5 * k * delta * delta, vec![scale(du, -1.0), dv])
+        }
+        Potential::Periodic {
+            phase_radians,
+            k,
+            multiplicity,
+        } => {
+            let (a, b, c) = (links[0], links[1], links[2]);
+            let n1 = cross(a, b);
+            let n2 = cross(b, c);
+            let n1sq = dot(n1, n1);
+            let n2sq = dot(n2, n2);
+            if n1sq == 0.0 || n2sq == 0.0 {
+                return Err("collinear periodic dihedral".into());
+            }
+            let length = dot(b, b).sqrt();
+            let normals_cross = cross(n1, n2);
+            let x = dot(n1, n2);
+            let y = dot(normals_cross, b) / length;
+            let phi = y.atan2(x);
+            let phase = f64::from(multiplicity) * phi - phase_radians;
+            let dphi = -k * f64::from(multiplicity) * phase.sin();
+            let denominator = x * x + y * y;
+            let gx = -dphi * y / denominator;
+            let gy = dphi * x / denominator;
+            let gn1 = add(scale(n2, gx), scale(cross(n2, b), gy / length));
+            let gn2 = add(scale(n1, gx), scale(cross(b, n1), gy / length));
+            let ga = cross(b, gn1);
+            let direct = scale(
+                add(
+                    scale(normals_cross, 1.0 / length),
+                    scale(b, -y / (length * length)),
+                ),
+                gy,
+            );
+            let gb = add(direct, add(cross(gn1, a), cross(c, gn2)));
+            let gc = cross(gn2, b);
+            (k * (1.0 + phase.cos()), vec![ga, gb, gc])
+        }
+    };
+    out.energy = energy;
+    for (i, (link, gradient)) in links.iter().zip(gradients).enumerate() {
+        for (axis, g) in gradient.into_iter().enumerate() {
+            out.forces[i][axis] += g;
+            out.forces[i + 1][axis] -= g;
+            for (row, offset) in out.virial.iter_mut().zip(link) {
+                row[axis] += 0.5 * offset * g;
+            }
+        }
+    }
+    out.checked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cell() -> Cell {
+        Cell {
+            diagonal: [4.0; 3],
+            tilt: [0.0; 3],
+        }
+    }
+    #[test]
+    fn rejects_undefined_geometry_and_preserves_constant_terms() {
+        let xyz = [[0.0; 3], [0.3, 0.0, 0.0], [0.6, 0.0, 0.0], [0.9, 0.0, 0.0]];
+        assert!(
+            evaluate(
+                cell(),
+                &xyz[..3],
+                Potential::Angle {
+                    radians: 1.0,
+                    k: 1.0
+                }
+            )
+            .unwrap_err()
+            .contains("collinear")
+        );
+        assert!(
+            evaluate(
+                cell(),
+                &xyz,
+                Potential::Periodic {
+                    phase_radians: 1.0,
+                    k: 1.0,
+                    multiplicity: 1
+                }
+            )
+            .unwrap_err()
+            .contains("collinear")
+        );
+        let out = evaluate(
+            cell(),
+            &xyz,
+            Potential::Periodic {
+                phase_radians: 1.0,
+                k: 1.0,
+                multiplicity: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(out.energy, 1.0 + 1.0_f64.cos());
+        assert_eq!(out.forces, vec![[0.0; 3]; 4]);
+        assert!(
+            evaluate(
+                cell(),
+                &[[0.0; 3]; 2],
+                Potential::Bond {
+                    length_nm: 0.3,
+                    k: 1.0
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate(
+                cell(),
+                &[[0.0; 3], [2.0, 0.0, 0.0]],
+                Potential::Bond {
+                    length_nm: 0.3,
+                    k: 1.0
+                }
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn signed_torsion_and_tension_virial_have_known_values() {
+        let potential = Potential::Periodic {
+            phase_radians: 30.0_f64.to_radians(),
+            k: 2.0,
+            multiplicity: 1,
+        };
+        for (z, expected) in [(0.3, 3.0), (-0.3, 1.0)] {
+            let xyz = [[0.0; 3], [0.3, 0.0, 0.0], [0.3, 0.3, 0.0], [0.3, 0.3, z]];
+            let out = evaluate(cell(), &xyz, potential).unwrap();
+            assert!((out.energy - expected).abs() < 1e-14);
+        }
+        let out = evaluate(
+            cell(),
+            &[[0.0; 3], [0.4, 0.0, 0.0]],
+            Potential::Bond {
+                length_nm: 0.3,
+                k: 100.0,
+            },
+        )
+        .unwrap();
+        assert!((out.virial[0][0] - 2.0).abs() < 1e-14);
+        assert!((out.forces[0][0] - 10.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn analytic_gradients_match_coordinate_and_affine_energy_differences() {
+        let xyz = [
+            [0.7, 0.8, 1.1],
+            [1.0, 0.84, 1.13],
+            [1.1, 1.08, 1.17],
+            [1.21, 1.23, 1.40],
+        ];
+        let cases = [
+            (
+                2,
+                Potential::Bond {
+                    length_nm: 0.28,
+                    k: 1200.0,
+                },
+            ),
+            (
+                3,
+                Potential::Angle {
+                    radians: 105.0_f64.to_radians(),
+                    k: 110.0,
+                },
+            ),
+            (
+                4,
+                Potential::Periodic {
+                    phase_radians: 30.0_f64.to_radians(),
+                    k: 0.7,
+                    multiplicity: 3,
+                },
+            ),
+        ];
+        let h = 1e-6;
+        for (n, potential) in cases {
+            let exact = evaluate(cell(), &xyz[..n], potential).unwrap();
+            for atom in 0..n {
+                for axis in 0..3 {
+                    let mut plus = xyz;
+                    let mut minus = xyz;
+                    plus[atom][axis] += h;
+                    minus[atom][axis] -= h;
+                    let fd = -(evaluate(cell(), &plus[..n], potential).unwrap().energy
+                        - evaluate(cell(), &minus[..n], potential).unwrap().energy)
+                        / (2.0 * h);
+                    assert!((fd - exact.forces[atom][axis]).abs() < 1e-6);
+                }
+            }
+            for a in 0..3 {
+                for b in 0..3 {
+                    let mut plus = xyz;
+                    let mut minus = xyz;
+                    for i in 0..n {
+                        plus[i][a] += h * xyz[i][b];
+                        minus[i][a] -= h * xyz[i][b];
+                    }
+                    // This fixture has no periodic image offsets, so straining coordinates
+                    // while holding its inactive box fixed gives the same derivative.
+                    let fd = (evaluate(cell(), &plus[..n], potential).unwrap().energy
+                        - evaluate(cell(), &minus[..n], potential).unwrap().energy)
+                        / (4.0 * h);
+                    assert!((fd - exact.virial[a][b]).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotation_transforms_forces_and_virial_consistently() {
+        let xyz = [
+            [0.7, 0.8, 1.1],
+            [1.0, 0.84, 1.13],
+            [1.1, 1.08, 1.17],
+            [1.21, 1.23, 1.40],
+        ];
+        // Rodrigues rotation about an oblique axis, independent of potential gradients.
+        let axis = scale([1.0, 2.0, 3.0], 1.0 / 14.0_f64.sqrt());
+        let angle = 0.71_f64;
+        let rotate = |r: Vec3| {
+            add(
+                add(scale(r, angle.cos()), scale(cross(axis, r), angle.sin())),
+                scale(axis, dot(axis, r) * (1.0 - angle.cos())),
+            )
+        };
+        let rotation: [Vec3; 3] = std::array::from_fn(|i| {
+            let mut basis = [0.0; 3];
+            basis[i] = 1.0;
+            rotate(basis)
+        });
+        let transformed = xyz.map(rotate);
+        let potential = Potential::Periodic {
+            phase_radians: 0.37,
+            k: 1.7,
+            multiplicity: 3,
+        };
+        let a = evaluate(cell(), &xyz, potential).unwrap();
+        let b = evaluate(cell(), &transformed, potential).unwrap();
+        assert!((a.energy - b.energy).abs() < 1e-12);
+        for (f, g) in a.forces.iter().zip(b.forces) {
+            for (u, v) in rotate(*f).into_iter().zip(g) {
+                assert!((u - v).abs() < 1e-11);
+            }
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                let expected = (0..3)
+                    .flat_map(|p| {
+                        (0..3).map(move |q| rotation[p][i] * a.virial[p][q] * rotation[q][j])
+                    })
+                    .sum::<f64>();
+                assert!((expected - b.virial[i][j]).abs() < 1e-11);
+            }
+        }
+    }
+}

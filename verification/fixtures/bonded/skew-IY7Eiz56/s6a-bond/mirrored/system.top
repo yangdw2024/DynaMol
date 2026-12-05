@@ -1,0 +1,15 @@
+[ defaults ]
+1 2 no 1 1
+[ atomtypes ]
+X 6 12 0 A 0.3 0
+[ moleculetype ]
+MOL 3
+[ atoms ]
+1 X 1 MOL A1 1 0 12
+2 X 1 MOL A2 1 0 12
+[ bonds ]
+1 2 1 0.28 1200
+[ system ]
+s6a-bond
+[ molecules ]
+MOL 1

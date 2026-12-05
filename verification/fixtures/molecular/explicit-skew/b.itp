@@ -1,0 +1,7 @@
+[ moleculetype ]
+TPL_B 3
+[ atoms ]
+1 YT 1 MOLB B1 1 0 16
+2 XT 1 MOLB B2 1 0 12
+[ bonds ]
+1 2 1 0.25 800
