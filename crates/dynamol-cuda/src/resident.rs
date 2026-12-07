@@ -1,4 +1,6 @@
 //! Safe RAII Rust wrapper for the GPU-resident full-force-field MD engine (`resident_m3.cu`).
+//! Supports both golden `f64` mode (`CUFFT_Z2Z`) and fast mixed `f32`/`f64` mode
+//! (cached device-side Verlet neighbor list + `CUFFT_C2C` + GPU LINCS + V-rescale/C-rescale).
 
 use crate::m3::{AngleGpu, BondGpu, DihedralGpu};
 use dynamol_core::{Cell, Vec3};
@@ -14,6 +16,14 @@ pub struct Pair14Gpu {
     pub fudge_qq: f64,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LincsGpu {
+    pub i: i32,
+    pub j: i32,
+    pub length: f64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResidentEnergies {
     pub bond: f64,
@@ -27,6 +37,7 @@ pub struct ResidentEnergies {
     pub slab_3dc: f64,
     pub z_walls: f64,
     pub coul_self: f64,
+    pub kinetic_kj: f64,
 }
 
 impl ResidentEnergies {
@@ -70,6 +81,8 @@ unsafe extern "C" {
         n_dihs: i32,
         h_pairs: *const Pair14Gpu,
         n_pairs: i32,
+        h_lincs: *const LincsGpu,
+        n_lincs: i32,
         cell_params: *const f64,
         rc: f64,
         beta: f64,
@@ -81,6 +94,8 @@ unsafe extern "C" {
         enable_walls: i32,
         wall_rho: f64,
         wall_r_linpot: f64,
+        fast_mode: i32,
+        nstlist: i32,
     ) -> *mut c_void;
 
     fn dynamol_cuda_resident_eval_and_step(
@@ -88,16 +103,21 @@ unsafe extern "C" {
         do_step: i32,
         dt: f64,
         v_scale: f64,
+        mu_xy: f64,
         h_energies_out: *mut f64,
+        h_ke_out: *mut f64,
         h_err_out: *mut u32,
         h_vram_out: *mut u64,
     ) -> i32;
+
+    fn dynamol_cuda_resident_get_forces(ptr: *mut c_void, h_forces_out: *mut f64) -> i32;
 
     fn dynamol_cuda_resident_destroy(ptr: *mut c_void);
 }
 
 pub struct ResidentGpuEngine {
     ptr: *mut c_void,
+    n_atoms: usize,
 }
 
 impl ResidentGpuEngine {
@@ -118,6 +138,7 @@ impl ResidentGpuEngine {
         angles: &[AngleGpu],
         dihedrals: &[DihedralGpu],
         pairs_14: &[Pair14Gpu],
+        lincs: &[LincsGpu],
         cell: Cell,
         rc: f64,
         beta: f64,
@@ -127,6 +148,8 @@ impl ResidentGpuEngine {
         enable_walls: bool,
         wall_rho: f64,
         wall_r_linpot: f64,
+        fast_mode: bool,
+        nstlist: usize,
     ) -> Result<Self, String> {
         let n = positions.len();
         let mut pos_flat = Vec::with_capacity(n * 3);
@@ -169,6 +192,8 @@ impl ResidentGpuEngine {
                 dihedrals.len() as i32,
                 if pairs_14.is_empty() { std::ptr::null() } else { pairs_14.as_ptr() },
                 pairs_14.len() as i32,
+                if lincs.is_empty() { std::ptr::null() } else { lincs.as_ptr() },
+                lincs.len() as i32,
                 c.as_ptr(),
                 rc,
                 beta,
@@ -180,23 +205,25 @@ impl ResidentGpuEngine {
                 i32::from(enable_walls),
                 wall_rho,
                 wall_r_linpot,
+                i32::from(fast_mode),
+                nstlist as i32,
             )
         };
         if ptr.is_null() {
             return Err("failed to initialize ResidentGpuEngine".into());
         }
-        Ok(Self { ptr })
+        Ok(Self { ptr, n_atoms: n })
     }
 
-    /// Evaluate full force field on GPU and optionally advance one resident Leap-frog step.
-    /// Returns `(energies, board_vram_used_bytes)`.
     pub fn eval_and_step(
         &mut self,
         do_step: bool,
         dt: f64,
         v_scale: f64,
+        mu_xy: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
         let mut e = [0.0f64; 11];
+        let mut ke = 0.0f64;
         let mut err = 0u32;
         let mut vram = 0u64;
         let st = unsafe {
@@ -205,7 +232,9 @@ impl ResidentGpuEngine {
                 i32::from(do_step),
                 dt,
                 v_scale,
+                mu_xy,
                 e.as_mut_ptr(),
+                &mut ke,
                 &mut err,
                 &mut vram,
             )
@@ -231,9 +260,19 @@ impl ResidentGpuEngine {
                 slab_3dc: e[8],
                 z_walls: e[9],
                 coul_self: e[10],
+                kinetic_kj: ke,
             },
             vram,
         ))
+    }
+
+    pub fn get_forces(&self) -> Result<Vec<Vec3>, String> {
+        let mut flat = vec![0.0f64; self.n_atoms * 3];
+        let st = unsafe { dynamol_cuda_resident_get_forces(self.ptr, flat.as_mut_ptr()) };
+        if st != 0 {
+            return Err(format!("CUDA force readback failed with status {st}"));
+        }
+        Ok(flat.as_chunks::<3>().0.to_vec())
     }
 }
 

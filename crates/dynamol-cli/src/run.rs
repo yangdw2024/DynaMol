@@ -232,6 +232,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut print_forces = false;
     let mut traj_out: Option<PathBuf> = None;
     let mut evap_z: Option<f64> = None;
+    let mut evap_every = 5_u64;
     let mut evap_template = String::from("CF");
 
     let mut i = 0;
@@ -290,6 +291,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--print-forces" => { print_forces = true; i += 1; }
             "--traj-out" => { traj_out = Some(PathBuf::from(next(i)?)); i += 2; }
             "--evap-z" => { evap_z = Some(next(i)?.parse().map_err(|_| "bad --evap-z")?); i += 2; }
+            "--evap-every" => { evap_every = next(i)?.parse().map_err(|_| "bad --evap-every")?; i += 2; }
             "--evap-template" => { evap_template = next(i)?.to_string(); i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
@@ -358,21 +360,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         rng_seed,
     };
 
-    let summary = run_md(
-        model.gro.cell,
-        positions,
-        velocities,
-        &topo,
-        &cfg,
-        resume_cpt.as_ref(),
-        cpt_out.as_deref().map(Path::new),
-    )?;
-
-    // Optional M4 evaporation transaction at final step boundary
-    let mut evap_summary = serde_json::Value::Null;
-    let mut final_topo_ver = 0u64;
-    let mut final_pos_for_traj = summary.final_positions.clone();
-    if let Some(z_abs) = evap_z {
+    let mut dyn_state_opt = if evap_z.is_some() {
         let mut mols = Vec::new();
         let mut off = 0usize;
         let mut mid = 1u64;
@@ -390,24 +378,68 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 off += n_m;
             }
         }
-        let mut dyn_state = DynamicSystemState::new(
+        Some(DynamicSystemState::new(
             mols,
-            summary.final_positions.clone(),
-            summary.final_velocities.clone(),
+            positions.clone(),
+            velocities.clone(),
             topo.masses.clone(),
             topo.charges.clone(),
             model.top.blocks.len(),
-        )?;
-        let ecfg = EvaporationConfig {
-            z_absorb_nm: z_abs,
-            evaporable_templates: HashSet::from([evap_template]),
-            max_removals_per_step: None,
-            max_mol_charge_residual_e: 1e-4,
-        };
-        if let Some(ev) = dyn_state.try_evaporate_step(summary.final_step, summary.final_time_ps, &ecfg)? {
-            final_topo_ver = ev.to_version;
-            final_pos_for_traj = dyn_state.positions.clone();
-            evap_summary = json!({
+        )?)
+    } else {
+        None
+    };
+    let evap_cfg_opt = evap_z.map(|z_abs| EvaporationConfig {
+        z_absorb_nm: z_abs,
+        evaporable_templates: HashSet::from([evap_template]),
+        max_removals_per_step: None,
+        max_mol_charge_residual_e: 1e-4,
+    });
+
+    let summary = match (&mut dyn_state_opt, &evap_cfg_opt) {
+        (Some(ds), Some(ecfg)) => run_md(
+            model.gro.cell,
+            positions,
+            velocities,
+            &topo,
+            &cfg,
+            resume_cpt.as_ref(),
+            cpt_out.as_deref().map(Path::new),
+            Some((ds, ecfg, evap_every)),
+        )?,
+        _ => run_md(
+            model.gro.cell,
+            positions,
+            velocities,
+            &topo,
+            &cfg,
+            resume_cpt.as_ref(),
+            cpt_out.as_deref().map(Path::new),
+            None,
+        )?,
+    };
+
+    if let Some(ref tpath) = traj_out {
+        let mut tw = TrajWriter::create(tpath)?;
+        for fr in &summary.sampled_frames {
+            tw.write_frame(&TrajFrame {
+                topology_version: fr.topology_version,
+                step: fr.step,
+                time_ps: fr.time_ps,
+                cell: fr.cell,
+                positions: fr.positions.clone(),
+            })?;
+        }
+        tw.flush()?;
+    }
+
+    let evap_events_json: Vec<_> = summary
+        .evaporation_events
+        .iter()
+        .map(|ev| {
+            json!({
+                "step": ev.step,
+                "time_ps": ev.time_ps,
                 "from_version": ev.from_version,
                 "to_version": ev.to_version,
                 "removed_molecules": ev.removed.len(),
@@ -415,37 +447,20 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 "removed_charge_e": ev.total_removed_charge_e,
                 "removed_ke_kj": ev.total_removed_ke_kj,
                 "delta_dof": ev.delta_dof,
-                "segment_counts": dyn_state.segment_counts,
-            });
-        }
-    }
-
-    if let Some(ref tpath) = traj_out {
-        let mut tw = TrajWriter::create(tpath)?;
-        tw.write_frame(&TrajFrame {
-            topology_version: 0,
-            step: 0,
-            time_ps: 0.0,
-            cell: model.gro.cell,
-            positions: model.gro.atoms.iter().map(|a| a.position).collect(),
-        })?;
-        tw.write_frame(&TrajFrame {
-            topology_version: final_topo_ver,
-            step: summary.final_step,
-            time_ps: summary.final_time_ps,
-            cell: summary.final_cell,
-            positions: final_pos_for_traj,
-        })?;
-        tw.flush()?;
-    }
+            })
+        })
+        .collect();
 
     let e = &summary.initial_eval.energies;
     let mut out = json!({
+        "atoms_initial": model.gro.atoms.len(),
+        "atoms_final": summary.final_positions.len(),
         "atoms": model.gro.atoms.len(),
         "final_step": summary.final_step,
         "final_time_ps": summary.final_time_ps,
-        "final_topology_version": final_topo_ver,
-        "evaporation": evap_summary,
+        "final_topology_version": summary.final_topology_version,
+        "final_segment_counts": summary.final_segment_counts,
+        "evaporation_events": evap_events_json,
         "final_box_diag_nm": summary.final_cell.diagonal,
         "initial_energies_kj_mol": {
             "bond": e.bond,
@@ -457,7 +472,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "coul_direct": e.coul_direct,
             "coul_recip": e.coul_recip,
             "coul_self": e.coul_self,
-            "coul_excl_14": e.coul_excl_14,
+            "coul_excl": e.coul_excl,
+            "coul_14": e.coul_14,
             "slab_3dc": e.slab_3dc,
             "z_walls": e.z_walls,
             "total_potential": e.total_potential(),

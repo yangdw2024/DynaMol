@@ -60,13 +60,18 @@ pub struct SpmeOutput {
     pub energy_recip: f64,
     pub energy_self: f64,
     pub energy_excl: f64,
+    pub energy_coul_14: f64,
     pub forces: Vec<Vec3>,
     pub virial: [[f64; 3]; 3],
 }
 
 impl SpmeOutput {
     pub fn total_energy(&self) -> f64 {
-        self.energy_direct + self.energy_recip + self.energy_self + self.energy_excl
+        self.energy_direct
+            + self.energy_recip
+            + self.energy_self
+            + self.energy_excl
+            + self.energy_coul_14
     }
 }
 
@@ -398,6 +403,7 @@ pub fn evaluate_spme(
 
     let mut energy_direct = 0.0;
     let mut energy_excl = 0.0;
+    let mut energy_coul_14 = 0.0;
     let mut forces = vec![[0.0; 3]; n];
     let mut virial = [[0.0; 3]; 3];
 
@@ -427,10 +433,12 @@ pub fn evaluate_spme(
             let qq = F_ELEC * qi * qj;
             let (u_pair, f_over_r) = if is_excl {
                 let scale = scaled_14.get(&(i, j)).copied().unwrap_or(0.0);
+                let u_14 = qq * scale / r;
+                let u_ex = -qq * erf_f64(br) / r;
+                energy_coul_14 += u_14;
+                energy_excl += u_ex;
                 let num = scale - erf_f64(br);
-                let u = qq * num / r;
-                energy_excl += u;
-                (u, qq * (num / r + gauss) / r2)
+                (u_14 + u_ex, qq * (num / r + gauss) / r2)
             } else {
                 let erfc_br = erfc_f64(br);
                 let u = qq * (erfc_br / r - shift_val);
@@ -625,6 +633,7 @@ pub fn evaluate_spme(
         energy_recip,
         energy_self,
         energy_excl,
+        energy_coul_14,
         forces,
         virial,
     })

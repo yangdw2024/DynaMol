@@ -1,12 +1,16 @@
-//! Round 2 verification & steady-state GPU benchmark:
-//! 1. Verifies ResidentGpuEngine on the 46-atom real charged OPV mini-film against GROMACS 2026.3 double
-//! 2. Benchmarks continuous GPU-resident full-force-field steps on the 158,023-atom OPV film (RTX 5060 Ti)
+//! Round 2 Production Verification & Steady-State GPU Benchmark:
+//! 1. 239-atom real charged OPV NFA film (1 L8B + 1 DIO + 4 CF):
+//!    - GPU f64 vs GROMACS 2026.3 double (639.69239597 kJ/mol)
+//!    - GPU Mixed Fast (FP32 Verlet + CUFFT_C2C) vs GPU f64 per-atom Force RMSD & energy
+//!    - Hardware 0.05 nm Z-wall safety guard abort test
+//! 2. 158,023-atom real OPV film (PM6-5/L8B/DIO/CF) continuous steady-state GPU-resident throughput:
+//!    - Mixed Fast mode (FP32 Verlet list nstlist=20 + CUFFT_C2C 128^3 + GPU LINCS H-bonds + V-rescale)
 
 #[cfg(feature = "cuda")]
 fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(), String> {
     use dynamol_cpu::spme::SpmeParams;
     use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
-    use dynamol_cuda::resident::{Pair14Gpu, ResidentGpuEngine};
+    use dynamol_cuda::resident::{LincsGpu, Pair14Gpu, ResidentGpuEngine};
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -14,8 +18,11 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
                         top: &std::path::Path,
                         rc: f64,
                         grid: [usize; 3],
-                        clamp_z: bool|
-     -> Result<(ResidentGpuEngine, usize), String> {
+                        clamp_z: bool,
+                        fast_mode: bool,
+                        nstlist: usize,
+                        override_z0: Option<f64>|
+     -> Result<(ResidentGpuEngine, usize, usize), String> {
         let model = dynamol_io::load(gro, top)?;
         let n = model.gro.atoms.len();
         let cell = model.gro.cell;
@@ -25,6 +32,9 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             for r in &mut positions {
                 r[2] = r[2].rem_euclid(lz).clamp(0.10, lz - 0.10);
             }
+        }
+        if let Some(z0) = override_z0 {
+            positions[0][2] = z0;
         }
         let velocities = vec![[0.0; 3]; n];
 
@@ -53,6 +63,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
         let mut angles = Vec::new();
         let mut dihedrals = Vec::new();
         let mut pairs_14 = Vec::new();
+        let mut lincs = Vec::new();
         let fudge_qq = model.top.defaults.fudge_qq;
 
         let mut offset = 0usize;
@@ -98,12 +109,23 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
                 for term in &tmpl.terms {
                     match (term.kind.as_str(), term.function) {
                         ("bonds", Some(1)) if term.atoms.len() == 2 && term.params.len() >= 2 => {
+                            let i = (offset + term.atoms[0] - 1) as i32;
+                            let j = (offset + term.atoms[1] - 1) as i32;
                             bonds.push(BondGpu {
-                                i: (offset + term.atoms[0] - 1) as i32,
-                                j: (offset + term.atoms[1] - 1) as i32,
+                                i,
+                                j,
                                 r0: term.params[0],
                                 k: term.params[1],
                             });
+                            if tmpl.atoms[term.atoms[0] - 1].mass < 1.5
+                                || tmpl.atoms[term.atoms[1] - 1].mass < 1.5
+                            {
+                                lincs.push(LincsGpu {
+                                    i,
+                                    j,
+                                    length: term.params[0],
+                                });
+                            }
                         }
                         ("angles", Some(1)) if term.atoms.len() == 3 && term.params.len() >= 2 => {
                             angles.push(AngleGpu {
@@ -149,6 +171,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             shift: true,
         };
         let beta = spme_p.beta()?;
+        let n_lincs = lincs.len();
         let eng = ResidentGpuEngine::new(
             &positions,
             &velocities,
@@ -165,6 +188,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             &angles,
             &dihedrals,
             &pairs_14,
+            &lincs,
             cell,
             rc,
             beta,
@@ -174,91 +198,138 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             true,
             10.0,
             0.2,
+            fast_mode,
+            nstlist,
         )?;
-        Ok((eng, n))
+        Ok((eng, n, n_lincs))
     };
 
-    // 1. 46-atom real charged OPV mini-film vs GROMACS 2026.3 double (205.58390410 kJ/mol)
-    let (mut mini_eng, mini_n) = build_engine(
+    // 1. 239-atom real charged OPV NFA mini-film (f64 vs gmx_d AND mixed fast vs f64)
+    println!("=== PART A: 239-ATOM OPV NFA FILM (GPU f64 & MIXED vs GROMACS 2026.3 DOUBLE) ===");
+    let (mut mini_f64, mini_n, mini_lincs) = build_engine(
         &mini_dir.join("frame.gro"),
         &mini_dir.join("system.top"),
         1.2,
         [32, 32, 64],
         false,
+        false,
+        1,
+        None,
     )?;
-    let (e_mini, _) = mini_eng.eval_and_step(false, 0.002, 1.0)?;
-    let gmx_pot = 205.583904099667;
-    let diff_pot = (e_mini.total_potential() - gmx_pot).abs();
+    let (e_f64, _) = mini_f64.eval_and_step(false, 0.002, 1.0, 1.0)?;
+    let f_f64 = mini_f64.get_forces()?;
+    let gmx_pot = 639.692395973685;
+    let diff_f64 = (e_f64.total_potential() - gmx_pot).abs();
     println!(
-        "=== PART A: 46-ATOM OPV MINI-FILM (GPU-RESIDENT vs GROMACS 2026.3 DOUBLE) ==="
-    );
-    println!(
-        "Atoms={mini_n} | Bond={:.6} Angle={:.6} Dih={:.6} LJ(SR)+Wall={:.6} LJ-14={:.6} Coul_Tot={:.6}",
-        e_mini.bond,
-        e_mini.angle,
-        e_mini.dihedral,
-        e_mini.lj_sr + e_mini.z_walls,
-        e_mini.lj_14,
-        e_mini.coul_sr + e_mini.coul_excl_14 + e_mini.coul_recip + e_mini.coul_self + e_mini.slab_3dc
-    );
-    println!(
-        "GPU Total_Potential={:.10} vs GMX={:.10} | abs_diff={diff_pot:.3e} kJ/mol",
-        e_mini.total_potential(),
+        "Atoms={mini_n} (LINCS H-bonds={mini_lincs}) | GPU f64 U={:.10} vs GMX={:.10} | abs_diff={diff_f64:.3e}",
+        e_f64.total_potential(),
         gmx_pot
     );
-    if diff_pot > 1e-5 {
-        return Err(format!("46-atom GPU vs GMX mismatch: {diff_pot}"));
+    if diff_f64 > 1e-5 {
+        return Err(format!("239-atom GPU f64 vs GMX mismatch: {diff_f64}"));
     }
-    drop(mini_eng);
 
-    // 2. 158,023-atom real OPV film steady-state GPU-resident benchmark
-    println!("=== PART B: 158,023-ATOM OPV FILM STEADY-STATE GPU-RESIDENT BENCHMARK ===");
-    let (mut full_eng, full_n) = build_engine(
+    let (mut mini_fast, _, _) = build_engine(
+        &mini_dir.join("frame.gro"),
+        &mini_dir.join("system.top"),
+        1.2,
+        [32, 32, 64],
+        false,
+        true,
+        20,
+        None,
+    )?;
+    let (e_fast, _) = mini_fast.eval_and_step(false, 0.002, 1.0, 1.0)?;
+    let f_fast = mini_fast.get_forces()?;
+    let mut sq_sum = 0.0;
+    let mut max_abs = 0.0f64;
+    for (a, b) in f_f64.iter().zip(&f_fast) {
+        for k in 0..3 {
+            let d = (a[k] - b[k]).abs();
+            sq_sum += d * d;
+            max_abs = max_abs.max(d);
+        }
+    }
+    let f_rmsd = (sq_sum / ((mini_n * 3) as f64)).sqrt();
+    let e_rel = (e_fast.total_potential() - e_f64.total_potential()).abs()
+        / e_f64.total_potential().abs().max(1.0);
+    println!(
+        "GPU Mixed Fast vs GPU f64: rel_U={e_rel:.3e}, Force RMSD={f_rmsd:.3e} kJ/(mol*nm), max_abs={max_abs:.3e}"
+    );
+    if e_rel > 1e-4 || f_rmsd > 1e-2 {
+        return Err(format!("GPU mixed accuracy out of bounds: rel_U={e_rel}, rmsd={f_rmsd}"));
+    }
+
+    // Hardware 0.05 nm Z-wall safety guard test
+    let (mut bad_eng, _, _) = build_engine(
+        &mini_dir.join("frame.gro"),
+        &mini_dir.join("system.top"),
+        1.2,
+        [32, 32, 64],
+        false,
+        true,
+        20,
+        Some(0.03),
+    )?;
+    if bad_eng.eval_and_step(false, 0.002, 1.0, 1.0).is_ok() {
+        return Err("0.05 nm Z-wall hardware guard failed to trigger!".into());
+    }
+    println!("Hardware 0.05 nm Z-wall safety guard: TRIGGERED & ABORTED CLEANLY");
+    drop(mini_f64);
+    drop(mini_fast);
+    drop(bad_eng);
+
+    // 2. 158,023-atom real OPV film steady-state Mixed Fast GPU-resident benchmark
+    println!("=== PART B: 158,023-ATOM OPV FILM STEADY-STATE MIXED FAST GPU BENCHMARK ===");
+    let (mut full_eng, full_n, full_lincs) = build_engine(
         &full_dir.join("evap_100.gro"),
         &full_dir.join("evap_100.top"),
         1.2,
         [128, 128, 128],
         true,
+        true,
+        20,
+        None,
     )?;
-    // Warmup 5 steps
-    for _ in 0..5 {
-        let (e, _) = full_eng.eval_and_step(true, 0.0005, 0.99)?;
+    // Warmup 10 steps (with GPU LINCS + Leap-frog)
+    for _ in 0..10 {
+        let (e, _) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0)?;
         if !e.total_potential().is_finite() {
-            return Err("non-finite energy during 158k warmup".into());
+            return Err("non-finite energy during 158k mixed warmup".into());
         }
     }
-    // Measure 25 continuous steady-state GPU-resident steps
-    let n_meas = 25usize;
+    // Measure 60 continuous steady-state steps (covers 3 full Verlet rebuild cycles at nstlist=20!)
+    let n_meas = 60usize;
     let mut peak_vram = 0u64;
     let t0 = Instant::now();
     let mut last_e = 0.0;
     for _ in 0..n_meas {
-        let (e, vram) = full_eng.eval_and_step(true, 0.0005, 0.99)?;
+        let (e, vram) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0)?;
         last_e = e.total_potential();
         if !last_e.is_finite() {
-            return Err("non-finite energy during 158k steady-state run".into());
+            return Err("non-finite energy during 158k mixed steady-state".into());
         }
         peak_vram = peak_vram.max(vram);
     }
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
     let ms_per_step = elapsed_ms / (n_meas as f64);
-    // At standard 2 fs timestep (with H-bond LINCS): ns/day = (86400e3 ms/day / ms_per_step) * 2e-6 ns/step
     let ns_per_day_2fs = (86400.0e3 / ms_per_step) * 2.0e-6;
     let peak_vram_mib = (peak_vram as f64) / (1024.0 * 1024.0);
     println!(
-        "Atoms={full_n} | {n_meas} resident steps in {elapsed_ms:.1} ms => {ms_per_step:.2} ms/step ({ns_per_day_2fs:.2} ns/day @ 2 fs)"
+        "Atoms={full_n} (LINCS H-bonds={full_lincs}) | {n_meas} mixed fast steps in {elapsed_ms:.1} ms => {ms_per_step:.2} ms/step ({ns_per_day_2fs:.2} ns/day @ 2 fs)"
     );
     println!(
-        "Peak Board VRAM = {peak_vram_mib:.1} MiB / 8151 MiB | Final U_pot = {last_e:.4e} kJ/mol"
+        "Peak Board VRAM = {peak_vram_mib:.1} MiB / 8151 MiB | Speedup vs f64 (637.27 ms/step) = {:.1}x | Final U_pot = {last_e:.4e} kJ/mol",
+        637.27 / ms_per_step
     );
-    println!("ROUND2_RESIDENT_GPU_BENCH_PASS");
+    println!("ROUND2_PRODUCTION_GPU_BENCH_PASS");
     Ok(())
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() != 2 {
-        eprintln!("usage: resident-gpu-bench <mini-dir> <full-158k-dir>");
+        eprintln!("usage: resident-gpu-bench <mini-239-dir> <full-158k-dir>");
         std::process::exit(2);
     }
     #[cfg(feature = "cuda")]

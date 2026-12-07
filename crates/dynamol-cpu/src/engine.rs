@@ -11,6 +11,7 @@ use crate::film::{WallAtomParams, ZWallConfig, evaluate_3dc, evaluate_z_walls_93
 use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step};
 use crate::molecular;
 use crate::spme::{SpmeParams, evaluate_spme};
+use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,96 @@ pub struct FullTopology {
     pub bonded: Vec<BondedTerm>,
     pub constraints: Vec<BondConstraint>,
     pub wall_params: Vec<WallAtomParams>,
+}
+
+impl FullTopology {
+    /// Hot-rebuild full topology, exclusions, 1-4 pairs, bonded terms, and LINCS constraints
+    /// after an M4 evaporation transaction removes whole molecules.
+    pub fn rebuild_from_kept_indices(&self, kept_old: &[usize]) -> Self {
+        let old_n = self.masses.len();
+        let new_n = kept_old.len();
+        let mut old_to_new = vec![None; old_n];
+        for (new_i, &old_i) in kept_old.iter().enumerate() {
+            old_to_new[old_i] = Some(new_i);
+        }
+
+        let atom_type_ids = kept_old.iter().map(|&i| self.atom_type_ids[i]).collect();
+        let masses = kept_old.iter().map(|&i| self.masses[i]).collect();
+        let charges = kept_old.iter().map(|&i| self.charges[i]).collect();
+        let wall_params = kept_old.iter().map(|&i| self.wall_params[i]).collect();
+
+        let mut exclusions = vec![Vec::new(); new_n];
+        let mut excl_set = HashSet::new();
+        for (new_i, &old_i) in kept_old.iter().enumerate() {
+            exclusions[new_i].push(new_i);
+            for &old_j in &self.exclusions[old_i] {
+                if let Some(new_j) = old_to_new[old_j] {
+                    exclusions[new_i].push(new_j);
+                    if new_i < new_j {
+                        excl_set.insert((new_i, new_j));
+                    }
+                }
+            }
+            exclusions[new_i].sort_unstable();
+            exclusions[new_i].dedup();
+        }
+
+        let mut lj_pairs = Vec::new();
+        for p in &self.lj_pairs {
+            if let (Some(na), Some(nb)) = (old_to_new[p.atoms[0]], old_to_new[p.atoms[1]]) {
+                let (a, b) = if na < nb { (na, nb) } else { (nb, na) };
+                lj_pairs.push(NbPair {
+                    atoms: [a, b],
+                    parameters: p.parameters,
+                });
+            }
+        }
+
+        let mut coul_14_scales = HashMap::new();
+        for (&(oa, ob), &scale) in &self.coul_14_scales {
+            if let (Some(na), Some(nb)) = (old_to_new[oa], old_to_new[ob]) {
+                let (a, b) = if na < nb { (na, nb) } else { (nb, na) };
+                coul_14_scales.insert((a, b), scale);
+            }
+        }
+
+        let mut bonded = Vec::new();
+        for term in &self.bonded {
+            let mapped: Option<Vec<usize>> = term.atoms.iter().map(|&a| old_to_new[a]).collect();
+            if let Some(atoms) = mapped {
+                bonded.push(BondedTerm {
+                    atoms,
+                    kind: term.kind,
+                    potential: term.potential,
+                });
+            }
+        }
+
+        let mut constraints = Vec::new();
+        for c in &self.constraints {
+            if let (Some(ni), Some(nj)) = (old_to_new[c.i], old_to_new[c.j]) {
+                constraints.push(BondConstraint {
+                    i: ni,
+                    j: nj,
+                    length: c.length,
+                });
+            }
+        }
+
+        Self {
+            atom_types: self.atom_types.clone(),
+            atom_type_ids,
+            masses,
+            charges,
+            exclusions,
+            excl_set,
+            lj_pairs,
+            coul_14_scales,
+            bonded,
+            constraints,
+            wall_params,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -80,7 +171,8 @@ pub struct EnergyBreakdown {
     pub coul_direct: f64,
     pub coul_recip: f64,
     pub coul_self: f64,
-    pub coul_excl_14: f64,
+    pub coul_excl: f64,
+    pub coul_14: f64,
     pub slab_3dc: f64,
     pub z_walls: f64,
 }
@@ -96,7 +188,8 @@ impl EnergyBreakdown {
             + self.coul_direct
             + self.coul_recip
             + self.coul_self
-            + self.coul_excl_14
+            + self.coul_excl
+            + self.coul_14
             + self.slab_3dc
             + self.z_walls
     }
@@ -122,9 +215,19 @@ pub struct StepRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct SampledFrame {
+    pub topology_version: u64,
+    pub step: u64,
+    pub time_ps: f64,
+    pub cell: Cell,
+    pub positions: Vec<Vec3>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RunSummary {
     pub final_step: u64,
     pub final_time_ps: f64,
+    pub final_topology_version: u64,
     pub final_cell: Cell,
     pub final_positions: Vec<Vec3>,
     pub final_velocities: Vec<Vec3>,
@@ -132,6 +235,9 @@ pub struct RunSummary {
     pub bath_energy_kj: f64,
     pub initial_eval: EvalResult,
     pub trajectory: Vec<StepRecord>,
+    pub sampled_frames: Vec<SampledFrame>,
+    pub evaporation_events: Vec<EvaporationEvent>,
+    pub final_segment_counts: Vec<usize>,
 }
 
 fn add_virial(dst: &mut [[f64; 3]; 3], src: &[[f64; 3]; 3]) {
@@ -211,7 +317,8 @@ pub fn evaluate_full(
         energies.coul_direct = spme_out.energy_direct;
         energies.coul_recip = spme_out.energy_recip;
         energies.coul_self = spme_out.energy_self;
-        energies.coul_excl_14 = spme_out.energy_excl;
+        energies.coul_excl = spme_out.energy_excl;
+        energies.coul_14 = spme_out.energy_coul_14;
         for (dst, src) in forces.iter_mut().zip(&spme_out.forces) {
             for a in 0..3 {
                 dst[a] += src[a];
@@ -251,7 +358,9 @@ pub fn evaluate_full(
     })
 }
 
-/// Run (or resume from a Checkpoint) full-force-field MD on CPU f64.
+/// Run (or resume from a Checkpoint) full-force-field MD on CPU f64, with optional
+/// live mid-loop M4 solvent evaporation and topology/LINCS/DOF hot-rebuild.
+#[allow(clippy::too_many_arguments)]
 pub fn run_md(
     mut cell: Cell,
     mut positions: Vec<Vec3>,
@@ -260,8 +369,9 @@ pub fn run_md(
     cfg: &RunConfig,
     resume_cpt: Option<&Checkpoint>,
     save_cpt_path: Option<&Path>,
+    mut evap_runtime: Option<(&mut DynamicSystemState, &EvaporationConfig, u64)>,
 ) -> Result<RunSummary, String> {
-    let n = positions.len();
+    let mut active_topo = topo.clone();
     let (mut step, mut time_ps, mut rng, init_bath) = if let Some(cpt) = resume_cpt {
         cell = cpt.cell;
         positions = cpt.positions.clone();
@@ -270,14 +380,19 @@ pub fn run_md(
     } else {
         (0u64, 0.0f64, RngState::from_seed(cfg.rng_seed), 0.0f64)
     };
+    let mut topo_ver = evap_runtime.as_ref().map_or(0, |(ds, _, _)| ds.topology_version);
 
-    let constraints = if cfg.use_lincs {
-        topo.constraints.clone()
-    } else {
-        Vec::new()
-    };
-    let lincs = LincsSystem::new(constraints, &topo.masses, cfg.lincs_order, cfg.lincs_iter)?;
-    let dof = (3 * n).saturating_sub(lincs.dof_removed()).max(1);
+    let mut lincs = LincsSystem::new(
+        if cfg.use_lincs {
+            active_topo.constraints.clone()
+        } else {
+            Vec::new()
+        },
+        &active_topo.masses,
+        cfg.lincs_order,
+        cfg.lincs_iter,
+    )?;
+    let mut dof = (3 * positions.len()).saturating_sub(lincs.dof_removed()).max(1);
 
     let mut thermo = match cfg.temp_ref_k {
         Some(t_ref) => {
@@ -295,21 +410,29 @@ pub fn run_md(
         temp_ref_k: cfg.temp_ref_k.unwrap_or(300.0),
     });
 
-    let initial_eval = evaluate_full(cell, &positions, topo, cfg)?;
+    let initial_eval = evaluate_full(cell, &positions, &active_topo, cfg)?;
     let mut cur_eval = initial_eval.clone();
     let mut trajectory = Vec::new();
+    let mut sampled_frames = vec![SampledFrame {
+        topology_version: topo_ver,
+        step,
+        time_ps,
+        cell,
+        positions: positions.clone(),
+    }];
+    let mut evaporation_events = Vec::new();
 
-    let ke_of = |vels: &[Vec3]| -> f64 {
+    let ke_of = |vels: &[Vec3], masses: &[f64]| -> f64 {
         vels.iter()
-            .zip(&topo.masses)
+            .zip(masses)
             .map(|(v, &m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
             .sum()
     };
 
     if cfg.steps == 0 {
-        let ke0 = ke_of(&velocities);
+        let ke0 = ke_of(&velocities, &active_topo.masses);
         let pot0 = cur_eval.energies.total_potential();
-        let p_t = CRescale::pressure_tensor_bar(cell, &velocities, &topo.masses, cur_eval.virial);
+        let p_t = CRescale::pressure_tensor_bar(cell, &velocities, &active_topo.masses, cur_eval.virial);
         let p_iso = (p_t[0][0] + p_t[1][1] + p_t[2][2]) / 3.0;
         trajectory.push(StepRecord {
             step,
@@ -328,7 +451,7 @@ pub fn run_md(
                 &mut positions,
                 &mut velocities,
                 &cur_eval.forces,
-                &topo.masses,
+                &active_topo.masses,
                 &lincs,
                 cfg.dt_ps,
             )?;
@@ -336,17 +459,59 @@ pub fn run_md(
             add_virial(&mut total_vir, &vir_constr);
 
             if let Some(ref mut vr) = thermo {
-                vr.apply(&mut velocities, &topo.masses, cfg.dt_ps, &mut rng);
+                vr.apply(&mut velocities, &active_topo.masses, cfg.dt_ps, &mut rng);
             }
             let p_tensor =
-                CRescale::pressure_tensor_bar(cell, &velocities, &topo.masses, total_vir);
+                CRescale::pressure_tensor_bar(cell, &velocities, &active_topo.masses, total_vir);
             if let Some(ref br) = baro {
                 br.apply(&mut cell, &mut positions, p_tensor, cfg.dt_ps, &mut rng);
             }
 
             step += 1;
             time_ps += cfg.dt_ps;
-            cur_eval = evaluate_full(cell, &positions, topo, cfg)?;
+
+            // Live mid-loop M4 evaporation transaction & hot-rebuild at full step boundary
+            if let Some((ref mut dyn_state, ecfg, evap_every)) = evap_runtime
+                && evap_every > 0
+                && s.is_multiple_of(evap_every)
+            {
+                dyn_state.positions.clone_from(&positions);
+                dyn_state.velocities.clone_from(&velocities);
+                let prev_stable = dyn_state.compact_to_stable.clone();
+                if let Some(ev) = dyn_state.try_evaporate_step(step, time_ps, ecfg)? {
+                    let surviving: HashSet<u64> =
+                        dyn_state.compact_to_stable.iter().copied().collect();
+                    let kept_old: Vec<usize> = prev_stable
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, sid)| surviving.contains(sid))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
+                    positions = dyn_state.positions.clone();
+                    velocities = dyn_state.velocities.clone();
+                    topo_ver = ev.to_version;
+                    lincs = LincsSystem::new(
+                        if cfg.use_lincs {
+                            active_topo.constraints.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        &active_topo.masses,
+                        cfg.lincs_order,
+                        cfg.lincs_iter,
+                    )?;
+                    dof = (3 * positions.len())
+                        .saturating_sub(lincs.dof_removed())
+                        .max(1);
+                    if let Some(ref mut vr) = thermo {
+                        vr.dof = dof;
+                    }
+                    evaporation_events.push(ev);
+                }
+            }
+
+            cur_eval = evaluate_full(cell, &positions, &active_topo, cfg)?;
 
             if s == 1 || s == cfg.steps || (cfg.stride > 0 && s.is_multiple_of(cfg.stride)) {
                 let pot = cur_eval.energies.total_potential();
@@ -360,6 +525,13 @@ pub fn run_md(
                     temperature_k: 2.0 * e_kin / ((dof as f64) * KB),
                     pressure_bar: p_iso,
                     box_diag: cell.diagonal,
+                });
+                sampled_frames.push(SampledFrame {
+                    topology_version: topo_ver,
+                    step,
+                    time_ps,
+                    cell,
+                    positions: positions.clone(),
                 });
             }
         }
@@ -380,9 +552,15 @@ pub fn run_md(
         cpt.save_atomic(path)?;
     }
 
+    let final_segment_counts = evap_runtime
+        .as_ref()
+        .map(|(ds, _, _)| ds.segment_counts.clone())
+        .unwrap_or_default();
+
     Ok(RunSummary {
         final_step: step,
         final_time_ps: time_ps,
+        final_topology_version: topo_ver,
         final_cell: cell,
         final_positions: positions,
         final_velocities: velocities,
@@ -390,5 +568,8 @@ pub fn run_md(
         bath_energy_kj,
         initial_eval,
         trajectory,
+        sampled_frames,
+        evaporation_events,
+        final_segment_counts,
     })
 }
