@@ -165,7 +165,7 @@ $$U_{\text{elec}} = U_{\text{dir}} + U_{\text{rec}} + U_{\text{self}} + U_{\text
 
 为防止分子进入真空层跨越 $Z$ 边界破坏 `3dc` 假设，在 $z = 0$（基底侧）与 $z = L_z$（顶部真空边界）配置可独立开关的 9-3 或 10-4 墙势（仅在距离墙面 $d < r_{c,\text{wall}}$ 时生效）：
 
-$$V_{\text{wall}}^{9-3}(d) = 2\pi \rho_{\text{wall}} \varepsilon_{i,\text{wall}} \sigma_{i,\text{wall}}^3 \left[\frac{2}{15}\left(\frac{\sigma_{i,\text{wall}}}{d}\right)^9 - \left(\frac{\sigma_{i,\text{wall}}}{d}\right)^3\right] - V_{\text{wall}}^{9-3}(r_{c,\text{wall}})$$
+$$V_{\text{wall}}^{9-3}(d) = \frac{2}{3}\pi \rho_{\text{wall}} \varepsilon_{i,\text{wall}} \sigma_{i,\text{wall}}^3 \left[\frac{2}{15}\left(\frac{\sigma_{i,\text{wall}}}{d}\right)^9 - \left(\frac{\sigma_{i,\text{wall}}}{d}\right)^3\right]$$
 
 若粒子距离墙面小于安全硬阈值 $d < 0.05\ \text{nm}$，引擎必须立即终止并报错，严禁静默穿透边界。
 

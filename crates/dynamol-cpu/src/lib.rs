@@ -1,5 +1,6 @@
 //! f64 single-point engine with periodic fractional-space cell lists.
 pub mod bonded;
+pub mod engine;
 pub mod ensemble;
 pub mod film;
 pub mod lincs;

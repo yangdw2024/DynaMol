@@ -241,7 +241,7 @@ __global__ void kernel_3dc_forces(const double* q, int n, double f_coeff, double
 
 __device__ __forceinline__ void wall_93_raw(double d, double sigma, double eps, double rho,
                                             double& u, double& fd) {
-    double pref = 2.0 * kPi * rho * eps * sigma * sigma * sigma;
+    double pref = (2.0 / 3.0) * kPi * rho * eps * sigma * sigma * sigma;
     double sr = sigma / d;
     double sr3 = sr * sr * sr;
     double sr9 = sr3 * sr3 * sr3;

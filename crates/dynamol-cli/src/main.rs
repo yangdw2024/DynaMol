@@ -5,10 +5,17 @@ mod minimize;
 mod molecular;
 mod molecular_nve;
 mod nve;
+mod run;
 use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "run") {
+        return run::run_cli(false, &args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "resume") {
+        return run::run_cli(true, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "molecular-point") {
         return molecular::run(molecular::Operation::Point, &args[1..]);
     }

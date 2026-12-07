@@ -77,7 +77,9 @@ pub struct ZWallConfig {
 }
 
 fn wall_93_raw(d: f64, sigma: f64, epsilon: f64, density: f64) -> (f64, f64) {
-    let pref = 2.0 * PI * density * epsilon * sigma.powi(3);
+    // Exact half-space integral of 12-6 LJ (GROMACS 9-3 wall):
+    // 2*pi*rho*(C12/(45*d^9) - C6/(6*d^3)) = (2/3)*pi*rho*eps*sigma^3 * (2/15*(sigma/d)^9 - (sigma/d)^3)
+    let pref = (2.0 / 3.0) * PI * density * epsilon * sigma.powi(3);
     let sr = sigma / d;
     let sr3 = sr * sr * sr;
     let sr9 = sr3 * sr3 * sr3;
@@ -103,7 +105,11 @@ pub fn evaluate_z_walls_93(
     let mut virial = [[0.0; 3]; 3];
 
     for (i, (r, p)) in positions.iter().zip(atom_params).enumerate() {
-        let (u_cut, _) = wall_93_raw(cfg.cutoff_nm, p.sigma, p.epsilon, cfg.density_nm3);
+        let u_cut = if cfg.cutoff_nm.is_finite() {
+            wall_93_raw(cfg.cutoff_nm, p.sigma, p.epsilon, cfg.density_nm3).0
+        } else {
+            0.0
+        };
         for (enabled, dist, sign) in [
             (cfg.enable_bottom, r[2], 1.0_f64),
             (cfg.enable_top, lz - r[2], -1.0_f64),
@@ -116,7 +122,7 @@ pub fn evaluate_z_walls_93(
                     "z-wall safety abort: atom {i} distance {dist:.6} nm < {WALL_HARD_GUARD_NM} nm"
                 ));
             }
-            if dist >= cfg.cutoff_nm {
+            if cfg.cutoff_nm.is_finite() && dist >= cfg.cutoff_nm {
                 continue;
             }
             let (u, f_d) = if cfg.r_linpot_nm > 0.0 && dist < cfg.r_linpot_nm {
