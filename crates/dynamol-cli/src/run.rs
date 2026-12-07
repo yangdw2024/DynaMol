@@ -1,18 +1,27 @@
-//! Unified `dynamol run` and `dynamol resume` CLI commands for full-force-field CPU f64 MD.
+//! Unified `dynamol run` and `dynamol resume` CLI commands for full-force-field CPU f64 & CUDA GPU MD.
 
 use dynamol_core::Modifier;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::bonded::Potential as BondedPot;
+#[cfg(feature = "cuda")]
+use dynamol_cpu::engine::{EnergyBreakdown, EvalResult, RunSummary, SampledFrame, StepRecord};
 use dynamol_cpu::engine::{BondedKind, BondedTerm, FullTopology, RunConfig, run_md};
+#[cfg(feature = "cuda")]
+use dynamol_cpu::ensemble::{KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
 use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 use dynamol_cpu::lincs::BondConstraint;
 use dynamol_cpu::spme::SpmeParams;
+#[cfg(feature = "cuda")]
+use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
+#[cfg(feature = "cuda")]
+use dynamol_cuda::resident::{LincsGpu, Pair14Gpu, ResidentGpuEngine};
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 fn build_full_topology(
     model: &dynamol_io::Model,
@@ -234,6 +243,9 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut evap_z: Option<f64> = None;
     let mut evap_every = 5_u64;
     let mut evap_template = String::from("CF");
+    let mut device = String::from("cpu");
+    let mut gpu_fast = false;
+    let mut nstlist = 10_usize;
 
     let mut i = 0;
     while i < args.len() {
@@ -293,6 +305,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--evap-z" => { evap_z = Some(next(i)?.parse().map_err(|_| "bad --evap-z")?); i += 2; }
             "--evap-every" => { evap_every = next(i)?.parse().map_err(|_| "bad --evap-every")?; i += 2; }
             "--evap-template" => { evap_template = next(i)?.to_string(); i += 2; }
+            "--device" => { device = next(i)?.to_ascii_lowercase(); i += 2; }
+            "--fast" => { gpu_fast = true; i += 1; }
+            "--deterministic" => { gpu_fast = false; i += 1; }
+            "--nstlist" => { nstlist = next(i)?.parse().map_err(|_| "bad --nstlist")?; i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -396,27 +412,71 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         max_mol_charge_residual_e: 1e-4,
     });
 
-    let summary = match (&mut dyn_state_opt, &evap_cfg_opt) {
-        (Some(ds), Some(ecfg)) => run_md(
-            model.gro.cell,
-            positions,
-            velocities,
-            &topo,
-            &cfg,
-            resume_cpt.as_ref(),
-            cpt_out.as_deref().map(Path::new),
-            Some((ds, ecfg, evap_every)),
-        )?,
-        _ => run_md(
-            model.gro.cell,
-            positions,
-            velocities,
-            &topo,
-            &cfg,
-            resume_cpt.as_ref(),
-            cpt_out.as_deref().map(Path::new),
-            None,
-        )?,
+    let t0 = Instant::now();
+    let (summary, peak_vram_bytes): (dynamol_cpu::engine::RunSummary, u64) = match device.as_str() {
+        "cpu" => {
+            let s = match (&mut dyn_state_opt, &evap_cfg_opt) {
+                (Some(ds), Some(ecfg)) => run_md(
+                    model.gro.cell,
+                    positions,
+                    velocities,
+                    &topo,
+                    &cfg,
+                    resume_cpt.as_ref(),
+                    cpt_out.as_deref().map(Path::new),
+                    Some((ds, ecfg, evap_every)),
+                )?,
+                _ => run_md(
+                    model.gro.cell,
+                    positions,
+                    velocities,
+                    &topo,
+                    &cfg,
+                    resume_cpt.as_ref(),
+                    cpt_out.as_deref().map(Path::new),
+                    None,
+                )?,
+            };
+            (s, 0u64)
+        }
+        "cuda" => {
+            #[cfg(feature = "cuda")]
+            {
+                let evap_arg = match (&mut dyn_state_opt, &evap_cfg_opt) {
+                    (Some(ds), Some(ecfg)) => Some((ds, ecfg, evap_every)),
+                    _ => None,
+                };
+                run_md_cuda(
+                    model.gro.cell,
+                    positions,
+                    velocities,
+                    &topo,
+                    &cfg,
+                    resume_cpt.as_ref(),
+                    cpt_out.as_deref().map(Path::new),
+                    evap_arg,
+                    gpu_fast,
+                    nstlist,
+                    print_forces,
+                    traj_out.is_some(),
+                )?
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                let _ = (gpu_fast, nstlist);
+                return Err(
+                    "CUDA execution requires building dynamol-cli with --features cuda".into(),
+                );
+            }
+        }
+        other => return Err(format!("unknown --device {other} (expected cpu or cuda)")),
+    };
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let ms_per_step = if steps > 0 { wall_ms / (steps as f64) } else { 0.0 };
+    let ns_per_day = if ms_per_step > 0.0 {
+        (dt_ps / 1000.0) * (86_400_000.0 / ms_per_step)
+    } else {
+        0.0
     };
 
     if let Some(ref tpath) = traj_out {
@@ -453,6 +513,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
 
     let e = &summary.initial_eval.energies;
     let mut out = json!({
+        "device": device,
+        "gpu_mode": if device == "cuda" { if gpu_fast { "fast-mixed" } else { "deterministic-f64" } } else { "cpu-f64" },
+        "peak_vram_mib": (peak_vram_bytes as f64) / (1024.0 * 1024.0),
+        "wall_ms": wall_ms,
+        "ms_per_step": ms_per_step,
+        "ns_per_day": ns_per_day,
         "atoms_initial": model.gro.atoms.len(),
         "atoms_final": summary.final_positions.len(),
         "atoms": model.gro.atoms.len(),
@@ -495,4 +561,456 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn build_resident_gpu_engine(
+    cell: dynamol_core::Cell,
+    positions: &[dynamol_core::Vec3],
+    velocities: &[dynamol_core::Vec3],
+    topo: &FullTopology,
+    cfg: &RunConfig,
+    fast_mode: bool,
+    nstlist: usize,
+) -> Result<ResidentGpuEngine, String> {
+    let spme = cfg.spme.unwrap_or(SpmeParams {
+        cutoff: cfg.lj_cutoff_nm,
+        ewald_rtol: 1e-5,
+        grid: [32, 32, 32],
+        order: 4,
+        shift: true,
+    });
+    let beta = if cfg.spme.is_some() { spme.beta()? } else { 0.0 };
+    let spme_grid = if cfg.spme.is_some() {
+        spme.grid
+    } else {
+        [8, 8, 8]
+    };
+
+    let atom_types_i32: Vec<i32> = topo.atom_type_ids.iter().map(|&t| t as i32).collect();
+    let type_sig: Vec<f64> = topo.atom_types.iter().map(|t| t.sigma).collect();
+    let type_eps: Vec<f64> = topo.atom_types.iter().map(|t| t.epsilon).collect();
+    let wall_sig: Vec<f64> = topo.wall_params.iter().map(|w| w.sigma).collect();
+    let wall_eps: Vec<f64> = topo.wall_params.iter().map(|w| w.epsilon).collect();
+
+    let mut excl_off = Vec::with_capacity(topo.exclusions.len() + 1);
+    let mut excl_idx = Vec::new();
+    excl_off.push(0i32);
+    for row in &topo.exclusions {
+        for &j in row {
+            excl_idx.push(j as i32);
+        }
+        excl_off.push(excl_idx.len() as i32);
+    }
+
+    let mut bonds = Vec::new();
+    let mut angles = Vec::new();
+    let mut dihedrals = Vec::new();
+    for term in &topo.bonded {
+        match term.potential {
+            BondedPot::Bond { length_nm, k } => bonds.push(BondGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                r0: length_nm,
+                k,
+            }),
+            BondedPot::Angle { radians, k } => angles.push(AngleGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                theta0: radians,
+                k_theta: k,
+            }),
+            BondedPot::Periodic {
+                phase_radians,
+                k,
+                multiplicity,
+            } => dihedrals.push(DihedralGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                l: term.atoms[3] as i32,
+                phi0: phase_radians,
+                k_phi: k,
+                mult: multiplicity as i32,
+            }),
+        }
+    }
+
+    let mut pairs_14 = Vec::with_capacity(topo.lj_pairs.len());
+    for p in &topo.lj_pairs {
+        let (a, b) = if p.atoms[0] < p.atoms[1] {
+            (p.atoms[0], p.atoms[1])
+        } else {
+            (p.atoms[1], p.atoms[0])
+        };
+        let fudge_qq = topo.coul_14_scales.get(&(a, b)).copied().unwrap_or(0.0);
+        pairs_14.push(Pair14Gpu {
+            i: a as i32,
+            j: b as i32,
+            sigma: p.parameters.sigma,
+            epsilon: p.parameters.epsilon,
+            fudge_qq,
+        });
+    }
+
+    let lincs: Vec<LincsGpu> = if cfg.use_lincs {
+        topo.constraints
+            .iter()
+            .map(|c| LincsGpu {
+                i: c.i as i32,
+                j: c.j as i32,
+                length: c.length,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (enable_walls, wall_rho, wall_r_linpot) = match cfg.z_walls {
+        Some(w) => (true, w.density_nm3, w.r_linpot_nm),
+        None => (false, 0.0, 0.0),
+    };
+
+    ResidentGpuEngine::new(
+        positions,
+        velocities,
+        &topo.masses,
+        &topo.charges,
+        &atom_types_i32,
+        &type_sig,
+        &type_eps,
+        &wall_sig,
+        &wall_eps,
+        &excl_off,
+        &excl_idx,
+        &bonds,
+        &angles,
+        &dihedrals,
+        &pairs_14,
+        &lincs,
+        cell,
+        cfg.lj_cutoff_nm,
+        beta,
+        spme_grid,
+        cfg.ewald_zfac,
+        cfg.enable_3dc,
+        enable_walls,
+        wall_rho,
+        wall_r_linpot,
+        fast_mode,
+        nstlist.max(1),
+    )
+}
+
+#[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
+fn run_md_cuda(
+    mut cell: dynamol_core::Cell,
+    mut positions: Vec<dynamol_core::Vec3>,
+    mut velocities: Vec<dynamol_core::Vec3>,
+    topo: &FullTopology,
+    cfg: &RunConfig,
+    resume_from: Option<&Checkpoint>,
+    checkpoint_out: Option<&Path>,
+    mut evaporation: Option<(&mut DynamicSystemState, &EvaporationConfig, u64)>,
+    fast_mode: bool,
+    nstlist: usize,
+    read_initial_forces: bool,
+    record_frames: bool,
+) -> Result<(RunSummary, u64), String> {
+    let mut step_offset = 0u64;
+    let mut time_ps = 0.0f64;
+    let mut rng = RngState::from_seed(cfg.rng_seed);
+    let mut bath_energy_kj = 0.0f64;
+
+    if let Some(cpt) = resume_from {
+        if cpt.positions.len() != positions.len() || cpt.velocities.len() != velocities.len() {
+            return Err("checkpoint atom count mismatch".into());
+        }
+        cell = cpt.cell;
+        positions = cpt.positions.clone();
+        velocities = cpt.velocities.clone();
+        rng = cpt.rng;
+        step_offset = cpt.step;
+        time_ps = cpt.time_ps;
+        bath_energy_kj = cpt.bath_energy_kj;
+    }
+
+    let mut active_topo = topo.clone();
+    let mut eng = build_resident_gpu_engine(
+        cell,
+        &positions,
+        &velocities,
+        &active_topo,
+        cfg,
+        fast_mode,
+        nstlist,
+    )?;
+
+    let mut peak_vram = 0u64;
+    let (e0, vram0) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0)?;
+    peak_vram = peak_vram.max(vram0);
+
+    let initial_forces = if read_initial_forces {
+        eng.get_forces()?
+    } else {
+        Vec::new()
+    };
+
+    let initial_eval = EvalResult {
+        energies: EnergyBreakdown {
+            bond: e0.bond,
+            angle: e0.angle,
+            proper_dih: e0.dihedral,
+            improper_dih: 0.0,
+            lj_sr: e0.lj_sr,
+            lj_14: e0.lj_14,
+            coul_direct: e0.coul_sr,
+            coul_recip: e0.coul_recip,
+            coul_self: e0.coul_self,
+            coul_excl: e0.coul_excl_14,
+            coul_14: 0.0,
+            slab_3dc: e0.slab_3dc,
+            z_walls: e0.z_walls,
+        },
+        forces: initial_forces,
+        virial: [[0.0; 3]; 3],
+    };
+
+    let mut last_ke: f64 = velocities
+        .iter()
+        .zip(&active_topo.masses)
+        .map(|(v, &m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
+        .sum();
+    let mut dof = (3 * active_topo.masses.len())
+        .saturating_sub(if cfg.use_lincs {
+            active_topo.constraints.len()
+        } else {
+            0
+        })
+        .max(1);
+
+    let mut trajectory = Vec::new();
+    let mut sampled_frames = Vec::new();
+    let mut evaporation_events = Vec::new();
+    let mut cur_topo_version = evaporation
+        .as_ref()
+        .map_or(0, |(ds, _, _)| ds.topology_version);
+
+    let push_record = |traj: &mut Vec<StepRecord>,
+                       step: u64,
+                       t_ps: f64,
+                       pe: f64,
+                       ke: f64,
+                       cur_dof: usize,
+                       c: dynamol_core::Cell| {
+        let temp_k = 2.0 * ke / (cur_dof as f64 * KB);
+        let vol = c.diagonal[0] * c.diagonal[1] * c.diagonal[2];
+        let p_bar = (2.0 * ke / (3.0 * vol)) * KJ_MOL_NM3_TO_BAR;
+        traj.push(StepRecord {
+            step,
+            time_ps: t_ps,
+            potential_kj: pe,
+            kinetic_kj: ke,
+            total_kj: pe + ke,
+            temperature_k: temp_k,
+            pressure_bar: p_bar,
+            box_diag: c.diagonal,
+        });
+    };
+
+    push_record(
+        &mut trajectory,
+        step_offset,
+        time_ps,
+        e0.total_potential(),
+        last_ke,
+        dof,
+        cell,
+    );
+    if record_frames {
+        sampled_frames.push(SampledFrame {
+            topology_version: cur_topo_version,
+            step: step_offset,
+            time_ps,
+            cell,
+            positions: positions.clone(),
+        });
+    }
+
+    for s in 1..=cfg.steps {
+        // Compute V-rescale factor on host from current kinetic energy & deterministic RNG
+        let v_scale = if let Some(t_ref) = cfg.temp_ref_k {
+            if last_ke > 0.0 {
+                let nf = dof as f64;
+                let k_bar = 0.5 * nf * KB * t_ref;
+                let c = (-cfg.dt_ps / cfg.tau_t_ps).exp();
+                let r = rng.normal();
+                let sum_sq = if dof > 1 {
+                    2.0 * rng.gamma(0.5 * (nf - 1.0))
+                } else {
+                    0.0
+                };
+                let k_new = (last_ke
+                    + (1.0 - c) * ((k_bar / nf) * (r * r + sum_sq) - last_ke)
+                    + 2.0 * r * (c * (1.0 - c) * k_bar * last_ke / nf).sqrt())
+                .max(1e-30);
+                bath_energy_kj += last_ke - k_new;
+                (k_new / last_ke).sqrt()
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+
+        // Compute semi-isotropic XY C-rescale factor on host
+        let mu_xy = if let Some(p_ref) = cfg.pressure_bar {
+            let t_ref = cfg.temp_ref_k.unwrap_or(300.0);
+            let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+            let p_inst = (2.0 * last_ke / (3.0 * vol)) * KJ_MOL_NM3_TO_BAR;
+            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
+            let denom = match cfg.barostat_mode {
+                BarostatMode::Isotropic => 3.0,
+                BarostatMode::SemiIsotropicXyOnly => 2.0,
+            };
+            let drift = -(cfg.compressibility_bar_inv * cfg.dt_ps / (denom * cfg.tau_p_ps))
+                * (p_ref - p_inst);
+            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * cfg.dt_ps
+                / (vol * cfg.tau_p_ps))
+                .sqrt()
+                * rng.normal()
+                / denom;
+            (drift + noise).clamp(-0.05, 0.05).exp()
+        } else {
+            1.0
+        };
+
+        let (es, vram_s) = eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy)?;
+        peak_vram = peak_vram.max(vram_s);
+        last_ke = es.kinetic_kj;
+        if (mu_xy - 1.0).abs() > 0.0 {
+            cell.diagonal[0] *= mu_xy;
+            cell.diagonal[1] *= mu_xy;
+            cell.tilt[0] *= mu_xy;
+            cell.tilt[1] *= mu_xy;
+            cell.tilt[2] *= mu_xy;
+        }
+        time_ps += cfg.dt_ps;
+        let abs_step = step_offset + s;
+
+        // Live mid-loop GPU M4 solvent evaporation + GPU hot-rebuild
+        if let Some((ref mut dyn_state, evap_cfg, evap_every)) = evaporation
+            && evap_every > 0
+            && s.is_multiple_of(evap_every)
+        {
+            let (cur_pos, cur_vel, cur_cell) = eng.get_state()?;
+            cell = cur_cell;
+            dyn_state.positions.clone_from(&cur_pos);
+            dyn_state.velocities.clone_from(&cur_vel);
+            let prev_stable = dyn_state.compact_to_stable.clone();
+            if let Some(ev) = dyn_state.try_evaporate_step(abs_step, time_ps, evap_cfg)? {
+                let surviving: HashSet<u64> =
+                    dyn_state.compact_to_stable.iter().copied().collect();
+                let kept_old: Vec<usize> = prev_stable
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, sid)| surviving.contains(sid))
+                    .map(|(idx, _)| idx)
+                    .collect();
+                active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
+                positions = dyn_state.positions.clone();
+                velocities = dyn_state.velocities.clone();
+                dof = (3 * active_topo.masses.len())
+                    .saturating_sub(if cfg.use_lincs {
+                        active_topo.constraints.len()
+                    } else {
+                        0
+                    })
+                    .max(1);
+                last_ke = velocities
+                    .iter()
+                    .zip(&active_topo.masses)
+                    .map(|(v, &m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
+                    .sum();
+                cur_topo_version = ev.to_version;
+                evaporation_events.push(ev);
+                // Hot-rebuild GPU resident engine on surviving topology
+                drop(eng);
+                eng = build_resident_gpu_engine(
+                    cell,
+                    &positions,
+                    &velocities,
+                    &active_topo,
+                    cfg,
+                    fast_mode,
+                    nstlist,
+                )?;
+            }
+        }
+
+        if cfg.stride > 0 && (s.is_multiple_of(cfg.stride) || s == cfg.steps) {
+            push_record(
+                &mut trajectory,
+                abs_step,
+                time_ps,
+                es.total_potential(),
+                last_ke,
+                dof,
+                cell,
+            );
+            if record_frames {
+                let (fr_pos, _, fr_cell) = eng.get_state()?;
+                cell = fr_cell;
+                sampled_frames.push(SampledFrame {
+                    topology_version: cur_topo_version,
+                    step: abs_step,
+                    time_ps,
+                    cell,
+                    positions: fr_pos,
+                });
+            }
+        }
+    }
+
+    let (final_positions, final_velocities, final_cell) = eng.get_state()?;
+    let final_step = step_offset + cfg.steps;
+    if let Some(path) = checkpoint_out {
+        let cpt = Checkpoint {
+            schema_version: 1,
+            step: final_step,
+            time_ps,
+            cell: final_cell,
+            positions: final_positions.clone(),
+            velocities: final_velocities.clone(),
+            rng,
+            bath_energy_kj,
+        };
+        cpt.save_atomic(path)?;
+    }
+
+    let final_segment_counts = evaporation
+        .as_ref()
+        .map(|(ds, _, _)| ds.segment_counts.clone())
+        .unwrap_or_default();
+
+    Ok((
+        RunSummary {
+            final_step,
+            final_time_ps: time_ps,
+            final_topology_version: cur_topo_version,
+            final_cell,
+            final_positions,
+            final_velocities,
+            final_rng: rng,
+            bath_energy_kj,
+            initial_eval,
+            trajectory,
+            sampled_frames,
+            evaporation_events,
+            final_segment_counts,
+        },
+        peak_vram,
+    ))
 }

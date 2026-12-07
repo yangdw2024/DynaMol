@@ -1060,6 +1060,23 @@ int dynamol_cuda_resident_get_forces(void* ptr, double* h_forces_out) {
     return static_cast<int>(cudaMemcpy(h_forces_out, h->d_forces, sizeof(double) * 3 * h->n_atoms, cudaMemcpyDeviceToHost));
 }
 
+int dynamol_cuda_resident_get_state(void* ptr, double* h_pos_out, double* h_vel_out, double* h_cell_out) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    cudaError_t st = cudaMemcpy(h_pos_out, h->d_pos, sizeof(double) * 3 * h->n_atoms, cudaMemcpyDeviceToHost);
+    if (st != cudaSuccess) return static_cast<int>(st);
+    st = cudaMemcpy(h_vel_out, h->d_vel, sizeof(double) * 3 * h->n_atoms, cudaMemcpyDeviceToHost);
+    if (st != cudaSuccess) return static_cast<int>(st);
+    if (h_cell_out) {
+        h_cell_out[0] = h->cell.ax;
+        h_cell_out[1] = h->cell.by;
+        h_cell_out[2] = h->cell.cz;
+        h_cell_out[3] = h->cell.bx;
+        h_cell_out[4] = h->cell.cx;
+        h_cell_out[5] = h->cell.cy;
+    }
+    return 0;
+}
+
 void dynamol_cuda_resident_destroy(void* ptr) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     if (!h) return;

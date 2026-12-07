@@ -1,5 +1,6 @@
 mod analyze;
 mod bonded;
+mod export;
 mod inspect;
 #[cfg(feature = "cuda")]
 mod minimize;
@@ -13,6 +14,9 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "analyze") {
         return analyze::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "export") {
+        return export::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "run") {
         return run::run_cli(false, &args[1..]);

@@ -112,6 +112,13 @@ unsafe extern "C" {
 
     fn dynamol_cuda_resident_get_forces(ptr: *mut c_void, h_forces_out: *mut f64) -> i32;
 
+    fn dynamol_cuda_resident_get_state(
+        ptr: *mut c_void,
+        h_pos_out: *mut f64,
+        h_vel_out: *mut f64,
+        h_cell_out: *mut f64,
+    ) -> i32;
+
     fn dynamol_cuda_resident_destroy(ptr: *mut c_void);
 }
 
@@ -273,6 +280,32 @@ impl ResidentGpuEngine {
             return Err(format!("CUDA force readback failed with status {st}"));
         }
         Ok(flat.as_chunks::<3>().0.to_vec())
+    }
+
+    pub fn get_state(&self) -> Result<(Vec<Vec3>, Vec<Vec3>, Cell), String> {
+        let mut pos_flat = vec![0.0f64; self.n_atoms * 3];
+        let mut vel_flat = vec![0.0f64; self.n_atoms * 3];
+        let mut c = [0.0f64; 6];
+        let st = unsafe {
+            dynamol_cuda_resident_get_state(
+                self.ptr,
+                pos_flat.as_mut_ptr(),
+                vel_flat.as_mut_ptr(),
+                c.as_mut_ptr(),
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA state readback failed with status {st}"));
+        }
+        let cell = Cell {
+            diagonal: [c[0], c[1], c[2]],
+            tilt: [c[3], c[4], c[5]],
+        };
+        Ok((
+            pos_flat.as_chunks::<3>().0.to_vec(),
+            vel_flat.as_chunks::<3>().0.to_vec(),
+            cell,
+        ))
     }
 }
 
