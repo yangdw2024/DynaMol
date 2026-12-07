@@ -2,7 +2,7 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.2 8×8 Cluster GPU & Binary/Ternary OPV Morphology)
+## Core Capabilities (v1.3 Workflow Automation, 53+ ns/day Dual-Stream R2C GPU & Origin CSV)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
   - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
@@ -13,9 +13,10 @@
   - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
 - **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
   - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
-  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` half-list 8×8 spatial cluster tiling + 64-bit exclusion bitmask + precomputed LJ table + coalesced cluster forces, or `--deterministic` pure `f64`) with persistent `cuFFT` SPME, `3dc`, dual 9-3 Z-walls, GPU LINCS, exact full-virial GPU V-rescale/C-rescale, and live mid-loop M4 evaporation + hot-rebuild (verified on 1,025-atom charged OPV film against `gmx_d` to `7.24e-7 kJ/mol` energy / `1.23e-11 kJ/mol` GPU-CPU virial, and 158,023-atom OPV film at **`36.16 ns/day @ 2 fs`** within **`1.46 GiB`** board VRAM).
-- **Binary Trajectory, Visualization Export & Binary/Ternary OPV Analysis (`dynamol-io`, `dynamol-cli`)**:
-  - Topology-versioned `.dmtj` binary trajectories, `dynamol export` (multi-version `.gro` / `.pdb` frames for MolNova / VMD), and `dynamol analyze --top` (per-template vertical density $\rho_i(z)$, inter-template interface contacts & ternary partner enrichment, $\pi$-$\pi$ stacking RDF peak, conjugated-plane `face-on`/`edge-on` & Herman's $P_2$ orientation, and multi-frame time series).
+  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` half-list 8×8 spatial cluster tiling + 64-bit exclusion bitmask + precomputed LJ table + Real-to-Complex `CUFFT_R2C/C2R` SPME overlapped on dual CUDA streams + `nstcouple` pipelined bursts, or `--deterministic` pure `f64`) with `3dc`, dual 9-3 Z-walls, GPU LINCS, GPU steepest-descent minimization, exact full-virial GPU V-rescale/C-rescale, linear temperature annealing, and live mid-loop M4 evaporation + hot-rebuild (verified on 1,015–1,025-atom post-anneal OPV film against `gmx_d` to `6.23e-7 kJ/mol` energy / `4.08e-3 kJ/mol` virial, and 158,023-atom OPV film at **`53.09 ns/day @ 2 fs`** within **`1.47 GiB`** board VRAM).
+- **Workflow Orchestrator, Compressed Trajectories & Scientific Export (`dynamol-io`, `dynamol-cli`)**:
+  - `dynamol workflow <plan.json> [--resume]`: declarative multi-stage MD pipelines (`minimize → NVT → NPT → M4 evaporation → multi-segment thermal annealing`) with per-stage atomic checkpoints, crash resume, and JSON/Markdown reports.
+  - Topology-versioned `.dmtj` v1 & quantized v2 compressed trajectories (`--traj-compressed`, 50% smaller, 4× finer than XTC), `dynamol export` (multi-version `.gro` / `.pdb` for MolNova / VMD), and `dynamol analyze --top --csv-dir` (per-template $\rho_i(z)$, inter-template contacts & ternary partner enrichment, $\pi$-$\pi$ RDF peak, conjugated-plane `face-on`/`edge-on` & Herman's $P_2$, plus Origin/DoubaoPlot CSV tables).
 
 ## Quickstart
 
@@ -46,11 +47,14 @@ cargo run --release -p dynamol-cli --features cuda -- run \
   --evap-z 4.8 --evap-template CF \
   --traj-out evap.dmtj --checkpoint-out state.cpt
 
+# Run a declarative multi-stage OPV workflow (minimize -> NVT -> NPT -> evaporation -> annealing) with crash resume
+cargo run --release -p dynamol-cli --features cuda -- workflow plan.json --resume
+
 # Export multi-version binary trajectory to .gro / .pdb for MolNova or VMD
 cargo run --release -p dynamol-cli -- export evap.dmtj --out vis_film --format pdb --gro frame.gro --top system.top
 
-# Analyze binary trajectory (per-template Z-density profile, D-A contacts, RDF & pi-pi peak)
-cargo run --release -p dynamol-cli -- analyze evap.dmtj --top system.top --z-bins 20 --rdf-rmax 1.2 --rdf-bins 60
+# Analyze binary trajectory & export Origin / DoubaoPlot CSV tables
+cargo run --release -p dynamol-cli -- analyze evap.dmtj --top system.top --z-bins 20 --rdf-rmax 1.2 --rdf-bins 60 --csv-dir origin_csv
 ```
 
 ## Scientific Governance & Verification

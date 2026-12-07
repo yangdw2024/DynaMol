@@ -316,11 +316,27 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
     let ns_per_day_2fs = (86400.0e3 / ms_per_step) * 2.0e-6;
     let peak_vram_mib = (peak_vram as f64) / (1024.0 * 1024.0);
     println!(
-        "Atoms={full_n} (LINCS H-bonds={full_lincs}) | {n_meas} mixed fast steps in {elapsed_ms:.1} ms => {ms_per_step:.2} ms/step ({ns_per_day_2fs:.2} ns/day @ 2 fs)"
+        "Atoms={full_n} (LINCS H-bonds={full_lincs}) | {n_meas} synced fast steps in {elapsed_ms:.1} ms => {ms_per_step:.2} ms/step ({ns_per_day_2fs:.2} ns/day @ 2 fs)"
+    );
+    // Also measure 60 steady-state steps in GROMACS-style nstcouple=10 pipelined bursts (6 x 10 steps)
+    let t_b0 = Instant::now();
+    for _ in 0..6 {
+        let (e, vram) = full_eng.run_burst(10, 0.001, 0.995, 1.0)?;
+        last_e = e.total_potential();
+        if !last_e.is_finite() {
+            return Err("non-finite energy during 158k burst steady-state".into());
+        }
+        peak_vram = peak_vram.max(vram);
+    }
+    let burst_ms = t_b0.elapsed().as_secs_f64() * 1e3;
+    let burst_ms_per_step = burst_ms / 60.0;
+    let burst_ns_per_day = (86400.0e3 / burst_ms_per_step) * 2.0e-6;
+    println!(
+        "Atoms={full_n} | 60 burst (nstcouple=10) fast steps in {burst_ms:.1} ms => {burst_ms_per_step:.2} ms/step ({burst_ns_per_day:.2} ns/day @ 2 fs)"
     );
     println!(
         "Peak Board VRAM = {peak_vram_mib:.1} MiB / 8151 MiB | Speedup vs f64 (637.27 ms/step) = {:.1}x | Final U_pot = {last_e:.4e} kJ/mol",
-        637.27 / ms_per_step
+        637.27 / burst_ms_per_step
     );
     println!("ROUND2_PRODUCTION_GPU_BENCH_PASS");
     Ok(())

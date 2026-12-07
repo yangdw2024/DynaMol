@@ -8,10 +8,14 @@ mod molecular;
 mod molecular_nve;
 mod nve;
 mod run;
+mod workflow;
 use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "workflow") {
+        return workflow::run(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "analyze") {
         return analyze::run(&args[1..]);
     }

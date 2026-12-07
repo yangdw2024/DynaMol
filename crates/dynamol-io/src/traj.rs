@@ -1,5 +1,8 @@
-//! Compact binary trajectory format (`DMTJ` v1) supporting topology-versioned segments
-//! for M4 solvent evaporation and M5 OPV structural analysis.
+//! Compact binary trajectory format (`DMTJ` v1 & v2) supporting topology-versioned segments
+//! for M4 solvent evaporation and OPV thin-film structural analysis.
+//! - v1: full `f32` coordinates (12 bytes/atom)
+//! - v2: per-frame bounding-box `u16` quantized coordinates (6 bytes/atom, 50% smaller than v1,
+//!   ~0.00023 nm resolution on a 15 nm box — 4x finer than GROMACS XTC default 0.001 nm).
 
 use dynamol_core::{Cell, Vec3};
 use std::fs::File;
@@ -7,7 +10,8 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"DMTJ";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_V1: u32 = 1;
+const FORMAT_V2_QUANT16: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct TrajFrame {
@@ -20,16 +24,25 @@ pub struct TrajFrame {
 
 pub struct TrajWriter {
     w: BufWriter<File>,
+    version: u32,
 }
 
 impl TrajWriter {
     pub fn create(path: &Path) -> Result<Self, String> {
+        Self::create_with_version(path, FORMAT_V1)
+    }
+
+    pub fn create_compressed(path: &Path) -> Result<Self, String> {
+        Self::create_with_version(path, FORMAT_V2_QUANT16)
+    }
+
+    fn create_with_version(path: &Path, version: u32) -> Result<Self, String> {
         let f = File::create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
         let mut w = BufWriter::new(f);
         w.write_all(MAGIC).map_err(|e| e.to_string())?;
-        w.write_all(&FORMAT_VERSION.to_le_bytes())
+        w.write_all(&version.to_le_bytes())
             .map_err(|e| e.to_string())?;
-        Ok(Self { w })
+        Ok(Self { w, version })
     }
 
     pub fn write_frame(&mut self, frame: &TrajFrame) -> Result<(), String> {
@@ -51,11 +64,49 @@ impl TrajWriter {
         self.w
             .write_all(&n.to_le_bytes())
             .map_err(|e| e.to_string())?;
-        for p in &frame.positions {
-            for &coord in p {
+        if self.version == FORMAT_V2_QUANT16 {
+            let mut min_c = [f64::INFINITY; 3];
+            let mut max_c = [f64::NEG_INFINITY; 3];
+            for p in &frame.positions {
+                for a in 0..3 {
+                    if p[a] < min_c[a] {
+                        min_c[a] = p[a];
+                    }
+                    if p[a] > max_c[a] {
+                        max_c[a] = p[a];
+                    }
+                }
+            }
+            if frame.positions.is_empty() {
+                min_c = [0.0; 3];
+                max_c = [0.0; 3];
+            }
+            let mut span = [0.0f64; 3];
+            for a in 0..3 {
+                span[a] = (max_c[a] - min_c[a]).max(1e-9);
                 self.w
-                    .write_all(&(coord as f32).to_le_bytes())
+                    .write_all(&(min_c[a] as f32).to_le_bytes())
                     .map_err(|e| e.to_string())?;
+                self.w
+                    .write_all(&(span[a] as f32).to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+            }
+            for p in &frame.positions {
+                for a in 0..3 {
+                    let norm = ((p[a] - min_c[a]) / span[a]).clamp(0.0, 1.0);
+                    let q = (norm * 65535.0).round() as u16;
+                    self.w
+                        .write_all(&q.to_le_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        } else {
+            for p in &frame.positions {
+                for &coord in p {
+                    self.w
+                        .write_all(&(coord as f32).to_le_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
         Ok(())
@@ -78,7 +129,7 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
     let mut u32_buf = [0u8; 4];
     r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
     let ver = u32::from_le_bytes(u32_buf);
-    if ver != FORMAT_VERSION {
+    if ver != FORMAT_V1 && ver != FORMAT_V2_QUANT16 {
         return Err(format!("unsupported DMTJ version {ver}"));
     }
 
@@ -108,14 +159,36 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
         r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
         let n = u32::from_le_bytes(u32_buf) as usize;
         let mut positions = Vec::with_capacity(n);
-        let mut f32_buf = [0u8; 4];
-        for _ in 0..n {
-            let mut p = [0.0f64; 3];
-            for coord in &mut p {
+        if ver == FORMAT_V2_QUANT16 {
+            let mut min_c = [0.0f64; 3];
+            let mut span = [0.0f64; 3];
+            let mut f32_buf = [0u8; 4];
+            for a in 0..3 {
                 r.read_exact(&mut f32_buf).map_err(|e| e.to_string())?;
-                *coord = f32::from_le_bytes(f32_buf) as f64;
+                min_c[a] = f32::from_le_bytes(f32_buf) as f64;
+                r.read_exact(&mut f32_buf).map_err(|e| e.to_string())?;
+                span[a] = f32::from_le_bytes(f32_buf) as f64;
             }
-            positions.push(p);
+            let mut u16_buf = [0u8; 2];
+            for _ in 0..n {
+                let mut p = [0.0f64; 3];
+                for a in 0..3 {
+                    r.read_exact(&mut u16_buf).map_err(|e| e.to_string())?;
+                    let q = u16::from_le_bytes(u16_buf) as f64;
+                    p[a] = min_c[a] + (q / 65535.0) * span[a];
+                }
+                positions.push(p);
+            }
+        } else {
+            let mut f32_buf = [0u8; 4];
+            for _ in 0..n {
+                let mut p = [0.0f64; 3];
+                for coord in &mut p {
+                    r.read_exact(&mut f32_buf).map_err(|e| e.to_string())?;
+                    *coord = f32::from_le_bytes(f32_buf) as f64;
+                }
+                positions.push(p);
+            }
         }
         frames.push(TrajFrame {
             topology_version,
@@ -165,5 +238,49 @@ mod tests {
         assert_eq!(loaded[1].topology_version, 1);
         assert_eq!(loaded[1].positions.len(), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dmtj_v2_compressed_halves_size_with_sub_angstrom_precision() {
+        let p_v1 = std::env::temp_dir().join("dynamol_test_cmp_v1.dmtj");
+        let p_v2 = std::env::temp_dir().join("dynamol_test_cmp_v2.dmtj");
+        let pos: Vec<Vec3> = (0..2000)
+            .map(|i| {
+                let f = i as f64;
+                [(f * 0.0051) % 10.0, (f * 0.0073) % 10.0, (f * 0.0097) % 12.0]
+            })
+            .collect();
+        let frame = TrajFrame {
+            topology_version: 0,
+            step: 100,
+            time_ps: 0.2,
+            cell: Cell {
+                diagonal: [10.0, 10.0, 12.0],
+                tilt: [0.0; 3],
+            },
+            positions: pos.clone(),
+        };
+        {
+            let mut w1 = TrajWriter::create(&p_v1).unwrap();
+            w1.write_frame(&frame).unwrap();
+            w1.flush().unwrap();
+            let mut w2 = TrajWriter::create_compressed(&p_v2).unwrap();
+            w2.write_frame(&frame).unwrap();
+            w2.flush().unwrap();
+        }
+        let sz1 = std::fs::metadata(&p_v1).unwrap().len();
+        let sz2 = std::fs::metadata(&p_v2).unwrap().len();
+        assert!(sz2 * 100 <= sz1 * 52, "expected ~50% size: v1={sz1}, v2={sz2}");
+        let loaded = read_trajectory(&p_v2).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let max_err = loaded[0]
+            .positions
+            .iter()
+            .zip(&pos)
+            .flat_map(|(a, b)| [(a[0] - b[0]).abs(), (a[1] - b[1]).abs(), (a[2] - b[2]).abs()])
+            .fold(0.0f64, f64::max);
+        assert!(max_err < 2e-4, "max quantization error too large: {max_err}");
+        let _ = std::fs::remove_file(&p_v1);
+        let _ = std::fs::remove_file(&p_v2);
     }
 }

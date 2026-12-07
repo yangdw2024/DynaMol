@@ -10,6 +10,8 @@ use dynamol_io::traj::read_trajectory;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 struct MolSpan {
@@ -116,7 +118,7 @@ fn mol_plane_normal_cos_theta(positions: &[[f64; 3]], span: &MolSpan, box_diag: 
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--top <system.top>]"
+            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--top <system.top>] [--csv-dir <dir>]"
                 .into(),
         );
     }
@@ -125,6 +127,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut rdf_rmax = 1.2f64;
     let mut rdf_bins = 60usize;
     let mut top_path: Option<PathBuf> = None;
+    let mut csv_dir: Option<PathBuf> = None;
     let mut i = 1;
     while i < args.len() {
         let next = |idx: usize| -> Result<&str, String> {
@@ -147,6 +150,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--csv-dir" => {
+                csv_dir = Some(PathBuf::from(next(i)?));
                 i += 2;
             }
             other => return Err(format!("unknown flag {other}")),
@@ -445,10 +452,120 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    if let Some(ref cdir) = csv_dir {
+        fs::create_dir_all(cdir).map_err(|e| format!("create {}: {e}", cdir.display()))?;
+        let tmpl_names: Vec<String> = z_by_tmpl.keys().cloned().collect();
+
+        // 1. rho_z.csv (Origin / DoubaoPlot friendly columns: z_center_nm, total_nm3, <tmpl>_nm3...)
+        {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("rho_z.csv")).map_err(|e| e.to_string())?,
+            );
+            write!(w, "z_center_nm,total_density_nm3").map_err(|e| e.to_string())?;
+            for tn in &tmpl_names {
+                write!(w, ",{tn}_density_nm3").map_err(|e| e.to_string())?;
+            }
+            writeln!(w).map_err(|e| e.to_string())?;
+            let tf = tmpl_frames.max(1) as f64;
+            for (k, &c) in z_counts.iter().enumerate() {
+                write!(w, "{:.6},{:.8}", (k as f64 + 0.5) * dz, c / nf)
+                    .map_err(|e| e.to_string())?;
+                for tn in &tmpl_names {
+                    let v = z_by_tmpl.get(tn).map_or(0.0, |b| b[k] / tf);
+                    write!(w, ",{v:.8}").map_err(|e| e.to_string())?;
+                }
+                writeln!(w).map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 2. rdf.csv
+        {
+            let mut w =
+                BufWriter::new(File::create(cdir.join("rdf.csv")).map_err(|e| e.to_string())?);
+            writeln!(w, "r_center_nm,g_r").map_err(|e| e.to_string())?;
+            for (k, &c) in rdf_counts.iter().enumerate() {
+                let r_lo = (k as f64) * dr;
+                let r_hi = ((k + 1) as f64) * dr;
+                let r_mid = 0.5 * (r_lo + r_hi);
+                let shell_vol = (4.0 / 3.0) * PI * (r_hi.powi(3) - r_lo.powi(3));
+                let g_r = if mean_n > 0.0 && mean_rho > 0.0 {
+                    (c / nf) / (mean_n * mean_rho * shell_vol)
+                } else {
+                    0.0
+                };
+                writeln!(w, "{r_mid:.6},{g_r:.8}").map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 3. orientation_p2.csv
+        {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("orientation_p2.csv")).map_err(|e| e.to_string())?,
+            );
+            writeln!(
+                w,
+                "template,samples,face_on_frac,tilted_frac,edge_on_frac,hermans_p2,mean_z_nm,std_z_nm"
+            )
+            .map_err(|e| e.to_string())?;
+            for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
+                let cf = cnt.max(1) as f64;
+                let p2 = 0.5 * (3.0 * (sum_c2 / cf) - 1.0);
+                let (mz, sz) = z_stats_by_tmpl.get(tname).map_or((0.0, 0.0), |&(s1, s2, n_z, _)| {
+                    let nf_z = n_z.max(1) as f64;
+                    let m = s1 / nf_z;
+                    (m, ((s2 / nf_z) - m * m).max(0.0).sqrt())
+                });
+                writeln!(
+                    w,
+                    "{tname},{cnt},{:.6},{:.6},{:.6},{p2:.6},{mz:.6},{sz:.6}",
+                    (face as f64) / cf,
+                    (tilt as f64) / cf,
+                    (edge as f64) / cf
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 4. time_series.csv
+        {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("time_series.csv")).map_err(|e| e.to_string())?,
+            );
+            let pair_keys: Vec<String> = inter_contacts.keys().cloned().collect();
+            write!(w, "step,time_ps,topology_version,atoms,box_x_nm,box_y_nm,box_z_nm")
+                .map_err(|e| e.to_string())?;
+            for pk in &pair_keys {
+                write!(w, ",contacts_{pk}").map_err(|e| e.to_string())?;
+            }
+            writeln!(w).map_err(|e| e.to_string())?;
+            for ts in &time_series {
+                let step = ts["step"].as_u64().unwrap_or(0);
+                let time_ps = ts["time_ps"].as_f64().unwrap_or(0.0);
+                let tv = ts["topology_version"].as_u64().unwrap_or(0);
+                let atoms = ts["atoms"].as_u64().unwrap_or(0);
+                let bx = ts["box_diag_nm"][0].as_f64().unwrap_or(0.0);
+                let by = ts["box_diag_nm"][1].as_f64().unwrap_or(0.0);
+                let bz = ts["box_diag_nm"][2].as_f64().unwrap_or(0.0);
+                write!(w, "{step},{time_ps:.6},{tv},{atoms},{bx:.6},{by:.6},{bz:.6}")
+                    .map_err(|e| e.to_string())?;
+                for pk in &pair_keys {
+                    let v = ts["inter_template_contacts"][pk].as_u64().unwrap_or(0);
+                    write!(w, ",{v}").map_err(|e| e.to_string())?;
+                }
+                writeln!(w).map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+    }
+
     let topo_versions: Vec<u64> = frames.iter().map(|f| f.topology_version).collect();
     let atom_counts: Vec<usize> = frames.iter().map(|f| f.positions.len()).collect();
     let out = json!({
         "frames": frames.len(),
+        "csv_dir": csv_dir.as_ref().map(|p| p.display().to_string()),
         "topology_versions": topo_versions,
         "atom_counts_per_frame": atom_counts,
         "mean_close_contacts_lt_0_4nm": (close_contacts_04nm as f64) / nf,

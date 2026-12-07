@@ -114,6 +114,20 @@ unsafe extern "C" {
         h_vram_out: *mut u64,
     ) -> i32;
 
+    fn dynamol_cuda_resident_run_burst(
+        ptr: *mut c_void,
+        n_steps: i32,
+        dt: f64,
+        v_scale: f64,
+        mu_xy: f64,
+        h_energies_out: *mut f64,
+        h_ke_out: *mut f64,
+        h_virial6_out: *mut f64,
+        h_ke_diag3_out: *mut f64,
+        h_err_out: *mut u32,
+        h_vram_out: *mut u64,
+    ) -> i32;
+
     fn dynamol_cuda_resident_get_forces(ptr: *mut c_void, h_forces_out: *mut f64) -> i32;
 
     fn dynamol_cuda_resident_get_state(
@@ -121,6 +135,12 @@ unsafe extern "C" {
         h_pos_out: *mut f64,
         h_vel_out: *mut f64,
         h_cell_out: *mut f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_minimize_step(
+        ptr: *mut c_void,
+        step_nm: f64,
+        max_disp_nm: f64,
     ) -> i32;
 
     fn dynamol_cuda_resident_destroy(ptr: *mut c_void);
@@ -288,6 +308,68 @@ impl ResidentGpuEngine {
         ))
     }
 
+    pub fn run_burst(
+        &mut self,
+        n_steps: usize,
+        dt: f64,
+        v_scale: f64,
+        mu_xy: f64,
+    ) -> Result<(ResidentEnergies, u64), String> {
+        let mut e = [0.0f64; 11];
+        let mut ke = 0.0f64;
+        let mut v6 = [0.0f64; 6];
+        let mut ke_diag = [0.0f64; 3];
+        let mut err = 0u32;
+        let mut vram = 0u64;
+        let st = unsafe {
+            dynamol_cuda_resident_run_burst(
+                self.ptr,
+                n_steps as i32,
+                dt,
+                v_scale,
+                mu_xy,
+                e.as_mut_ptr(),
+                &mut ke,
+                v6.as_mut_ptr(),
+                ke_diag.as_mut_ptr(),
+                &mut err,
+                &mut vram,
+            )
+        };
+        if st != 0 {
+            return Err(format!("ResidentGpuEngine CUDA burst error status {st}"));
+        }
+        if err != 0 {
+            return Err(format!(
+                "ResidentGpuEngine hardware safety guard triggered (flags={err})"
+            ));
+        }
+        let virial = [
+            [v6[0], v6[3], v6[4]],
+            [v6[3], v6[1], v6[5]],
+            [v6[4], v6[5], v6[2]],
+        ];
+        Ok((
+            ResidentEnergies {
+                bond: e[0],
+                angle: e[1],
+                dihedral: e[2],
+                lj_sr: e[3],
+                lj_14: e[4],
+                coul_sr: e[5],
+                coul_excl_14: e[6],
+                coul_recip: e[7],
+                slab_3dc: e[8],
+                z_walls: e[9],
+                coul_self: e[10],
+                kinetic_kj: ke,
+                virial,
+                ke_diag,
+            },
+            vram,
+        ))
+    }
+
     pub fn get_forces(&self) -> Result<Vec<Vec3>, String> {
         let mut flat = vec![0.0f64; self.n_atoms * 3];
         let st = unsafe { dynamol_cuda_resident_get_forces(self.ptr, flat.as_mut_ptr()) };
@@ -321,6 +403,14 @@ impl ResidentGpuEngine {
             vel_flat.as_chunks::<3>().0.to_vec(),
             cell,
         ))
+    }
+
+    pub fn minimize_step(&mut self, step_nm: f64, max_disp_nm: f64) -> Result<(), String> {
+        let st = unsafe { dynamol_cuda_resident_minimize_step(self.ptr, step_nm, max_disp_nm) };
+        if st != 0 {
+            return Err(format!("CUDA minimize_step failed with status {st}"));
+        }
+        Ok(())
     }
 }
 

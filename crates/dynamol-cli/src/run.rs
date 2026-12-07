@@ -20,6 +20,8 @@ use dynamol_cuda::resident::{LincsGpu, Pair14Gpu, ResidentGpuEngine};
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -240,12 +242,19 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut rng_seed = 42_u64;
     let mut print_forces = false;
     let mut traj_out: Option<PathBuf> = None;
+    let mut traj_compressed = false;
+    let mut gro_out: Option<PathBuf> = None;
+    let mut top_out: Option<PathBuf> = None;
     let mut evap_z: Option<f64> = None;
     let mut evap_every = 5_u64;
     let mut evap_template = String::from("CF");
     let mut device = String::from("cpu");
     let mut gpu_fast = false;
     let mut nstlist = 10_usize;
+    let mut nstcouple = 1_usize;
+    let mut temp_end_k: Option<f64> = None;
+    let mut minimize_steps = 0_u64;
+    let mut minimize_step_nm = 0.001_f64;
 
     let mut i = 0;
     while i < args.len() {
@@ -302,6 +311,9 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--seed" => { rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
             "--print-forces" => { print_forces = true; i += 1; }
             "--traj-out" => { traj_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--traj-compressed" => { traj_compressed = true; i += 1; }
+            "--gro-out" => { gro_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--top-out" => { top_out = Some(PathBuf::from(next(i)?)); i += 2; }
             "--evap-z" => { evap_z = Some(next(i)?.parse().map_err(|_| "bad --evap-z")?); i += 2; }
             "--evap-every" => { evap_every = next(i)?.parse().map_err(|_| "bad --evap-every")?; i += 2; }
             "--evap-template" => { evap_template = next(i)?.to_string(); i += 2; }
@@ -309,6 +321,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--fast" => { gpu_fast = true; i += 1; }
             "--deterministic" => { gpu_fast = false; i += 1; }
             "--nstlist" => { nstlist = next(i)?.parse().map_err(|_| "bad --nstlist")?; i += 2; }
+            "--nstcouple" => { nstcouple = next(i)?.parse().map_err(|_| "bad --nstcouple")?; i += 2; }
+            "--temp-end" => { temp_end_k = Some(next(i)?.parse().map_err(|_| "bad --temp-end")?); i += 2; }
+            "--minimize-steps" => { minimize_steps = next(i)?.parse().map_err(|_| "bad --minimize-steps")?; i += 2; }
+            "--minimize-step-nm" => { minimize_step_nm = next(i)?.parse().map_err(|_| "bad --minimize-step-nm")?; i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -457,13 +473,17 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     evap_arg,
                     gpu_fast,
                     nstlist,
+                    nstcouple,
+                    temp_end_k,
+                    minimize_steps,
+                    minimize_step_nm,
                     print_forces,
                     traj_out.is_some(),
                 )?
             }
             #[cfg(not(feature = "cuda"))]
             {
-                let _ = (gpu_fast, nstlist);
+                let _ = (gpu_fast, nstlist, nstcouple, temp_end_k, minimize_steps, minimize_step_nm);
                 return Err(
                     "CUDA execution requires building dynamol-cli with --features cuda".into(),
                 );
@@ -480,7 +500,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     };
 
     if let Some(ref tpath) = traj_out {
-        let mut tw = TrajWriter::create(tpath)?;
+        let mut tw = if traj_compressed {
+            TrajWriter::create_compressed(tpath)?
+        } else {
+            TrajWriter::create(tpath)?
+        };
         for fr in &summary.sampled_frames {
             tw.write_frame(&TrajFrame {
                 topology_version: fr.topology_version,
@@ -491,6 +515,20 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             })?;
         }
         tw.flush()?;
+    }
+
+    if let Some(ref gpath) = gro_out {
+        write_final_gro(
+            gpath,
+            &model,
+            dyn_state_opt.as_ref(),
+            &summary.final_positions,
+            &summary.final_velocities,
+            summary.final_cell,
+        )?;
+    }
+    if let Some(ref tp_out) = top_out {
+        write_updated_top(&top_path, tp_out, &model, &summary.final_segment_counts)?;
     }
 
     let evap_events_json: Vec<_> = summary
@@ -703,6 +741,101 @@ fn build_resident_gpu_engine(
     )
 }
 
+fn write_final_gro(
+    path: &Path,
+    model: &dynamol_io::Model,
+    dyn_state: Option<&DynamicSystemState>,
+    positions: &[[f64; 3]],
+    velocities: &[[f64; 3]],
+    cell: dynamol_core::Cell,
+) -> Result<(), String> {
+    let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+    let mut w = BufWriter::new(f);
+    writeln!(w, "DynaMol stage output").map_err(|e| e.to_string())?;
+    writeln!(w, "{:5}", positions.len()).map_err(|e| e.to_string())?;
+    if let Some(ds) = dyn_state {
+        for (i, (&sid, (p, v))) in ds
+            .compact_to_stable
+            .iter()
+            .zip(positions.iter().zip(velocities.iter()))
+            .enumerate()
+        {
+            let orig = &model.gro.atoms[sid as usize];
+            let r5: String = orig.residue_name.chars().take(5).collect();
+            let a5: String = orig.atom_name.chars().take(5).collect();
+            writeln!(
+                w,
+                "{:5}{:<5}{:>5}{:5}{:8.3}{:8.3}{:8.3}{:8.4}{:8.4}{:8.4}",
+                orig.residue_number % 100_000,
+                r5,
+                a5,
+                (i + 1) % 100_000,
+                p[0],
+                p[1],
+                p[2],
+                v[0],
+                v[1],
+                v[2]
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    } else {
+        for (i, (orig, (p, v))) in model
+            .gro
+            .atoms
+            .iter()
+            .zip(positions.iter().zip(velocities.iter()))
+            .enumerate()
+        {
+            let r5: String = orig.residue_name.chars().take(5).collect();
+            let a5: String = orig.atom_name.chars().take(5).collect();
+            writeln!(
+                w,
+                "{:5}{:<5}{:>5}{:5}{:8.3}{:8.3}{:8.3}{:8.4}{:8.4}{:8.4}",
+                orig.residue_number % 100_000,
+                r5,
+                a5,
+                (i + 1) % 100_000,
+                p[0],
+                p[1],
+                p[2],
+                v[0],
+                v[1],
+                v[2]
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    let d = cell.diagonal;
+    writeln!(w, "{:10.5}{:10.5}{:10.5}", d[0], d[1], d[2]).map_err(|e| e.to_string())?;
+    w.flush().map_err(|e| e.to_string())
+}
+
+fn write_updated_top(
+    orig_top: &Path,
+    out_top: &Path,
+    model: &dynamol_io::Model,
+    seg_counts: &[usize],
+) -> Result<(), String> {
+    let raw = fs::read_to_string(orig_top).map_err(|e| format!("read {}: {e}", orig_top.display()))?;
+    let mut out = String::new();
+    for line in raw.lines() {
+        if line.trim().to_ascii_lowercase().starts_with("[ molecules ]") {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("[ molecules ]\n");
+    for (idx, block) in model.top.blocks.iter().enumerate() {
+        let cnt = seg_counts.get(idx).copied().unwrap_or(block.count);
+        if cnt > 0 {
+            out.push_str(&format!("{} {cnt}\n", block.name));
+        }
+    }
+    fs::write(out_top, out).map_err(|e| format!("write {}: {e}", out_top.display()))
+}
+
 #[cfg(feature = "cuda")]
 #[allow(clippy::too_many_arguments)]
 fn run_md_cuda(
@@ -716,6 +849,10 @@ fn run_md_cuda(
     mut evaporation: Option<(&mut DynamicSystemState, &EvaporationConfig, u64)>,
     fast_mode: bool,
     nstlist: usize,
+    nstcouple: usize,
+    temp_end_k: Option<f64>,
+    minimize_steps: u64,
+    minimize_step_nm: f64,
     read_initial_forces: bool,
     record_frames: bool,
 ) -> Result<(RunSummary, u64), String> {
@@ -749,6 +886,13 @@ fn run_md_cuda(
     )?;
 
     let mut peak_vram = 0u64;
+    if minimize_steps > 0 {
+        for _ in 0..minimize_steps {
+            let (_em, vm) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0)?;
+            peak_vram = peak_vram.max(vm);
+            eng.minimize_step(minimize_step_nm, minimize_step_nm)?;
+        }
+    }
     let (e0, vram0) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0)?;
     peak_vram = peak_vram.max(vram0);
 
@@ -849,13 +993,40 @@ fn run_md_cuda(
         });
     }
 
-    for s in 1..=cfg.steps {
+    let burst_stride = if fast_mode { nstcouple.max(1) as u64 } else { 1 };
+    let mut s = 1u64;
+    while s <= cfg.steps {
+        // Compute safe burst chunk length (never crossing stride, evap_every, or cfg.steps)
+        let mut chunk = burst_stride.min(cfg.steps - s + 1);
+        if cfg.stride > 0 {
+            let rem = cfg.stride - ((s - 1) % cfg.stride);
+            chunk = chunk.min(rem);
+        }
+        if let Some((_, _, evap_every)) = evaporation
+            && evap_every > 0
+        {
+            let rem = evap_every - ((s - 1) % evap_every);
+            chunk = chunk.min(rem);
+        }
+        let s_end = s + chunk - 1;
+        let dt_eff = cfg.dt_ps * (chunk as f64);
+
+        // Linear temperature annealing support: interpolate T_ref(s_end) when --temp-end is set
+        let cur_temp_ref = cfg.temp_ref_k.map(|t0| {
+            if let Some(t1) = temp_end_k {
+                let frac = (s_end as f64) / (cfg.steps.max(1) as f64);
+                t0 + (t1 - t0) * frac
+            } else {
+                t0
+            }
+        });
+
         // Compute V-rescale factor on host from current kinetic energy & deterministic RNG
-        let v_scale = if let Some(t_ref) = cfg.temp_ref_k {
+        let v_scale = if let Some(t_ref) = cur_temp_ref {
             if last_ke > 0.0 {
                 let nf = dof as f64;
                 let k_bar = 0.5 * nf * KB * t_ref;
-                let c = (-cfg.dt_ps / cfg.tau_t_ps).exp();
+                let c = (-dt_eff / cfg.tau_t_ps).exp();
                 let r = rng.normal();
                 let sum_sq = if dof > 1 {
                     2.0 * rng.gamma(0.5 * (nf - 1.0))
@@ -877,7 +1048,7 @@ fn run_md_cuda(
 
         // Compute exact full-virial C-rescale factor on host (matches CRescale::apply)
         let mu_xy = if let Some(p_ref) = cfg.pressure_bar {
-            let t_ref = cfg.temp_ref_k.unwrap_or(300.0);
+            let t_ref = cur_temp_ref.unwrap_or(300.0);
             let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
             let pref = (2.0 / vol) * KJ_MOL_NM3_TO_BAR;
             let p_xx = pref * (last_ke_diag[0] - last_virial[0][0]);
@@ -888,9 +1059,9 @@ fn run_md_cuda(
                 BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0),
             };
             let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
-            let drift = -(cfg.compressibility_bar_inv * cfg.dt_ps / (denom * cfg.tau_p_ps))
+            let drift = -(cfg.compressibility_bar_inv * dt_eff / (denom * cfg.tau_p_ps))
                 * (p_ref - p_inst);
-            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * cfg.dt_ps
+            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * dt_eff
                 / (vol * cfg.tau_p_ps))
                 .sqrt()
                 * rng.normal()
@@ -900,7 +1071,11 @@ fn run_md_cuda(
             1.0
         };
 
-        let (es, vram_s) = eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy)?;
+        let (es, vram_s) = if chunk > 1 {
+            eng.run_burst(chunk as usize, cfg.dt_ps, v_scale, mu_xy)?
+        } else {
+            eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy)?
+        };
         peak_vram = peak_vram.max(vram_s);
         last_ke = es.kinetic_kj;
         last_ke_diag = es.ke_diag;
@@ -912,13 +1087,13 @@ fn run_md_cuda(
             cell.tilt[1] *= mu_xy;
             cell.tilt[2] *= mu_xy;
         }
-        time_ps += cfg.dt_ps;
-        let abs_step = step_offset + s;
+        time_ps += dt_eff;
+        let abs_step = step_offset + s_end;
 
         // Live mid-loop GPU M4 solvent evaporation + GPU hot-rebuild
         if let Some((ref mut dyn_state, evap_cfg, evap_every)) = evaporation
             && evap_every > 0
-            && s.is_multiple_of(evap_every)
+            && s_end.is_multiple_of(evap_every)
         {
             let (cur_pos, cur_vel, cur_cell) = eng.get_state()?;
             cell = cur_cell;
@@ -967,7 +1142,7 @@ fn run_md_cuda(
             }
         }
 
-        if cfg.stride > 0 && (s.is_multiple_of(cfg.stride) || s == cfg.steps) {
+        if cfg.stride > 0 && (s_end.is_multiple_of(cfg.stride) || s_end == cfg.steps) {
             push_record(
                 &mut trajectory,
                 abs_step,
@@ -991,6 +1166,7 @@ fn run_md_cuda(
                 });
             }
         }
+        s = s_end + 1;
     }
 
     let (final_positions, final_velocities, final_cell) = eng.get_state()?;
