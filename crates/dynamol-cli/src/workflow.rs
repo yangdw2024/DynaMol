@@ -20,6 +20,8 @@ struct WorkflowPlan {
     fast: bool,
     #[serde(default = "default_cutoff")]
     cutoff_nm: f64,
+    #[serde(default = "default_dispcorr")]
+    dispcorr: String,
     #[serde(default = "default_grid")]
     spme_grid: [usize; 3],
     #[serde(default = "default_zfac")]
@@ -111,6 +113,7 @@ struct StageReport {
 fn default_device() -> String { "cuda".into() }
 fn default_true() -> bool { true }
 fn default_cutoff() -> f64 { 1.2 }
+fn default_dispcorr() -> String { "none".into() }
 fn default_grid() -> [usize; 3] { [32, 32, 64] }
 fn default_zfac() -> f64 { 3.0 }
 fn default_wall_density() -> f64 { 10.0 }
@@ -249,6 +252,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 cur_top.display().to_string(),
                 "--cutoff".into(),
                 plan.cutoff_nm.to_string(),
+                "--dispcorr".into(),
+                plan.dispcorr.clone(),
                 "--spme-grid".into(),
                 format!("{},{},{}", plan.spme_grid[0], plan.spme_grid[1], plan.spme_grid[2]),
                 "--ewald-zfac".into(),

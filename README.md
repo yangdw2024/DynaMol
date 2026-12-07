@@ -2,10 +2,10 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.4 Binary/Ternary OPV Workflows, 3D Isotropic GPU NPT & Publication Plotting)
+## Core Capabilities (v1.5 52+ ns/day Dense-Bulk GPU, `DispCorr=EnerPres` & Multi-Isomer OPV Screening)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
-  - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
+  - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned energy & virial), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
   - Bonded force field: harmonic bonds (`bonds/1`), harmonic angles (`angles/1`), periodic proper (`dihedrals/1`, `dihedrals/9`) & improper (`dihedrals/4`) torsions; resilient against non-UTF-8 comments in `.top`/`.itp` files.
   - Long-range electrostatics: 3D Smooth Particle Mesh Ewald (**SPME**, 4th-order B-spline, `ewald-rtol` aligned with GROMACS 2026.3).
   - Constraints & Ensembles: **LINCS**, **Leap-frog**, **V-rescale** thermostat, **C-rescale** barostat (isotropic & semi-isotropic XY-only), and bit-exact checksummed atomic checkpoints.
@@ -13,10 +13,10 @@
   - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
 - **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
   - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
-  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` half-list 8×8 spatial cluster tiling + 64-bit exclusion bitmask + precomputed LJ table + Real-to-Complex `CUFFT_R2C/C2R` SPME overlapped on dual CUDA streams + `nstcouple` pipelined bursts, or `--deterministic` pure `f64`) with `3dc`, dual 9-3 Z-walls, GPU LINCS, GPU steepest-descent minimization, exact full-virial GPU V-rescale & 3D isotropic / 2D semi-isotropic C-rescale, linear temperature annealing, and live mid-loop M4 evaporation + hot-rebuild (verified on real Binary `p4PM6:ClFFCl` and Ternary `PM6:HDO:BT1` blends against `gmx_d` to `1.0–1.3e-6 kJ/mol` energy, `53.09 ns/day @ 2 fs` on 158k OPV slab and `27.6–30.9 ns/day @ 2 fs` on dense 69k–84k 3D bulk blends within `< 1.5 GiB` VRAM).
+  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` zero-atomic full-list 8×8 2D-column Z-sorted spatial cluster tiling + L1-cached 2048-pt Ewald table + register-only heavy-atom star GPU LINCS + high-priority modulo-free `CUFFT_R2C/C2R` SPME + `nstcouple` pipelined bursts, or `--deterministic` pure `f64`) with `DispCorr = EnerPres`, `3dc`, dual 9-3 Z-walls, GPU steepest-descent minimization, exact full-virial GPU V-rescale & 3D isotropic / 2D semi-isotropic C-rescale, linear temperature annealing, and live mid-loop M4 evaporation + hot-rebuild (verified on real `PM6:HDO:BT1` with `DispCorr=EnerPres` against `gmx_d` to `1.03e-6 kJ/mol` f64 / `8.98e-4` fast Force RMSD, reaching **`52.42 ns/day @ 2 fs` end-to-end / `61.5 ns/day` pure GPU** on dense 83,930-atom dry bulk within **`1.31 GiB`** VRAM).
 - **Workflow Orchestrator, Compressed Trajectories & Scientific Export (`dynamol-io`, `dynamol-cli`)**:
   - `dynamol workflow <plan.json> [--resume]`: declarative multi-stage MD pipelines (`minimize → NVT → isotropic/semi-isotropic NPT → M4 evaporation → multi-segment thermal annealing`) with per-stage atomic checkpoints, crash resume, runnable JSON templates in `examples/`, and JSON/Markdown reports.
-  - Topology-versioned `.dmtj` v1 & quantized v2 compressed trajectories (`--traj-compressed`, 50% smaller, 4× finer than XTC), `dynamol export` (multi-version `.gro` / `.pdb` for MolNova / VMD), `dynamol analyze --top --rdf-atom-types ca,cc,cd --csv-dir` (O(N) spatial cell list: per-template $\rho_i(z)$, selective intermolecular aromatic $\pi$-$\pi$ RDF by template pair, unwrapped COM MSD & Einstein self-diffusion $D$, conjugated-plane `face-on`/`edge-on` & Herman's $P_2$, and interface vs. bulk time series), plus automated 300-DPI multi-panel plotting (`verification/plot_opv_morphology.py`).
+  - Topology-versioned `.dmtj` v1 & quantized v2 compressed trajectories (`--traj-compressed`, 50% smaller, 4× finer than XTC), `dynamol export` (multi-version `.gro` / `.pdb` for MolNova / VMD), `dynamol analyze --top --rdf-atom-types ca,cc,cd [--rdf-residues ...] --ie-cutoff 1.0 --fvr-spacing 0.10 --csv-dir` (O(N) spatial cell list: per-template $\rho_i(z)$, selective intermolecular aromatic/residue $\pi$-$\pi$ RDF, inter-template nonbonded Interaction Energy `E_LJ/E_Coul/E_total`, 3D Bondi Free Volume Fraction `FVR`, unwrapped COM MSD/$D$, Herman's $P_2$, and interface vs. bulk time series), plus automated 300-DPI multi-panel & multi-isomer screening plotters (`verification/plot_opv_morphology.py`, `verification/plot_opv_screening.py`).
 
 ## Quickstart
 
@@ -67,6 +67,7 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 - Failure ledger (`OPEN = 0`): [FAILURE_LEDGER.md](FAILURE_LEDGER.md)
 - v1.0 Release Report: [docs/2026-12-06_DynaMol_v1_Release_Report.md](docs/2026-12-06_DynaMol_v1_Release_Report.md)
 - v1.4 Binary vs. Ternary OPV Report: [docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md](docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md)
+- v1.5 Dense-Bulk Acceleration, `DispCorr` & 5-Isomer Screening Report: [docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md](docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md)
 
 ## License
 

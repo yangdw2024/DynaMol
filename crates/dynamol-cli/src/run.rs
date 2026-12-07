@@ -5,8 +5,10 @@ use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeI
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::bonded::Potential as BondedPot;
 #[cfg(feature = "cuda")]
-use dynamol_cpu::engine::{EnergyBreakdown, EvalResult, RunSummary, SampledFrame, StepRecord};
-use dynamol_cpu::engine::{BondedKind, BondedTerm, FullTopology, RunConfig, run_md};
+use dynamol_cpu::engine::{
+    EnergyBreakdown, EvalResult, RunSummary, SampledFrame, StepRecord, dispersion_correction,
+};
+use dynamol_cpu::engine::{BondedKind, BondedTerm, DispCorr, FullTopology, RunConfig, run_md};
 #[cfg(feature = "cuda")]
 use dynamol_cpu::ensemble::{KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
@@ -222,6 +224,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut stride = 10_u64;
     let mut cutoff = 1.2_f64;
     let mut lj_mod = Modifier::PotentialShift;
+    let mut disp_corr = DispCorr::None;
     let mut enable_spme = true;
     let mut spme_grid = [32usize, 32, 32];
     let mut ewald_rtol = 1e-5_f64;
@@ -278,6 +281,14 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     "plain" => Modifier::Plain,
                     "shift" => Modifier::PotentialShift,
                     other => return Err(format!("unknown --lj-modifier {other}")),
+                };
+                i += 2;
+            }
+            "--dispcorr" => {
+                disp_corr = match next(i)?.to_ascii_lowercase().as_str() {
+                    "no" | "none" => DispCorr::None,
+                    "enerpres" => DispCorr::EnerPres,
+                    other => return Err(format!("unknown --dispcorr {other} (expected none|enerpres)")),
                 };
                 i += 2;
             }
@@ -356,6 +367,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         stride,
         lj_cutoff_nm: cutoff,
         lj_modifier: lj_mod,
+        disp_corr,
         spme: if enable_spme {
             Some(SpmeParams {
                 cutoff,
@@ -573,6 +585,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "improper_dih": e.improper_dih,
             "lj_sr": e.lj_sr,
             "lj_14": e.lj_14,
+            "disp_corr": e.disp_corr,
             "coul_direct": e.coul_direct,
             "coul_recip": e.coul_recip,
             "coul_self": e.coul_self,
@@ -876,6 +889,11 @@ fn run_md_cuda(
     }
 
     let mut active_topo = topo.clone();
+    let mut avg_c6 = if cfg.disp_corr == DispCorr::EnerPres {
+        active_topo.avg_c6()
+    } else {
+        0.0
+    };
     let mut eng = build_resident_gpu_engine(
         cell,
         &positions,
@@ -907,6 +925,20 @@ fn run_md_cuda(
         Vec::new()
     };
 
+    let vol0 = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+    let (u_dc0, vir_dc0) = dispersion_correction(
+        active_topo.masses.len(),
+        vol0,
+        avg_c6,
+        cfg.lj_cutoff_nm,
+        cfg.lj_modifier,
+        cfg.disp_corr,
+    );
+    let mut vir0 = e0.virial;
+    vir0[0][0] += vir_dc0;
+    vir0[1][1] += vir_dc0;
+    vir0[2][2] += vir_dc0;
+
     let initial_eval = EvalResult {
         energies: EnergyBreakdown {
             bond: e0.bond,
@@ -915,6 +947,7 @@ fn run_md_cuda(
             improper_dih: 0.0,
             lj_sr: e0.lj_sr,
             lj_14: e0.lj_14,
+            disp_corr: u_dc0,
             coul_direct: e0.coul_sr,
             coul_recip: e0.coul_recip,
             coul_self: e0.coul_self,
@@ -924,7 +957,7 @@ fn run_md_cuda(
             z_walls: e0.z_walls,
         },
         forces: initial_forces,
-        virial: e0.virial,
+        virial: vir0,
     };
 
     let mut last_ke_diag = [0.0f64; 3];
@@ -934,7 +967,7 @@ fn run_md_cuda(
         last_ke_diag[2] += 0.5 * m * v[2] * v[2];
     }
     let mut last_ke: f64 = last_ke_diag[0] + last_ke_diag[1] + last_ke_diag[2];
-    let mut last_virial = e0.virial;
+    let mut last_virial = vir0;
     let mut dof = (3 * active_topo.masses.len())
         .saturating_sub(if cfg.use_lincs {
             active_topo.constraints.len()
@@ -981,7 +1014,7 @@ fn run_md_cuda(
         &mut trajectory,
         step_offset,
         time_ps,
-        e0.total_potential(),
+        e0.total_potential() + u_dc0,
         last_ke,
         last_ke_diag,
         last_virial,
@@ -1085,7 +1118,19 @@ fn run_md_cuda(
         peak_vram = peak_vram.max(vram_s);
         last_ke = es.kinetic_kj;
         last_ke_diag = es.ke_diag;
+        let vol_prev = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+        let (u_dc_s, vir_dc_s) = dispersion_correction(
+            active_topo.masses.len(),
+            vol_prev,
+            avg_c6,
+            cfg.lj_cutoff_nm,
+            cfg.lj_modifier,
+            cfg.disp_corr,
+        );
         last_virial = es.virial;
+        last_virial[0][0] += vir_dc_s;
+        last_virial[1][1] += vir_dc_s;
+        last_virial[2][2] += vir_dc_s;
         if (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
             cell.diagonal[0] *= mu_xy;
             cell.diagonal[1] *= mu_xy;
@@ -1117,6 +1162,9 @@ fn run_md_cuda(
                     .map(|(idx, _)| idx)
                     .collect();
                 active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
+                if cfg.disp_corr == DispCorr::EnerPres {
+                    avg_c6 = active_topo.avg_c6();
+                }
                 positions = dyn_state.positions.clone();
                 velocities = dyn_state.velocities.clone();
                 dof = (3 * active_topo.masses.len())
@@ -1154,7 +1202,7 @@ fn run_md_cuda(
                 &mut trajectory,
                 abs_step,
                 time_ps,
-                es.total_potential(),
+                es.total_potential() + u_dc_s,
                 last_ke,
                 last_ke_diag,
                 last_virial,

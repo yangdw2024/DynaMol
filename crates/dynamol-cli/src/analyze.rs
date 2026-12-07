@@ -1,14 +1,17 @@
 //! Built-in OPV scientific trajectory analyzer (`dynamol analyze`).
 //! Generic for arbitrary binary, ternary, or multi-component OPV thin films & bulk blends:
 //! - Total & per-molecule-template vertical number density profile rho(z)
-//! - All-atom & group/atom-type selective intermolecular pi-pi stacking RDF g(r) (e.g., ca/cc/cd)
+//! - All-atom & atom-type / residue selective intermolecular pi-pi stacking RDF g(r)
 //! - Per-template-pair selective RDFs & pi-pi peak detection in [0.30, 0.45] nm
+//! - Inter-template nonbonded Interaction Energy decomposition (LJ-SR, Coul-SR, Total)
+//! - Free Volume Fraction (FVR) via 3D Bondi van der Waals grid rasterization
 //! - Inter-template interface contact counts (< 0.40 nm), atom/molecule interface vs bulk fractions,
 //!   and ternary third-component interface partner share time series
 //! - Conjugated molecular plane normal orientation (face-on / tilted / edge-on & Herman's P2)
 //! - Per-component unwrapped COM Mean Square Displacement MSD(t) & Einstein self-diffusion D
 //! - Origin / DoubaoPlot / Matplotlib ready CSV export via `--csv-dir`
 
+use dynamol_cpu::spme::SpmeParams;
 use dynamol_io::traj::read_trajectory;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +20,18 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
+const K_FELEC: f64 = 138.935457644382;
+
+fn erfc_approx(x: f64) -> f64 {
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let res = poly * (-ax * ax).exp();
+    if x >= 0.0 { res } else { 2.0 - res }
+}
+
 struct MolSpan {
     template: String,
     start: usize,
@@ -24,6 +39,107 @@ struct MolSpan {
     masses: Vec<f64>,
     total_mass: f64,
     heavy_offsets: Vec<usize>,
+}
+
+/// Standard Bondi van der Waals radius (nm) inferred from atomic mass (amu),
+/// falling back to `0.5 * 2^(1/6) * sigma` for non-standard masses.
+fn bondi_radius_nm(mass: f64, sigma_nm: f64) -> f64 {
+    if mass < 2.0 {
+        0.120 // H
+    } else if (11.5..13.0).contains(&mass) {
+        0.170 // C
+    } else if (13.5..15.0).contains(&mass) {
+        0.155 // N
+    } else if (15.0..17.0).contains(&mass) {
+        0.152 // O
+    } else if (18.0..20.0).contains(&mass) {
+        0.147 // F
+    } else if (30.0..33.5).contains(&mass) {
+        0.180 // P/S
+    } else if (34.5..36.5).contains(&mass) {
+        0.175 // Cl
+    } else if (78.0..81.5).contains(&mass) {
+        0.185 // Br
+    } else if (125.0..129.0).contains(&mass) {
+        0.198 // I
+    } else if sigma_nm > 0.0 {
+        0.5 * 1.122462048309373 * sigma_nm
+    } else {
+        0.170
+    }
+}
+
+/// Fast O(N * (R/h)^3) 3D periodic grid rasterization for Free Volume Fraction (FVR).
+fn compute_fvr_frame(
+    positions: &[[f64; 3]],
+    radii_nm: &[f64],
+    box_diag: [f64; 3],
+    spacing_nm: f64,
+    probe_nm: f64,
+) -> (f64, f64, f64) {
+    let [lx, ly, lz] = box_diag;
+    let vol = lx * ly * lz;
+    if positions.is_empty() || vol <= 0.0 || spacing_nm <= 0.0 {
+        return (vol, vol, 1.0);
+    }
+    let nx = ((lx / spacing_nm).round() as usize).clamp(8, 256);
+    let ny = ((ly / spacing_nm).round() as usize).clamp(8, 256);
+    let nz = ((lz / spacing_nm).round() as usize).clamp(8, 256);
+    let hx = lx / (nx as f64);
+    let hy = ly / (ny as f64);
+    let hz = lz / (nz as f64);
+    let total_voxels = nx * ny * nz;
+    let mut occ = vec![0u8; total_voxels];
+
+    for (p, &r_vdw) in positions.iter().zip(radii_nm.iter()) {
+        let r = r_vdw + probe_nm;
+        let r2 = r * r;
+        let px = p[0].rem_euclid(lx);
+        let py = p[1].rem_euclid(ly);
+        let pz = p[2].rem_euclid(lz);
+        let ix0 = (px / hx).floor() as isize;
+        let iy0 = (py / hy).floor() as isize;
+        let iz0 = (pz / hz).floor() as isize;
+        let rx = (r / hx).ceil() as isize;
+        let ry = (r / hy).ceil() as isize;
+        let rz = (r / hz).ceil() as isize;
+        let nxi = nx as isize;
+        let nyi = ny as isize;
+        let nzi = nz as isize;
+
+        for dx_i in -rx..=rx {
+            let gx = (ix0 + dx_i).rem_euclid(nxi) as usize;
+            let mut dx = ((gx as f64 + 0.5) * hx) - px;
+            dx -= lx * (dx / lx).round();
+            let dx2 = dx * dx;
+            if dx2 > r2 {
+                continue;
+            }
+            let xbase = gx * ny;
+            for dy_i in -ry..=ry {
+                let gy = (iy0 + dy_i).rem_euclid(nyi) as usize;
+                let mut dy = ((gy as f64 + 0.5) * hy) - py;
+                dy -= ly * (dy / ly).round();
+                let dxy2 = dx2 + dy * dy;
+                if dxy2 > r2 {
+                    continue;
+                }
+                let row = (xbase + gy) * nz;
+                for dz_i in -rz..=rz {
+                    let gz = (iz0 + dz_i).rem_euclid(nzi) as usize;
+                    let mut dz = ((gz as f64 + 0.5) * hz) - pz;
+                    dz -= lz * (dz / lz).round();
+                    if dxy2 + dz * dz <= r2 {
+                        occ[row + gz] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let occupied_cnt: usize = occ.iter().map(|&v| v as usize).sum();
+    let fvr = 1.0 - (occupied_cnt as f64) / (total_voxels as f64);
+    (vol, vol * fvr, fvr)
 }
 
 /// Exact 3x3 symmetric Jacobi eigensolver returning the eigenvector of the smallest eigenvalue
@@ -286,7 +402,7 @@ fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--top <system.top>] [--csv-dir <dir>]"
+            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--top <system.top>] [--csv-dir <dir>]"
                 .into(),
         );
     }
@@ -295,6 +411,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut rdf_rmax = 1.2f64;
     let mut rdf_bins = 60usize;
     let mut rdf_atom_types_arg: Option<String> = None;
+    let mut rdf_residues_arg: Option<String> = None;
+    let mut ie_cutoff = 1.0f64;
+    let mut fvr_spacing = 0.10f64;
+    let mut fvr_probe_nm = 0.0f64;
     let mut top_path: Option<PathBuf> = None;
     let mut csv_dir: Option<PathBuf> = None;
     let mut i = 1;
@@ -321,6 +441,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 rdf_atom_types_arg = Some(next(i)?.to_string());
                 i += 2;
             }
+            "--rdf-residues" => {
+                rdf_residues_arg = Some(next(i)?.to_string());
+                i += 2;
+            }
+            "--ie-cutoff" => {
+                ie_cutoff = next(i)?.parse().map_err(|_| "bad --ie-cutoff")?;
+                i += 2;
+            }
+            "--fvr-spacing" => {
+                fvr_spacing = next(i)?.parse().map_err(|_| "bad --fvr-spacing")?;
+                i += 2;
+            }
+            "--fvr-probe-nm" => {
+                fvr_probe_nm = next(i)?.parse().map_err(|_| "bad --fvr-probe-nm")?;
+                i += 2;
+            }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
                 i += 2;
@@ -345,11 +481,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    let sel_res_set: BTreeSet<String> = rdf_residues_arg
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let mut atom_templates = Vec::<String>::new();
     let mut atom_mol_id = Vec::<usize>::new();
     let mut atom_is_heavy = Vec::<bool>::new();
     let mut atom_is_selected = Vec::<bool>::new();
+    let mut atom_charges = Vec::<f64>::new();
+    let mut atom_sigmas = Vec::<f64>::new();
+    let mut atom_epsilons = Vec::<f64>::new();
+    let mut atom_vdw_radii = Vec::<f64>::new();
     let mut mol_spans = Vec::<MolSpan>::new();
     let mut orient_spans = Vec::<usize>::new();
     let mut sel_counts_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
@@ -376,11 +523,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for _ in 0..block.count {
                 for a in &tmpl.atoms {
                     let is_h = a.mass > 2.0;
-                    let is_sel = sel_type_set.contains(&a.atom_type.to_ascii_lowercase());
+                    let type_ok = sel_type_set.contains(&a.atom_type.to_ascii_lowercase());
+                    let res_ok = sel_res_set.is_empty()
+                        || sel_res_set.contains(&a.residue.to_ascii_lowercase());
+                    let is_sel = type_ok && res_ok;
+                    let (sig, eps) = top
+                        .atom_types
+                        .get(&a.atom_type)
+                        .map_or((0.0, 0.0), |at| (at.sigma, at.epsilon));
                     atom_templates.push(block.name.clone());
                     atom_mol_id.push(mol_idx);
                     atom_is_heavy.push(is_h);
                     atom_is_selected.push(is_sel);
+                    atom_charges.push(a.charge);
+                    atom_sigmas.push(sig);
+                    atom_epsilons.push(eps);
+                    atom_vdw_radii.push(bondi_radius_nm(a.mass, sig));
                     if is_h {
                         *heavy_counts_by_tmpl.entry(block.name.clone()).or_insert(0) += 1;
                     }
@@ -405,7 +563,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 mol_idx += 1;
             }
         }
-        // Fallback: if no atoms matched the requested atom-type list, select all heavy atoms
         if total_sel_atoms == 0 && !atom_is_heavy.is_empty() {
             used_fallback_heavy_sel = true;
             for idx in 0..atom_is_heavy.len() {
@@ -420,10 +577,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    // Ewald screening beta for GROMACS-aligned Coul-SR interaction energy at ie_cutoff
+    let ie_beta = SpmeParams {
+        cutoff: ie_cutoff,
+        ewald_rtol: 1e-5,
+        grid: [32, 32, 32],
+        order: 4,
+        shift: true,
+    }
+    .beta()
+    .unwrap_or(3.12341327);
+    let ie_coul_shift = erfc_approx(ie_beta * ie_cutoff) / ie_cutoff;
+
     let mut z_counts = vec![0.0f64; z_bins];
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut z_stats_by_tmpl: BTreeMap<String, (f64, f64, u64, [u64; 3])> = BTreeMap::new();
     let mut inter_contacts: BTreeMap<String, u64> = BTreeMap::new();
+    // Interaction Energy accumulator: pair_key -> (sum_lj_sr, sum_coul_sr)
+    let mut ie_acc: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    // FVR records: (step, time_ps, box_vol_nm3, free_vol_nm3, fvr)
+    let mut fvr_records: Vec<(u64, f64, f64, f64, f64)> = Vec::new();
     let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
     let mut tmpl_frames = 0usize;
     let mut tmpl_vol_sum = 0.0f64;
@@ -436,9 +609,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut total_vol = 0.0;
     let mut total_atoms = 0.0;
     let dr = rdf_rmax / (rdf_bins as f64);
-    let pair_cutoff = rdf_rmax.max(0.40);
+    let pair_cutoff = rdf_rmax.max(0.40).max(ie_cutoff);
 
-    // Unwrapped molecular COM history for MSD & self-diffusion (tracked on matching topology frames)
     let mut msd_times: Vec<f64> = Vec::new();
     let mut msd_unwrapped_coms: Vec<Vec<[f64; 3]>> = Vec::new();
     let mut prev_raw_coms: Option<Vec<[f64; 3]>> = None;
@@ -512,6 +684,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     }
                 }
             }
+            if has_tmpl && r < ie_cutoff && r > 1e-6 && atom_mol_id[a] != atom_mol_id[b] {
+                let key = ordered_pair_key(&atom_templates[a], &atom_templates[b]);
+                let sig = 0.5 * (atom_sigmas[a] + atom_sigmas[b]);
+                let eps = (atom_epsilons[a] * atom_epsilons[b]).sqrt();
+                let mut e_lj = 0.0;
+                if eps > 0.0 && sig > 0.0 {
+                    let sr = sig / r;
+                    let sr6 = sr.powi(6);
+                    let src = sig / ie_cutoff;
+                    let src6 = src.powi(6);
+                    e_lj = 4.0 * eps * (sr6 * (sr6 - 1.0) - src6 * (src6 - 1.0));
+                }
+                let qq = K_FELEC * atom_charges[a] * atom_charges[b];
+                let e_coul = if qq != 0.0 {
+                    qq * (erfc_approx(ie_beta * r) / r - ie_coul_shift)
+                } else {
+                    0.0
+                };
+                let entry = ie_acc.entry(key).or_insert((0.0, 0.0));
+                entry.0 += e_lj;
+                entry.1 += e_coul;
+            }
             if r < rdf_rmax {
                 let bin = ((r / dr).floor() as usize).min(rdf_bins - 1);
                 rdf_counts[bin] += 2.0;
@@ -540,9 +734,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let mut frame_mol_iface = serde_json::Map::new();
         let mut frame_mol_bulk = serde_json::Map::new();
         let mut frame_partner_share = serde_json::Map::new();
+        let mut frame_fvr = None;
 
         if has_tmpl {
-            // Orientation for conjugated/large templates (>= 10 heavy atoms)
+            let (bvol, fvol, fvr_val) = compute_fvr_frame(
+                &f.positions,
+                &atom_vdw_radii,
+                f.cell.diagonal,
+                fvr_spacing,
+                fvr_probe_nm,
+            );
+            fvr_records.push((f.step, f.time_ps, bvol, fvol, fvr_val));
+            frame_fvr = Some(fvr_val);
+
             for &midx in &orient_spans {
                 let sp = &mol_spans[midx];
                 let cos_t = mol_plane_normal_cos_theta(&f.positions, sp, f.cell.diagonal);
@@ -567,7 +771,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 fo.2 += 1;
             }
 
-            // Per-frame heavy-atom & molecule interface vs bulk/core fractions
             let mut heavy_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
             for idx in 0..n {
                 if atom_hetero_hit[idx] {
@@ -594,7 +797,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 frame_mol_iface.insert(tname.clone(), json!(frac));
                 frame_mol_bulk.insert(tname.clone(), json!(1.0 - frac));
             }
-            // Per-frame partner shares (tracks ternary third-component interface preference over time)
             for tname in mol_counts_by_tmpl.keys() {
                 let mut total_c = 0.0f64;
                 let mut per_p = Vec::<(String, f64)>::new();
@@ -616,7 +818,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 frame_partner_share.insert(tname.clone(), json!(pm));
             }
 
-            // Unwrapped COM tracking for MSD
             let raw_coms: Vec<[f64; 3]> = mol_spans
                 .iter()
                 .map(|sp| mol_com_mic(&f.positions, sp, f.cell.diagonal))
@@ -654,6 +855,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "topology_version": f.topology_version,
             "atoms": n,
             "box_diag_nm": f.cell.diagonal,
+            "fvr": frame_fvr,
             "inter_template_contacts": frame_inter,
             "atom_interface_fraction_by_template": frame_atom_iface,
             "atom_bulk_fraction_by_template": frame_atom_bulk,
@@ -765,7 +967,61 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Compute per-component MSD(dt) and Einstein self-diffusion D = slope / 6
+    // Interaction energy summary per template pair
+    let mut ie_json = serde_json::Map::new();
+    let mut ie_rows: Vec<(String, f64, f64, f64, f64)> = Vec::new();
+    if tmpl_frames > 0 {
+        let tf = tmpl_frames as f64;
+        for (pkey, &(sum_lj, sum_coul)) in &ie_acc {
+            let e_lj = sum_lj / tf;
+            let e_coul = sum_coul / tf;
+            let e_tot = e_lj + e_coul;
+            let parts: Vec<&str> = pkey.split("--").collect();
+            let min_mols = if parts.len() == 2 {
+                let ma = *mol_counts_by_tmpl.get(parts[0]).unwrap_or(&1);
+                let mb = *mol_counts_by_tmpl.get(parts[1]).unwrap_or(&1);
+                ma.min(mb).max(1) as f64
+            } else {
+                1.0
+            };
+            let per_mol_min = e_tot / min_mols;
+            ie_json.insert(
+                pkey.clone(),
+                json!({
+                    "e_lj_sr_kj_mol": e_lj,
+                    "e_coul_sr_kj_mol": e_coul,
+                    "e_total_sr_kj_mol": e_tot,
+                    "e_per_minority_mol_kj_mol": per_mol_min,
+                }),
+            );
+            ie_rows.push((pkey.clone(), e_lj, e_coul, e_tot, per_mol_min));
+        }
+    }
+
+    // FVR summary
+    let fvr_json = if !fvr_records.is_empty() {
+        let m = fvr_records.len() as f64;
+        let mean_fvr = fvr_records.iter().map(|r| r.4).sum::<f64>() / m;
+        let var_fvr = fvr_records
+            .iter()
+            .map(|r| (r.4 - mean_fvr).powi(2))
+            .sum::<f64>()
+            / m;
+        let mean_vol = fvr_records.iter().map(|r| r.2).sum::<f64>() / m;
+        let mean_free = fvr_records.iter().map(|r| r.3).sum::<f64>() / m;
+        json!({
+            "spacing_nm": fvr_spacing,
+            "probe_radius_nm": fvr_probe_nm,
+            "fvr_mean": mean_fvr,
+            "fvr_std": var_fvr.sqrt(),
+            "mean_box_vol_nm3": mean_vol,
+            "mean_free_vol_nm3": mean_free,
+        })
+    } else {
+        json!(null)
+    };
+
+    // Per-component MSD(dt) and Einstein self-diffusion D = slope / 6
     let mut msd_dt: Vec<f64> = Vec::new();
     let mut msd_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut msd_summary_json = serde_json::Map::new();
@@ -775,7 +1031,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let uniform = if nf_m >= 3 {
             let dt0 = msd_times[1] - msd_times[0];
             dt0 > 0.0
-                && (2..nf_m).all(|k| ((msd_times[k] - msd_times[k - 1]) - dt0).abs() <= 1e-4 * dt0 + 1e-9)
+                && (2..nf_m).all(|k| {
+                    ((msd_times[k] - msd_times[k - 1]) - dt0).abs() <= 1e-4 * dt0 + 1e-9
+                })
         } else {
             true
         };
@@ -932,7 +1190,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 2. rdf.csv (all-atom)
+        // 2. rdf.csv
         {
             let mut w =
                 BufWriter::new(File::create(cdir.join("rdf.csv")).map_err(|e| e.to_string())?);
@@ -952,7 +1210,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 3. rdf_selective.csv (intermolecular selective aromatic/backbone pi-pi RDF by template pair)
+        // 3. rdf_selective.csv
         if tmpl_frames > 0 && total_sel_atoms > 0 {
             let mut w = BufWriter::new(
                 File::create(cdir.join("rdf_selective.csv")).map_err(|e| e.to_string())?,
@@ -975,7 +1233,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 4. msd.csv (per-component unwrapped COM MSD(dt))
+        // 4. interaction_energy.csv (PLY Chapter 4 LJ-SR + Coul-SR + Total by template pair)
+        if !ie_rows.is_empty() {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("interaction_energy.csv")).map_err(|e| e.to_string())?,
+            );
+            writeln!(
+                w,
+                "pair,e_lj_sr_kj_mol,e_coul_sr_kj_mol,e_total_sr_kj_mol,e_per_minority_mol_kj_mol"
+            )
+            .map_err(|e| e.to_string())?;
+            for (pkey, elj, ec, etot, epm) in &ie_rows {
+                writeln!(w, "{pkey},{elj:.6},{ec:.6},{etot:.6},{epm:.6}")
+                    .map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 5. fvr.csv (Free Volume Fraction evolution)
+        if !fvr_records.is_empty() {
+            let mut w =
+                BufWriter::new(File::create(cdir.join("fvr.csv")).map_err(|e| e.to_string())?);
+            writeln!(w, "step,time_ps,box_vol_nm3,free_vol_nm3,fvr")
+                .map_err(|e| e.to_string())?;
+            for &(st, tm, bvol, fvol, fv) in &fvr_records {
+                writeln!(w, "{st},{tm:.6},{bvol:.6},{fvol:.6},{fv:.6}")
+                    .map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 6. msd.csv
         if !msd_dt.is_empty() && !msd_by_tmpl.is_empty() {
             let mut w =
                 BufWriter::new(File::create(cdir.join("msd.csv")).map_err(|e| e.to_string())?);
@@ -996,7 +1284,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 5. orientation_p2.csv
+        // 7. orientation_p2.csv
         {
             let mut w = BufWriter::new(
                 File::create(cdir.join("orientation_p2.csv")).map_err(|e| e.to_string())?,
@@ -1009,11 +1297,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
                 let cf = cnt.max(1) as f64;
                 let p2 = 0.5 * (3.0 * (sum_c2 / cf) - 1.0);
-                let (mz, sz) = z_stats_by_tmpl.get(tname).map_or((0.0, 0.0), |&(s1, s2, n_z, _)| {
-                    let nf_z = n_z.max(1) as f64;
-                    let m = s1 / nf_z;
-                    (m, ((s2 / nf_z) - m * m).max(0.0).sqrt())
-                });
+                let (mz, sz) =
+                    z_stats_by_tmpl
+                        .get(tname)
+                        .map_or((0.0, 0.0), |&(s1, s2, n_z, _)| {
+                            let nf_z = n_z.max(1) as f64;
+                            let m = s1 / nf_z;
+                            (m, ((s2 / nf_z) - m * m).max(0.0).sqrt())
+                        });
                 writeln!(
                     w,
                     "{tname},{cnt},{:.6},{:.6},{:.6},{p2:.6},{mz:.6},{sz:.6}",
@@ -1026,7 +1317,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 6. time_series.csv (includes contacts + atom/mol interface vs bulk fractions)
+        // 8. time_series.csv
         {
             let mut w = BufWriter::new(
                 File::create(cdir.join("time_series.csv")).map_err(|e| e.to_string())?,
@@ -1034,7 +1325,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let pair_keys: Vec<String> = inter_contacts.keys().cloned().collect();
             write!(
                 w,
-                "step,time_ps,topology_version,atoms,box_x_nm,box_y_nm,box_z_nm"
+                "step,time_ps,topology_version,atoms,box_x_nm,box_y_nm,box_z_nm,fvr"
             )
             .map_err(|e| e.to_string())?;
             for pk in &pair_keys {
@@ -1053,8 +1344,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let bx = ts["box_diag_nm"][0].as_f64().unwrap_or(0.0);
                 let by = ts["box_diag_nm"][1].as_f64().unwrap_or(0.0);
                 let bz = ts["box_diag_nm"][2].as_f64().unwrap_or(0.0);
-                write!(w, "{step},{time_ps:.6},{tv},{atoms},{bx:.6},{by:.6},{bz:.6}")
-                    .map_err(|e| e.to_string())?;
+                let fv = ts["fvr"].as_f64().unwrap_or(0.0);
+                write!(
+                    w,
+                    "{step},{time_ps:.6},{tv},{atoms},{bx:.6},{by:.6},{bz:.6},{fv:.6}"
+                )
+                .map_err(|e| e.to_string())?;
                 for pk in &pair_keys {
                     let v = ts["inter_template_contacts"][pk].as_u64().unwrap_or(0);
                     write!(w, ",{v}").map_err(|e| e.to_string())?;
@@ -1092,11 +1387,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
         "selective_pi_pi_rdf": {
             "atom_types": sel_type_set.into_iter().collect::<Vec<_>>(),
+            "residues": sel_res_set.into_iter().collect::<Vec<_>>(),
             "fallback_all_heavy": used_fallback_heavy_sel,
             "selected_atom_count": total_sel_atoms,
             "intermolecular_only": true,
             "peaks_0_30_to_0_45_nm": sel_peaks_json,
         },
+        "interaction_energy_kj_mol": {
+            "cutoff_nm": ie_cutoff,
+            "pairs": ie_json,
+        },
+        "free_volume_fraction": fvr_json,
         "msd_diffusion_by_template": msd_summary_json,
         "inter_template_contacts_lt_0_4nm": inter_contacts_json,
         "orientation_by_template": orientation_json,

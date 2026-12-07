@@ -6,6 +6,7 @@
   "device": "cuda",
   "fast": true,
   "cutoff_nm": 1.2,
+  "dispcorr": "enerpres",
   "spme_grid": [64, 64, 64],
   "ewald_zfac": 1.0,
   "enable_3dc": false,

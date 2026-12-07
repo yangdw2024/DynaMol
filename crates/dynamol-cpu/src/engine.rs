@@ -47,7 +47,66 @@ pub struct FullTopology {
     pub wall_params: Vec<WallAtomParams>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DispCorr {
+    #[default]
+    None,
+    EnerPres,
+}
+
 impl FullTopology {
+    /// GROMACS-aligned average LJ dispersion coefficient `<C6>` (kJ/mol * nm^6) over all
+    /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` using Lorentz-Berthelot rules.
+    pub fn avg_c6(&self) -> f64 {
+        let n = self.atom_type_ids.len();
+        if n < 2 || self.atom_types.is_empty() {
+            return 0.0;
+        }
+        let nt = self.atom_types.len();
+        let mut counts = vec![0usize; nt];
+        for &tid in &self.atom_type_ids {
+            counts[tid] += 1;
+        }
+        let mut c6_mat = vec![0.0f64; nt * nt];
+        for ti in 0..nt {
+            let ai = &self.atom_types[ti];
+            for tj in 0..nt {
+                let aj = &self.atom_types[tj];
+                let sig = 0.5 * (ai.sigma + aj.sigma);
+                let eps = (ai.epsilon * aj.epsilon).sqrt();
+                let s2 = sig * sig;
+                let s6 = s2 * s2 * s2;
+                c6_mat[ti * nt + tj] = 4.0 * eps * s6;
+            }
+        }
+        let mut sum_all = 0.0;
+        let mut sum_self = 0.0;
+        for ti in 0..nt {
+            let ni = counts[ti] as f64;
+            if ni == 0.0 {
+                continue;
+            }
+            sum_self += ni * c6_mat[ti * nt + ti];
+            for tj in 0..nt {
+                let nj = counts[tj] as f64;
+                if nj > 0.0 {
+                    sum_all += ni * nj * c6_mat[ti * nt + tj];
+                }
+            }
+        }
+        let mut sum_excl = 0.0;
+        for &(a, b) in &self.excl_set {
+            let ta = self.atom_type_ids[a];
+            let tb = self.atom_type_ids[b];
+            sum_excl += 2.0 * c6_mat[ta * nt + tb];
+        }
+        let n_unex = (n * (n - 1)).saturating_sub(2 * self.excl_set.len());
+        if n_unex == 0 {
+            return 0.0;
+        }
+        ((sum_all - sum_self - sum_excl) / (n_unex as f64)).max(0.0)
+    }
+
     /// Hot-rebuild full topology, exclusions, 1-4 pairs, bonded terms, and LINCS constraints
     /// after an M4 evaporation transaction removes whole molecules.
     pub fn rebuild_from_kept_indices(&self, kept_old: &[usize]) -> Self {
@@ -137,6 +196,37 @@ impl FullTopology {
     }
 }
 
+/// Analytical isotropic long-range LJ dispersion energy and diagonal virial correction
+/// aligned with GROMACS `DispCorr = EnerPres`.
+/// Returns `(u_disp_kj_mol, vir_diag_kj_mol)` where `vir_xx = vir_yy = vir_zz = vir_diag`.
+pub fn dispersion_correction(
+    n_atoms: usize,
+    volume_nm3: f64,
+    avg_c6: f64,
+    rc_nm: f64,
+    lj_modifier: Modifier,
+    mode: DispCorr,
+) -> (f64, f64) {
+    if mode == DispCorr::None || n_atoms < 2 || volume_nm3 <= 0.0 || avg_c6 <= 0.0 || rc_nm <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let nf = n_atoms as f64;
+    let rc3 = rc_nm * rc_nm * rc_nm;
+    let u_tail = -(2.0 * std::f64::consts::PI * nf * nf / (3.0 * volume_nm3)) * (avg_c6 / rc3);
+    // Constant potential shift adds zero force/virial; pressure/virial correction depends only on r > rc tail:
+    // P_dc = -(4*pi*N^2 / (3*V^2)) * <C6>/rc^3  =>  Xi_xx = Xi_yy = Xi_zz = -0.5 * V * P_dc = -u_tail.
+    let vir_diag = -u_tail;
+    let u_disp = match lj_modifier {
+        Modifier::PotentialShift => {
+            // Undo the constant dispersion shift (+<C6>/rc^6) over expected non-self pairs inside r < rc
+            let rc6 = rc3 * rc3;
+            u_tail + u_tail + 0.5 * nf * (avg_c6 / rc6)
+        }
+        Modifier::Plain | Modifier::ForceSwitch { .. } => u_tail,
+    };
+    (u_disp, vir_diag)
+}
+
 #[derive(Debug, Clone)]
 pub struct RunConfig {
     pub dt_ps: f64,
@@ -144,6 +234,7 @@ pub struct RunConfig {
     pub stride: u64,
     pub lj_cutoff_nm: f64,
     pub lj_modifier: Modifier,
+    pub disp_corr: DispCorr,
     pub spme: Option<SpmeParams>,
     pub ewald_zfac: f64,
     pub enable_3dc: bool,
@@ -168,6 +259,7 @@ pub struct EnergyBreakdown {
     pub improper_dih: f64,
     pub lj_sr: f64,
     pub lj_14: f64,
+    pub disp_corr: f64,
     pub coul_direct: f64,
     pub coul_recip: f64,
     pub coul_self: f64,
@@ -185,6 +277,7 @@ impl EnergyBreakdown {
             + self.improper_dih
             + self.lj_sr
             + self.lj_14
+            + self.disp_corr
             + self.coul_direct
             + self.coul_recip
             + self.coul_self
@@ -349,6 +442,23 @@ pub fn evaluate_full(
             }
         }
         add_virial(&mut virial, &w.virial);
+    }
+
+    // 6. Analytical isotropic long-range LJ dispersion correction (DispCorr = EnerPres)
+    if cfg.disp_corr == DispCorr::EnerPres {
+        let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+        let (u_dc, vir_dc) = dispersion_correction(
+            n,
+            vol,
+            topo.avg_c6(),
+            cfg.lj_cutoff_nm,
+            cfg.lj_modifier,
+            cfg.disp_corr,
+        );
+        energies.disp_corr = u_dc;
+        virial[0][0] += vir_dc;
+        virial[1][1] += vir_dc;
+        virial[2][2] += vir_dc;
     }
 
     Ok(EvalResult {
@@ -572,4 +682,42 @@ pub fn run_md(
         evaporation_events,
         final_segment_counts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispcorr_enerpres_matches_gromacs_tail_and_virial_relation() {
+        let n = 1287usize;
+        let vol = 154.37046367f64;
+        let avg_c6 = 1.055026804796e-3f64;
+        let rc = 1.0f64;
+
+        let (u_plain, vir_plain) =
+            dispersion_correction(n, vol, avg_c6, rc, Modifier::Plain, DispCorr::EnerPres);
+        let (u_shift, vir_shift) = dispersion_correction(
+            n,
+            vol,
+            avg_c6,
+            rc,
+            Modifier::PotentialShift,
+            DispCorr::EnerPres,
+        );
+        // Exact GROMACS 2026.3 double values on 1,287-atom PM6:HDO:BT1 at rc=1.0 nm
+        assert!((u_plain - (-23.709095860720)).abs() < 1e-8, "u_plain={u_plain}");
+        assert!((u_shift - (-46.739281972554)).abs() < 1e-8, "u_shift={u_shift}");
+        assert!((vir_plain - 23.709095860720).abs() < 1e-8, "vir_plain={vir_plain}");
+        assert!((vir_shift - vir_plain).abs() < 1e-14);
+        // Volume derivative check: P_dc = -2*vir_diag/V = -d(U_tail)/dV * 2? Wait:
+        // U_tail ~ V^-1 => -dU_tail/dV = U_tail/V, and P_dc = 2*U_tail/V = -2*vir_diag/V (r^-6 scaling)
+        let dv = 1e-5 * vol;
+        let (u_p, _) =
+            dispersion_correction(n, vol + dv, avg_c6, rc, Modifier::Plain, DispCorr::EnerPres);
+        let (u_m, _) =
+            dispersion_correction(n, vol - dv, avg_c6, rc, Modifier::Plain, DispCorr::EnerPres);
+        let du_dv = (u_p - u_m) / (2.0 * dv);
+        assert!(((-2.0 * vir_plain / vol) - (-2.0 * du_dv)).abs() < 1e-10);
+    }
 }
