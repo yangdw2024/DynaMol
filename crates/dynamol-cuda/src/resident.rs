@@ -40,6 +40,7 @@ pub struct ResidentEnergies {
     pub kinetic_kj: f64,
     pub virial: [[f64; 3]; 3],
     pub ke_diag: [f64; 3],
+    pub ke_offdiag: [f64; 3],
 }
 
 impl ResidentEnergies {
@@ -101,6 +102,8 @@ unsafe extern "C" {
         remove_com_mode: i32,
         lj_shift: i32,
         coul_shift: i32,
+        comb_rule: i32,
+        lj_rswitch: f64,
     ) -> *mut c_void;
 
     fn dynamol_cuda_resident_apply_thermo_baro(
@@ -108,6 +111,12 @@ unsafe extern "C" {
         v_scale: f64,
         mu_xy: f64,
         mu_z: f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_apply_thermo_baro_aniso(
+        ptr: *mut c_void,
+        v_scale: f64,
+        mat6: *const f64,
     ) -> i32;
 
     fn dynamol_cuda_resident_eval_and_step(
@@ -196,6 +205,8 @@ impl ResidentGpuEngine {
         remove_com_mode: u8,
         lj_shift: bool,
         coul_shift: bool,
+        comb_rule: u8,
+        lj_rswitch: f64,
     ) -> Result<Self, String> {
         let n = positions.len();
         if n == 0 {
@@ -313,6 +324,8 @@ impl ResidentGpuEngine {
                 i32::from(remove_com_mode),
                 i32::from(lj_shift),
                 i32::from(coul_shift),
+                i32::from(comb_rule),
+                lj_rswitch,
             )
         };
         if ptr.is_null() {
@@ -332,7 +345,7 @@ impl ResidentGpuEngine {
         let mut e = [0.0f64; 11];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
-        let mut ke_diag = [0.0f64; 3];
+        let mut ke6 = [0.0f64; 6];
         let mut err = 0u32;
         let mut vram = 0u64;
         let st = unsafe {
@@ -346,7 +359,7 @@ impl ResidentGpuEngine {
                 e.as_mut_ptr(),
                 &mut ke,
                 v6.as_mut_ptr(),
-                ke_diag.as_mut_ptr(),
+                ke6.as_mut_ptr(),
                 &mut err,
                 &mut vram,
             )
@@ -379,7 +392,8 @@ impl ResidentGpuEngine {
                 coul_self: e[10],
                 kinetic_kj: ke,
                 virial,
-                ke_diag,
+                ke_diag: [ke6[0], ke6[1], ke6[2]],
+                ke_offdiag: [ke6[3], ke6[4], ke6[5]],
             },
             vram,
         ))
@@ -396,7 +410,7 @@ impl ResidentGpuEngine {
         let mut e = [0.0f64; 11];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
-        let mut ke_diag = [0.0f64; 3];
+        let mut ke6 = [0.0f64; 6];
         let mut err = 0u32;
         let mut vram = 0u64;
         let st = unsafe {
@@ -410,7 +424,7 @@ impl ResidentGpuEngine {
                 e.as_mut_ptr(),
                 &mut ke,
                 v6.as_mut_ptr(),
-                ke_diag.as_mut_ptr(),
+                ke6.as_mut_ptr(),
                 &mut err,
                 &mut vram,
             )
@@ -443,10 +457,27 @@ impl ResidentGpuEngine {
                 coul_self: e[10],
                 kinetic_kj: ke,
                 virial,
-                ke_diag,
+                ke_diag: [ke6[0], ke6[1], ke6[2]],
+                ke_offdiag: [ke6[3], ke6[4], ke6[5]],
             },
             vram,
         ))
+    }
+
+    pub fn apply_thermo_baro_aniso(
+        &mut self,
+        v_scale: f64,
+        mat6: [f64; 6],
+    ) -> Result<(), String> {
+        let st = unsafe {
+            dynamol_cuda_resident_apply_thermo_baro_aniso(self.ptr, v_scale, mat6.as_ptr())
+        };
+        if st != 0 {
+            return Err(format!(
+                "CUDA anisotropic thermo/baro scaling failed with status {st}"
+            ));
+        }
+        Ok(())
     }
 
     pub fn get_forces(&self) -> Result<Vec<Vec3>, String> {

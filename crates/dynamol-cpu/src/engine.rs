@@ -45,6 +45,7 @@ pub struct FullTopology {
     pub bonded: Vec<BondedTerm>,
     pub constraints: Vec<BondConstraint>,
     pub wall_params: Vec<WallAtomParams>,
+    pub comb_rule: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,7 +73,11 @@ impl FullTopology {
             let ai = &self.atom_types[ti];
             for tj in 0..nt {
                 let aj = &self.atom_types[tj];
-                let sig = 0.5 * (ai.sigma + aj.sigma);
+                let sig = if self.comb_rule == 3 {
+                    (ai.sigma * aj.sigma).sqrt()
+                } else {
+                    0.5 * (ai.sigma + aj.sigma)
+                };
                 let eps = (ai.epsilon * aj.epsilon).sqrt();
                 let s2 = sig * sig;
                 let s6 = s2 * s2 * s2;
@@ -192,6 +197,7 @@ impl FullTopology {
             bonded,
             constraints,
             wall_params,
+            comb_rule: self.comb_rule,
         }
     }
 }
@@ -215,14 +221,40 @@ pub fn dispersion_correction(
     let u_tail = -(2.0 * std::f64::consts::PI * nf * nf / (3.0 * volume_nm3)) * (avg_c6 / rc3);
     // Constant potential shift adds zero force/virial; pressure/virial correction depends only on r > rc tail:
     // P_dc = -(4*pi*N^2 / (3*V^2)) * <C6>/rc^3  =>  Xi_xx = Xi_yy = Xi_zz = -0.5 * V * P_dc = -u_tail.
-    let vir_diag = -u_tail;
-    let u_disp = match lj_modifier {
+    let (u_disp, vir_diag) = match lj_modifier {
         Modifier::PotentialShift => {
             // Undo the constant dispersion shift (+<C6>/rc^6) over expected non-self pairs inside r < rc
             let rc6 = rc3 * rc3;
-            u_tail + u_tail + 0.5 * nf * (avg_c6 / rc6)
+            (u_tail + u_tail + 0.5 * nf * (avg_c6 / rc6), -u_tail)
         }
-        Modifier::Plain | Modifier::ForceSwitch { .. } => u_tail,
+        Modifier::ForceSwitch { start } => {
+            let rc6 = rc3 * rc3;
+            let rs = start;
+            let w = rc_nm - rs;
+            let u6 = -avg_c6 / rc6;
+            let f6 = 6.0 * u6 / rc_nm;
+            let s6 = -7.0 * f6 / rc_nm;
+            let a6 = (w * s6 - 3.0 * f6) / (w * w);
+            let b6 = (2.0 * f6 - w * s6) / (w * w * w);
+            let c_sh = u6 - a6 * (w * w * w) / 3.0 - b6 * (w * w * w * w) / 4.0;
+            let ik = |k: i32| {
+                w.powi(k + 3) / ((k + 3) as f64)
+                    + 2.0 * rs * w.powi(k + 2) / ((k + 2) as f64)
+                    + rs * rs * w.powi(k + 1) / ((k + 1) as f64)
+            };
+            let jk = |k: i32| {
+                w.powi(k + 4) / ((k + 4) as f64)
+                    + 3.0 * rs * w.powi(k + 3) / ((k + 3) as f64)
+                    + 3.0 * rs * rs * w.powi(k + 2) / ((k + 2) as f64)
+                    + rs * rs * rs * w.powi(k + 1) / ((k + 1) as f64)
+            };
+            let pref = 2.0 * std::f64::consts::PI * nf * nf / volume_nm3;
+            let u_sh_int = pref * (rc3 / 3.0) * c_sh - 0.5 * nf * c_sh;
+            let u_sw_int = pref * ((a6 / 3.0) * ik(3) + (b6 / 4.0) * ik(4));
+            let vir_sw = (pref / 6.0) * (a6 * jk(2) + b6 * jk(3));
+            (u_tail + u_sh_int + u_sw_int, -u_tail + vir_sw)
+        }
+        Modifier::Plain => (u_tail, -u_tail),
     };
     (u_disp, vir_diag)
 }
@@ -381,7 +413,7 @@ pub fn evaluate_full(
         cutoff: cfg.lj_cutoff_nm,
         modifier: cfg.lj_modifier,
     };
-    let nb_out = molecular::evaluate(cell, &nb_in)?;
+    let nb_out = molecular::evaluate_with_comb_rule(cell, &nb_in, topo.comb_rule)?;
     energies.lj_sr = nb_out.regular.energy;
     energies.lj_14 = nb_out.special.energy;
     for (dst, (f_reg, f_sp)) in forces

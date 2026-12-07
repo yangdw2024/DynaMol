@@ -2,6 +2,24 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.2.0] - 2026-12-07
+
+Backward-compatible minor feature release adding full 3×3 anisotropic triclinic C-rescale barostat, OPLS-AA geometric LJ combination rule (`comb-rule = 3`), GPU LJ `ForceSwitch` with exact analytical `DispCorr = EnerPres`, direct native `.xtc` trajectory streaming in `run`/`workflow`, cross-version M4 evaporation MSD tracking, and a 1.0 ns 83,930-atom dense dry-film annealing benchmark.
+
+### Added
+- **Full 3×3 Anisotropic Triclinic C-Rescale Barostat** (`dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `BarostatMode::Anisotropic` (`--anisotropic` in `dynamol run`, `"anisotropic": true` in `dynamol workflow`) coupling all 6 independent components of the symmetric 3×3 pressure tensor (full 6-component kinetic energy tensor `[ke_xx, ke_yy, ke_zz, ke_xy, ke_xz, ke_yz]` on GPU + 6-component virial tensor) via upper-triangular cell transformation $\mathbf{H}' = \mathbf{M}\mathbf{H}$ with synchronized host/GPU triclinic box reduction and fail-closed rejection when combined with `--3dc` or `--z-walls`.
+- **OPLS-AA Geometric LJ Combination Rule (`comb-rule = 3`)** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `[ defaults ]` `comb-rule = 3` ($\sigma_{ij} = \sqrt{\sigma_i \sigma_j}$) across topology parsing, generated 1-4 pairs, `VerletList::new_with_comb_rule`, CPU `f64` evaluation, `dynamol analyze` Interaction Energy, and both GPU `f64` and `--fast` kernels (verified to `1.82e-12 kJ/mol` GPU `f64` vs CPU, `9.81e-7 kJ/mol` vs WSL `gmx_d`, and `8.19e-7` fast relative PE).
+- **GPU LJ `ForceSwitch` + Exact Analytical `DispCorr = EnerPres`** (`dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Implemented `Modifier::ForceSwitch { start }` in both GPU `f64` (`k_nonbonded_sr_f64`) and GPU `--fast` 8×8 cluster kernels (`d_lj_fsw_table`), plus exact analytical `ForceSwitch` dispersion energy and virial tail integrals in `engine.rs` (verified to `8.19e-12 kJ/mol` GPU `f64` vs CPU, `8.58e-7 kJ/mol` vs WSL `gmx_d`, and `9.30e-7` fast relative PE).
+- **Direct Native `.xtc` Streaming & Cross-Version M4 Evaporation MSD** (`dynamol-cli`):
+  - `dynamol run --traj-out <path.xtc>` and `dynamol workflow` (`"traj_format": "xtc"`) now stream native GROMACS `.xtc` trajectories directly without post-conversion (validated by WSL `gmx_d check`).
+  - Extended `<traj>.topo.json` sidecar with 1-based `surviving_mol_ids` per `topology_version` so `dynamol analyze` tracks continuous unwrapped COM MSD across M4 solvent evaporation events for all surviving molecules.
+- **Dense 83,930-Atom 1.0 ns GPU Annealing Benchmark & Neighbor-List Hardening** (`dynamol-cuda`, `verification/verify_v1_2_0_84k_1ns.py`):
+  - Expanded GPU 8×8 cluster neighbor-list capacity `kMaxCjPerCluster` from `640` to `1280` after dense cooling tripped `ERR_NBLIST_OVERFLOW` at `r_cut = 1.2 nm` (~80 MiB VRAM overhead, zero throughput penalty).
+  - Verified continuous 1.0 ns (`500,000` steps @ `dt = 2 fs`, `300 K → 380 K → 300 K`, 1 bar NPT, `DispCorr = EnerPres`) on 83,930-atom `PM6:HDO:BT1` (`29.37–40.01 ns/day`, `1,303.6–1,381.6 MiB` VRAM, both `.xtc` stages verified by WSL `gmx_d check`, full Chapter 4 CSVs + 300-DPI summary figure).
+
 ## [1.1.0] - 2026-12-07
 
 Backward-compatible minor feature release adding full triclinic GPU/analysis PBC, pure-Rust `.xtc` native writing, M4 multi-version evaporation analysis, and 5 ns production validation.

@@ -24,9 +24,17 @@ fn add(out: &mut SinglePoint, i: usize, j: usize, d: Vec3, p: &Potential) -> Res
 }
 
 pub fn evaluate(cell: Cell, input: &Input<'_>) -> Result<Output, String> {
+    evaluate_with_comb_rule(cell, input, 2)
+}
+
+pub fn evaluate_with_comb_rule(
+    cell: Cell,
+    input: &Input<'_>,
+    comb_rule: u8,
+) -> Result<Output, String> {
     let cell = input.validate(cell)?;
     let grid = Grid::new(cell, input.positions, input.cutoff);
-    let table = mixed_potentials(input.types, input.cutoff, input.modifier);
+    let table = mixed_potentials(input.types, input.cutoff, input.modifier, comb_rule);
     evaluate_candidates(cell, input, &table, |i, out| grid.neighbors(i, out), None)
 }
 
@@ -51,13 +59,17 @@ pub struct VerletList {
 
 impl VerletList {
     pub fn new(cell: Cell, input: &Input<'_>) -> Result<Self, String> {
+        Self::new_with_comb_rule(cell, input, 2)
+    }
+
+    pub fn new_with_comb_rule(cell: Cell, input: &Input<'_>, comb_rule: u8) -> Result<Self, String> {
         let cell = input.validate(cell)?;
         let radius = super::nve::buffered_radius(cell, input.cutoff);
         let types = input.types.to_vec();
         let atom_types = input.atom_types.to_vec();
         let exclusions = input.exclusions.to_vec();
         let pairs = input.pairs.to_vec();
-        let table = mixed_potentials(&types, input.cutoff, input.modifier);
+        let table = mixed_potentials(&types, input.cutoff, input.modifier, comb_rule);
         let special_table = pairs
             .iter()
             .map(|pair| {
@@ -189,12 +201,22 @@ fn evaluate_candidates(
     })
 }
 
-fn mixed_potentials(types: &[AtomType], cutoff: f64, modifier: Modifier) -> Vec<Potential> {
+fn mixed_potentials(
+    types: &[AtomType],
+    cutoff: f64,
+    modifier: Modifier,
+    comb_rule: u8,
+) -> Vec<Potential> {
     let mut table = Vec::with_capacity(types.len() * types.len());
     for a in types {
         for b in types {
+            let sigma = if comb_rule == 3 {
+                (a.sigma * b.sigma).sqrt()
+            } else {
+                a.sigma / 2.0 + b.sigma / 2.0
+            };
             table.push(Potential::new(Lj {
-                sigma: a.sigma / 2.0 + b.sigma / 2.0,
+                sigma,
                 epsilon: a.epsilon.sqrt() * b.epsilon.sqrt(),
                 cutoff,
                 modifier,

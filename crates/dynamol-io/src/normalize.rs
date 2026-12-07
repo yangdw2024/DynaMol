@@ -67,8 +67,13 @@ pub fn resolve(top: &Topology) -> Result<BTreeMap<String, Molecule>, String> {
                     let (sigma, epsilon, origin) = if term.params.is_empty() {
                         let a = &top.atom_types[&template.atoms[atoms[0]].atom_type];
                         let b = &top.atom_types[&template.atoms[atoms[1]].atom_type];
+                        let sig = if top.defaults.comb_rule == 3 {
+                            (a.sigma * b.sigma).sqrt()
+                        } else {
+                            a.sigma / 2.0 + b.sigma / 2.0
+                        };
                         (
-                            a.sigma / 2.0 + b.sigma / 2.0,
+                            sig,
                             (a.epsilon.sqrt() * b.epsilon.sqrt()) * top.defaults.fudge_lj,
                             PairOrigin::Generated,
                         )

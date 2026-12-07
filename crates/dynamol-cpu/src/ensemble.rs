@@ -154,6 +154,8 @@ pub enum BarostatMode {
     Isotropic,
     /// Couple XY isotropically, keep Z fixed (standard for 2D slab/thin-film with vacuum).
     SemiIsotropicXyOnly,
+    /// Full 3x3 upper-triangular anisotropic cell coupling for triclinic molecular crystals.
+    Anisotropic,
 }
 
 /// Bernetti & Bussi (2020) C-rescale stochastic cell-rescaling barostat.
@@ -193,18 +195,17 @@ impl CRescale {
         p
     }
 
-    /// Apply one C-rescale step, scaling cell and coordinates affinely. Returns [mu_x, mu_y, mu_z].
-    pub fn apply(
+    /// Compute upper-triangular scaling matrix `[m00, m11, m22, m01, m02, m12]` for one C-rescale step.
+    pub fn compute_matrix(
         &self,
-        cell: &mut Cell,
-        positions: &mut [Vec3],
+        cell: Cell,
         pressure_bar: [[f64; 3]; 3],
         dt: f64,
         rng: &mut RngState,
-    ) -> [f64; 3] {
+    ) -> [f64; 6] {
         let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
         let kbt_bar_nm3 = KB * self.temp_ref_k * KJ_MOL_NM3_TO_BAR;
-        let mu = match self.mode {
+        match self.mode {
             BarostatMode::Isotropic => {
                 let p_iso = (pressure_bar[0][0] + pressure_bar[1][1] + pressure_bar[2][2]) / 3.0;
                 let drift = -(self.compressibility_bar_inv * dt / (3.0 * self.tau_p_ps))
@@ -215,7 +216,7 @@ impl CRescale {
                     * rng.normal()
                     / 3.0;
                 let s = (drift + noise).clamp(-0.05, 0.05).exp();
-                [s, s, s]
+                [s, s, s, 0.0, 0.0, 0.0]
             }
             BarostatMode::SemiIsotropicXyOnly => {
                 let p_xy = 0.5 * (pressure_bar[0][0] + pressure_bar[1][1]);
@@ -227,21 +228,80 @@ impl CRescale {
                     * rng.normal()
                     / 2.0;
                 let s = (drift + noise).clamp(-0.05, 0.05).exp();
-                [s, s, 1.0]
+                [s, s, 1.0, 0.0, 0.0, 0.0]
             }
-        };
-        cell.diagonal[0] *= mu[0];
-        cell.diagonal[1] *= mu[1];
-        cell.diagonal[2] *= mu[2];
-        cell.tilt[0] *= mu[0];
-        cell.tilt[1] *= mu[0];
-        cell.tilt[2] *= mu[1];
-        for r in positions.iter_mut() {
-            r[0] *= mu[0];
-            r[1] *= mu[1];
-            r[2] *= mu[2];
+            BarostatMode::Anisotropic => {
+                if !vol.is_finite()
+                    || vol <= 0.0
+                    || !self.tau_p_ps.is_finite()
+                    || self.tau_p_ps <= 0.0
+                    || !self.compressibility_bar_inv.is_finite()
+                    || self.compressibility_bar_inv < 0.0
+                {
+                    return [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+                }
+                let drift_pref = self.compressibility_bar_inv * dt / (3.0 * self.tau_p_ps);
+                let noise_sigma = (2.0 * kbt_bar_nm3 * self.compressibility_bar_inv * dt
+                    / (3.0 * vol * self.tau_p_ps))
+                    .sqrt();
+                let m00 = (-drift_pref * (self.p_ref_bar - pressure_bar[0][0])
+                    + noise_sigma * rng.normal())
+                .clamp(-0.05, 0.05)
+                .exp();
+                let m11 = (-drift_pref * (self.p_ref_bar - pressure_bar[1][1])
+                    + noise_sigma * rng.normal())
+                .clamp(-0.05, 0.05)
+                .exp();
+                let m22 = (-drift_pref * (self.p_ref_bar - pressure_bar[2][2])
+                    + noise_sigma * rng.normal())
+                .clamp(-0.05, 0.05)
+                .exp();
+                let p_xy = 0.5 * (pressure_bar[0][1] + pressure_bar[1][0]);
+                let p_xz = 0.5 * (pressure_bar[0][2] + pressure_bar[2][0]);
+                let p_yz = 0.5 * (pressure_bar[1][2] + pressure_bar[2][1]);
+                let m01 = (drift_pref * p_xy + noise_sigma * rng.normal()).clamp(-0.05, 0.05);
+                let m02 = (drift_pref * p_xz + noise_sigma * rng.normal()).clamp(-0.05, 0.05);
+                let m12 = (drift_pref * p_yz + noise_sigma * rng.normal()).clamp(-0.05, 0.05);
+                [m00, m11, m22, m01, m02, m12]
+            }
         }
-        mu
+    }
+
+    /// Apply upper-triangular scaling matrix `[m00, m11, m22, m01, m02, m12]` to cell (preserving reduced form).
+    pub fn apply_matrix_to_cell(cell: &mut Cell, mat: [f64; 6]) {
+        let [m00, m11, m22, m01, m02, m12] = mat;
+        let [ax, by, cz] = cell.diagonal;
+        let [bx, cx, cy] = cell.tilt;
+        cell.diagonal[0] = m00 * ax;
+        cell.diagonal[1] = m11 * by;
+        cell.diagonal[2] = m22 * cz;
+        cell.tilt[0] = m00 * bx + m01 * by;
+        cell.tilt[1] = m00 * cx + m01 * cy + m02 * cz;
+        cell.tilt[2] = m11 * cy + m12 * cz;
+        if let Ok(red) = cell.reduced() {
+            *cell = red;
+        }
+    }
+
+    /// Apply one C-rescale step, scaling cell and coordinates affinely. Returns [m00, m11, m22].
+    pub fn apply(
+        &self,
+        cell: &mut Cell,
+        positions: &mut [Vec3],
+        pressure_bar: [[f64; 3]; 3],
+        dt: f64,
+        rng: &mut RngState,
+    ) -> [f64; 3] {
+        let mat = self.compute_matrix(*cell, pressure_bar, dt, rng);
+        let [m00, m11, m22, m01, m02, m12] = mat;
+        Self::apply_matrix_to_cell(cell, mat);
+        for r in positions.iter_mut() {
+            let [x, y, z] = *r;
+            r[0] = m00 * x + m01 * y + m02 * z;
+            r[1] = m11 * y + m12 * z;
+            r[2] = m22 * z;
+        }
+        [m00, m11, m22]
     }
 }
 

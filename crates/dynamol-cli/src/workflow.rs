@@ -42,7 +42,13 @@ struct WorkflowPlan {
     nstcouple: usize,
     #[serde(default = "default_true")]
     traj_compressed: bool,
+    #[serde(default = "default_traj_format")]
+    traj_format: String,
     stages: Vec<StageSpec>,
+}
+
+fn default_traj_format() -> String {
+    "dmtj".into()
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +80,8 @@ struct StageSpec {
     pressure_bar: Option<f64>,
     #[serde(default = "default_true")]
     semiisotropic: bool,
+    #[serde(default)]
+    anisotropic: bool,
     #[serde(default = "default_tau_p")]
     tau_p_ps: f64,
     #[serde(default)]
@@ -189,7 +197,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let tag = format!("stage_{idx:02}_{}", st.name);
         let done_path = work_dir.join(format!("{tag}.done.json"));
         let cpt_out = work_dir.join(format!("{tag}.cpt"));
-        let traj_out = work_dir.join(format!("{tag}.dmtj"));
+        let traj_ext = if plan.traj_format.eq_ignore_ascii_case("xtc") {
+            "xtc"
+        } else {
+            "dmtj"
+        };
+        let traj_out = work_dir.join(format!("{tag}.{traj_ext}"));
         let gro_out = work_dir.join(format!("{tag}.gro"));
         let top_out = work_dir.join(format!("{tag}.top"));
 
@@ -232,7 +245,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let seg_traj_out = if is_last_seg {
                 traj_out.clone()
             } else {
-                work_dir.join(format!("{tag}_seg{seg_idx}.dmtj"))
+                work_dir.join(format!("{tag}_seg{seg_idx}.{traj_ext}"))
             };
 
             let mut cmd: Vec<String> = Vec::new();
@@ -319,7 +332,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     cmd.push(pb.to_string());
                     cmd.push("--tau-p".into());
                     cmd.push(st.tau_p_ps.to_string());
-                    if st.semiisotropic {
+                    if st.anisotropic {
+                        cmd.push("--anisotropic".into());
+                    } else if st.semiisotropic {
                         cmd.push("--semiisotropic".into());
                     }
                 }

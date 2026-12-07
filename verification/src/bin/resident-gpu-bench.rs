@@ -203,6 +203,8 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             0,
             true,
             true,
+            2,
+            0.0,
         )?;
         Ok((eng, n, n_lincs))
     };

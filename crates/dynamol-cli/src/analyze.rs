@@ -48,6 +48,7 @@ struct FrameTopology {
     mol_counts_by_tmpl: BTreeMap<String, usize>,
     total_sel_atoms: usize,
     used_fallback_heavy_sel: bool,
+    comb_rule: u8,
 }
 
 impl FrameTopology {
@@ -159,19 +160,26 @@ impl FrameTopology {
             mol_counts_by_tmpl,
             total_sel_atoms,
             used_fallback_heavy_sel,
+            comb_rule: top.defaults.comb_rule as u8,
         }
     }
 }
 
-fn load_topo_sidecar(traj_path: &std::path::Path) -> BTreeMap<u64, Vec<(String, usize)>> {
+type TopoSidecar = (
+    BTreeMap<u64, Vec<(String, usize)>>,
+    BTreeMap<u64, Vec<u64>>,
+);
+
+fn load_topo_sidecar(traj_path: &std::path::Path) -> TopoSidecar {
     let sidecar = PathBuf::from(format!("{}.topo.json", traj_path.display()));
     let Ok(txt) = fs::read_to_string(&sidecar) else {
-        return BTreeMap::new();
+        return (BTreeMap::new(), BTreeMap::new());
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-        return BTreeMap::new();
+        return (BTreeMap::new(), BTreeMap::new());
     };
     let mut out = BTreeMap::new();
+    let mut mol_ids = BTreeMap::new();
     if let Some(obj) = val.get("versions").and_then(|v| v.as_object()) {
         for (k, arr) in obj {
             let Ok(ver) = k.parse::<u64>() else { continue };
@@ -190,7 +198,17 @@ fn load_topo_sidecar(traj_path: &std::path::Path) -> BTreeMap<u64, Vec<(String, 
             }
         }
     }
-    out
+    if let Some(obj) = val.get("surviving_mol_ids").and_then(|v| v.as_object()) {
+        for (k, arr) in obj {
+            let Ok(ver) = k.parse::<u64>() else { continue };
+            let Some(items) = arr.as_array() else { continue };
+            let ids: Vec<u64> = items.iter().filter_map(|v| v.as_u64()).collect();
+            if !ids.is_empty() {
+                mol_ids.insert(ver, ids);
+            }
+        }
+    }
+    (out, mol_ids)
 }
 
 fn infer_evaporated_blocks(
@@ -771,7 +789,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(ref tp) => Some(dynamol_io::top::read_top(tp)?),
         None => None,
     };
-    let version_blocks = load_topo_sidecar(&path);
+    let (version_blocks, version_mol_ids) = load_topo_sidecar(&path);
     let base_blocks: Vec<(String, usize)> = top_opt
         .as_ref()
         .map(|t| t.blocks.iter().map(|b| (b.name.clone(), b.count)).collect())
@@ -823,11 +841,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let pair_cutoff = rdf_rmax.max(0.40).max(ie_cutoff);
 
     let mut msd_times: Vec<f64> = Vec::new();
-    let mut msd_unwrapped_coms: Vec<Vec<[f64; 3]>> = Vec::new();
-    let mut msd_mol_templates: Vec<String> = Vec::new();
-    let mut prev_raw_coms: Option<Vec<[f64; 3]>> = None;
-    let mut cur_unwrap_coms: Vec<[f64; 3]> = Vec::new();
-    let mut msd_locked_out = false;
+    // Cross-version continuous MSD tracking by stable molecule ID:
+    // mol_id -> (template, prev_raw_com, cur_unwrapped_com, per-frame unwrapped positions indexed by msd_times slot)
+    type MsdTrack = (String, [f64; 3], [f64; 3], Vec<[f64; 3]>);
+    let mut msd_tracks: BTreeMap<u64, MsdTrack> = BTreeMap::new();
+    let mut msd_first_ver: Option<u64> = None;
 
     let last_lz = frames.last().unwrap().cell.diagonal[2];
     let dz = last_lz / (z_bins as f64);
@@ -957,7 +975,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 && ft.atom_mol_id[a] != ft.atom_mol_id[b]
             {
                 let key = ordered_pair_key(&ft.atom_templates[a], &ft.atom_templates[b]);
-                let sig = 0.5 * (ft.atom_sigmas[a] + ft.atom_sigmas[b]);
+                let sig = if ft.comb_rule == 3 {
+                    (ft.atom_sigmas[a] * ft.atom_sigmas[b]).sqrt()
+                } else {
+                    0.5 * (ft.atom_sigmas[a] + ft.atom_sigmas[b])
+                };
                 let eps = (ft.atom_epsilons[a] * ft.atom_epsilons[b]).sqrt();
                 let mut e_lj = 0.0;
                 if eps > 0.0 && sig > 0.0 {
@@ -1093,39 +1115,49 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 frame_partner_share.insert(tname.clone(), json!(pm));
             }
 
-            if !msd_locked_out {
+            let first_v = *msd_first_ver.get_or_insert(f.topology_version);
+            let frame_mol_ids: Option<Vec<u64>> = version_mol_ids
+                .get(&f.topology_version)
+                .filter(|ids| ids.len() == ft.mol_spans.len())
+                .cloned()
+                .or_else(|| {
+                    (f.topology_version == first_v).then(|| (0..ft.mol_spans.len() as u64).collect())
+                });
+            if let Some(mids) = frame_mol_ids {
                 let raw_coms: Vec<[f64; 3]> = ft
                     .mol_spans
                     .iter()
                     .map(|sp| mol_com_mic(&f.positions, sp, f.cell))
                     .collect();
-                if let Some(ref prev) = prev_raw_coms {
-                    if prev.len() == raw_coms.len() {
-                        for (m_i, (r_cur, r_prev)) in raw_coms.iter().zip(prev.iter()).enumerate() {
-                            let d = mic_cell(
-                                f.cell,
-                                [
-                                    r_cur[0] - r_prev[0],
-                                    r_cur[1] - r_prev[1],
-                                    r_cur[2] - r_prev[2],
-                                ],
-                            );
-                            cur_unwrap_coms[m_i][0] += d[0];
-                            cur_unwrap_coms[m_i][1] += d[1];
-                            cur_unwrap_coms[m_i][2] += d[2];
-                        }
-                        prev_raw_coms = Some(raw_coms);
-                        msd_times.push(f.time_ps);
-                        msd_unwrapped_coms.push(cur_unwrap_coms.clone());
-                    } else {
-                        msd_locked_out = true;
+                let is_first_msd_frame = msd_times.is_empty();
+                msd_times.push(f.time_ps);
+                for (m_i, &mid) in mids.iter().enumerate() {
+                    let r_cur = raw_coms[m_i];
+                    if is_first_msd_frame {
+                        msd_tracks.insert(
+                            mid,
+                            (
+                                ft.mol_spans[m_i].template.clone(),
+                                r_cur,
+                                r_cur,
+                                vec![r_cur],
+                            ),
+                        );
+                    } else if let Some((_, prev_raw, cur_unwrap, hist)) = msd_tracks.get_mut(&mid) {
+                        let d = mic_cell(
+                            f.cell,
+                            [
+                                r_cur[0] - prev_raw[0],
+                                r_cur[1] - prev_raw[1],
+                                r_cur[2] - prev_raw[2],
+                            ],
+                        );
+                        cur_unwrap[0] += d[0];
+                        cur_unwrap[1] += d[1];
+                        cur_unwrap[2] += d[2];
+                        *prev_raw = r_cur;
+                        hist.push(*cur_unwrap);
                     }
-                } else {
-                    msd_mol_templates = ft.mol_spans.iter().map(|s| s.template.clone()).collect();
-                    cur_unwrap_coms = raw_coms.clone();
-                    prev_raw_coms = Some(raw_coms);
-                    msd_times.push(f.time_ps);
-                    msd_unwrapped_coms.push(cur_unwrap_coms.clone());
                 }
             }
         }
@@ -1300,11 +1332,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
 
     // Per-component MSD(dt) and Einstein self-diffusion D = slope / 6
+    // Tracks all surviving molecules across M4 evaporation events via stable molecule IDs.
     let mut msd_dt: Vec<f64> = Vec::new();
     let mut msd_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut msd_summary_json = serde_json::Map::new();
-    if msd_unwrapped_coms.len() >= 2 {
-        let nf_m = msd_unwrapped_coms.len();
+    if msd_times.len() >= 2 {
+        let nf_m = msd_times.len();
         let t0 = msd_times[0];
         let uniform = if nf_m >= 3 {
             let dt0 = msd_times[1] - msd_times[0];
@@ -1315,33 +1348,35 @@ pub fn run(args: &[String]) -> Result<(), String> {
         } else {
             true
         };
-        let mut mols_by_tmpl: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (midx, tname) in msd_mol_templates.iter().enumerate() {
-            mols_by_tmpl
-                .entry(tname.clone())
-                .or_default()
-                .push(midx);
+        let mut tracks_by_tmpl: BTreeMap<String, Vec<&Vec<[f64; 3]>>> = BTreeMap::new();
+        for (tname, _, _, hist) in msd_tracks.values() {
+            if hist.len() == nf_m {
+                tracks_by_tmpl.entry(tname.clone()).or_default().push(hist);
+            }
         }
         let max_lag = nf_m - 1;
         for &tm in &msd_times {
             msd_dt.push(tm - t0);
         }
-        for (tname, mlist) in &mols_by_tmpl {
+        for (tname, hists) in &tracks_by_tmpl {
+            if hists.is_empty() {
+                continue;
+            }
             let mut curve = vec![0.0f64; max_lag + 1];
             for (lag, c_val) in curve.iter_mut().enumerate().skip(1) {
                 let mut sum_r2 = 0.0;
                 let n_origins = if uniform { nf_m - lag } else { 1 };
                 for orig in 0..n_origins {
-                    let c0 = &msd_unwrapped_coms[orig];
-                    let c1 = &msd_unwrapped_coms[orig + lag];
-                    for &midx in mlist {
-                        let dx = c1[midx][0] - c0[midx][0];
-                        let dy = c1[midx][1] - c0[midx][1];
-                        let dz_m = c1[midx][2] - c0[midx][2];
+                    for hist in hists {
+                        let c0 = hist[orig];
+                        let c1 = hist[orig + lag];
+                        let dx = c1[0] - c0[0];
+                        let dy = c1[1] - c0[1];
+                        let dz_m = c1[2] - c0[2];
                         sum_r2 += dx * dx + dy * dy + dz_m * dz_m;
                     }
                 }
-                *c_val = sum_r2 / ((n_origins * mlist.len()) as f64);
+                *c_val = sum_r2 / ((n_origins * hists.len()) as f64);
             }
             let fit_start = if curve.len() >= 5 { curve.len() / 5 } else { 0 };
             let slope = linear_slope(&msd_dt[fit_start..], &curve[fit_start..]);
@@ -1350,7 +1385,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             msd_summary_json.insert(
                 tname.clone(),
                 json!({
-                    "n_molecules": mlist.len(),
+                    "n_molecules": hists.len(),
                     "final_dt_ps": msd_dt.last().copied().unwrap_or(0.0),
                     "final_msd_nm2": curve.last().copied().unwrap_or(0.0),
                     "d_nm2_per_ps": d_nm2_ps,

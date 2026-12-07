@@ -117,8 +117,8 @@ impl Defaults {
         };
         let nbfunc = integer(nb, "nbfunc")?;
         let comb_rule = integer(comb, "comb-rule")?;
-        if nbfunc != 1 || comb_rule != 2 {
-            return Err(format!("unsupported nbfunc {nb} or comb-rule {comb}"));
+        if nbfunc != 1 || (comb_rule != 2 && comb_rule != 3) {
+            return Err(format!("unsupported nbfunc {nb} or comb-rule {comb} (supported: nbfunc=1, comb-rule=2|3)"));
         }
         let gen_pairs = match gen_pairs.to_ascii_lowercase().as_str() {
             "yes" => true,

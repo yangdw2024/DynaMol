@@ -10,7 +10,7 @@ use dynamol_cpu::engine::{
 };
 use dynamol_cpu::engine::{BondedKind, BondedTerm, DispCorr, FullTopology, RunConfig, run_md};
 #[cfg(feature = "cuda")]
-use dynamol_cpu::ensemble::{KB, KJ_MOL_NM3_TO_BAR, RngState};
+use dynamol_cpu::ensemble::{CRescale, KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
 use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 #[cfg(feature = "cuda")]
@@ -23,6 +23,7 @@ use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{LincsGpu, Pair14Gpu, ResidentGpuEngine};
 use dynamol_io::traj::{TrajFrame, TrajWriter};
+use dynamol_io::xtc::XtcWriter;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -214,6 +215,7 @@ fn build_full_topology(
         bonded,
         constraints,
         wall_params,
+        comb_rule: model.top.defaults.comb_rule as u8,
     })
 }
 
@@ -227,6 +229,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut stride = 10_u64;
     let mut cutoff = 1.2_f64;
     let mut lj_mod = Modifier::PotentialShift;
+    let mut use_force_switch = false;
+    let mut lj_rswitch: Option<f64> = None;
     let mut disp_corr = DispCorr::None;
     let mut enable_spme = true;
     let mut spme_grid = [32usize, 32, 32];
@@ -280,11 +284,25 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--stride" => { stride = next(i)?.parse().map_err(|_| "bad --stride")?; i += 2; }
             "--cutoff" => { cutoff = next(i)?.parse().map_err(|_| "bad --cutoff")?; i += 2; }
             "--lj-modifier" => {
-                lj_mod = match next(i)? {
-                    "plain" => Modifier::Plain,
-                    "shift" => Modifier::PotentialShift,
+                match next(i)?.to_ascii_lowercase().as_str() {
+                    "plain" | "none" => {
+                        use_force_switch = false;
+                        lj_mod = Modifier::Plain;
+                    }
+                    "shift" | "potential-shift" => {
+                        use_force_switch = false;
+                        lj_mod = Modifier::PotentialShift;
+                    }
+                    "switch" | "force-switch" => {
+                        use_force_switch = true;
+                    }
                     other => return Err(format!("unknown --lj-modifier {other}")),
                 };
+                i += 2;
+            }
+            "--lj-rswitch" => {
+                let sw: f64 = next(i)?.parse().map_err(|_| "bad --lj-rswitch")?;
+                lj_rswitch = Some(sw);
                 i += 2;
             }
             "--dispcorr" => {
@@ -320,6 +338,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--tau-t" => { tau_t_ps = next(i)?.parse().map_err(|_| "bad --tau-t")?; i += 2; }
             "--pressure" => { pressure_bar = Some(next(i)?.parse().map_err(|_| "bad --pressure")?); i += 2; }
             "--semiisotropic" => { baro_mode = BarostatMode::SemiIsotropicXyOnly; i += 1; }
+            "--anisotropic" => { baro_mode = BarostatMode::Anisotropic; i += 1; }
             "--tau-p" => { tau_p_ps = next(i)?.parse().map_err(|_| "bad --tau-p")?; i += 2; }
             "--compressibility" => { compressibility = next(i)?.parse().map_err(|_| "bad --compressibility")?; i += 2; }
             "--seed" => { rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
@@ -341,6 +360,18 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--minimize-step-nm" => { minimize_step_nm = next(i)?.parse().map_err(|_| "bad --minimize-step-nm")?; i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
+    }
+
+    if use_force_switch {
+        lj_mod = Modifier::ForceSwitch {
+            start: lj_rswitch.unwrap_or(cutoff * 0.8),
+        };
+    }
+    if baro_mode == BarostatMode::Anisotropic && (enable_3dc || enable_walls) {
+        return Err(
+            "--anisotropic barostat is incompatible with --3dc or --z-walls (use --semiisotropic instead)"
+                .into(),
+        );
     }
 
     let gro_path = gro.ok_or("missing --gro <frame.gro>")?;
@@ -515,21 +546,55 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     };
 
     if let Some(ref tpath) = traj_out {
-        let mut tw = if traj_compressed {
-            TrajWriter::create_compressed(tpath)?
+        let is_xtc = tpath
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xtc"));
+        if is_xtc {
+            let mut by_ver: BTreeMap<u64, Vec<&dynamol_cpu::engine::SampledFrame>> = BTreeMap::new();
+            for fr in &summary.sampled_frames {
+                by_ver.entry(fr.topology_version).or_default().push(fr);
+            }
+            let multi_ver = by_ver.len() > 1;
+            for (ver, vframes) in &by_ver {
+                let out_path = if multi_ver {
+                    let stem = tpath
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("traj");
+                    tpath.with_file_name(format!("{stem}_v{ver}.xtc"))
+                } else {
+                    tpath.clone()
+                };
+                let mut xw = XtcWriter::create(&out_path)?;
+                for fr in vframes {
+                    xw.write_frame(&TrajFrame {
+                        topology_version: fr.topology_version,
+                        step: fr.step,
+                        time_ps: fr.time_ps,
+                        cell: fr.cell,
+                        positions: fr.positions.clone(),
+                    })?;
+                }
+                xw.flush()?;
+            }
         } else {
-            TrajWriter::create(tpath)?
-        };
-        for fr in &summary.sampled_frames {
-            tw.write_frame(&TrajFrame {
-                topology_version: fr.topology_version,
-                step: fr.step,
-                time_ps: fr.time_ps,
-                cell: fr.cell,
-                positions: fr.positions.clone(),
-            })?;
+            let mut tw = if traj_compressed {
+                TrajWriter::create_compressed(tpath)?
+            } else {
+                TrajWriter::create(tpath)?
+            };
+            for fr in &summary.sampled_frames {
+                tw.write_frame(&TrajFrame {
+                    topology_version: fr.topology_version,
+                    step: fr.step,
+                    time_ps: fr.time_ps,
+                    cell: fr.cell,
+                    positions: fr.positions.clone(),
+                })?;
+            }
+            tw.flush()?;
         }
-        tw.flush()?;
         if !summary.evaporation_events.is_empty() {
             let mut cur_blocks: Vec<(String, usize)> = model
                 .top
@@ -537,23 +602,34 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 .iter()
                 .map(|b| (b.name.clone(), b.count))
                 .collect();
+            let total_init_mols: usize = cur_blocks.iter().map(|(_, c)| *c).sum();
+            let mut surviving_ids: Vec<u64> = (1..=(total_init_mols as u64)).collect();
             let init_ver = summary
-                .sampled_frames
+                .evaporation_events
                 .first()
-                .map_or(0, |f| f.topology_version);
+                .map_or(0, |e| e.from_version);
             let mut versions_map: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+            let mut mol_ids_map: BTreeMap<String, Vec<u64>> = BTreeMap::new();
             versions_map.insert(init_ver.to_string(), cur_blocks.clone());
+            mol_ids_map.insert(init_ver.to_string(), surviving_ids.clone());
             for ev in &summary.evaporation_events {
+                let mut rm_ids = HashSet::new();
                 for rm in &ev.removed {
                     if let Some(slot) = cur_blocks.get_mut(rm.segment_index) {
                         slot.1 = slot.1.saturating_sub(1);
                     }
+                    rm_ids.insert(rm.mol_id);
                 }
+                surviving_ids.retain(|id| !rm_ids.contains(id));
                 versions_map.insert(ev.to_version.to_string(), cur_blocks.clone());
+                mol_ids_map.insert(ev.to_version.to_string(), surviving_ids.clone());
             }
             let topo_sidecar = PathBuf::from(format!("{}.topo.json", tpath.display()));
-            let payload = serde_json::to_string_pretty(&json!({ "versions": versions_map }))
-                .map_err(|e| e.to_string())?;
+            let payload = serde_json::to_string_pretty(&json!({
+                "versions": versions_map,
+                "surviving_mol_ids": mol_ids_map,
+            }))
+            .map_err(|e| e.to_string())?;
             fs::write(&topo_sidecar, payload)
                 .map_err(|e| format!("write {}: {e}", topo_sidecar.display()))?;
         }
@@ -759,15 +835,10 @@ fn build_resident_gpu_engine(
         0
     };
 
-    let lj_shift = match cfg.lj_modifier {
-        Modifier::PotentialShift => true,
-        Modifier::Plain => false,
-        Modifier::ForceSwitch { .. } => {
-            return Err(
-                "GPU resident engine does not support LJ ForceSwitch modifier yet; use --device cpu or PotentialShift"
-                    .to_string(),
-            );
-        }
+    let (lj_shift, lj_rswitch) = match cfg.lj_modifier {
+        Modifier::PotentialShift => (true, 0.0),
+        Modifier::Plain => (false, 0.0),
+        Modifier::ForceSwitch { start } => (false, start),
     };
     let coul_shift = cfg.spme.as_ref().is_none_or(|spme| spme.shift);
 
@@ -802,6 +873,8 @@ fn build_resident_gpu_engine(
         remove_com_mode,
         lj_shift,
         coul_shift,
+        topo.comb_rule,
+        lj_rswitch,
     )
 }
 
@@ -1212,34 +1285,56 @@ fn run_md_cuda(
             es.ke_diag[1] * v2,
             es.ke_diag[2] * v2,
         ];
+        let ke_off_scaled = [
+            es.ke_offdiag[0] * v2,
+            es.ke_offdiag[1] * v2,
+            es.ke_offdiag[2] * v2,
+        ];
 
-        // Instantaneous full-virial C-rescale factor from scaled kinetic tensor + instantaneous virial
-        let (mu_xy, mu_z) = if let Some(p_ref) = cfg.pressure_bar {
+        // Instantaneous full-virial 3x3 C-rescale matrix (isotropic / semiisotropic / anisotropic)
+        let baro_mat = if let Some(p_ref) = cfg.pressure_bar {
             let t_ref = cur_temp_ref.unwrap_or(300.0);
             let pref = (2.0 / vol_prev) * KJ_MOL_NM3_TO_BAR;
-            let p_xx = pref * (ke_diag_scaled[0] - cur_virial[0][0]);
-            let p_yy = pref * (ke_diag_scaled[1] - cur_virial[1][1]);
-            let p_zz = pref * (ke_diag_scaled[2] - cur_virial[2][2]);
-            let (p_inst, denom, scale_z) = match cfg.barostat_mode {
-                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0, true),
-                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0, false),
+            let p_tensor = [
+                [
+                    pref * (ke_diag_scaled[0] - cur_virial[0][0]),
+                    pref * (ke_off_scaled[0] - cur_virial[0][1]),
+                    pref * (ke_off_scaled[1] - cur_virial[0][2]),
+                ],
+                [
+                    pref * (ke_off_scaled[0] - cur_virial[1][0]),
+                    pref * (ke_diag_scaled[1] - cur_virial[1][1]),
+                    pref * (ke_off_scaled[2] - cur_virial[1][2]),
+                ],
+                [
+                    pref * (ke_off_scaled[1] - cur_virial[2][0]),
+                    pref * (ke_off_scaled[2] - cur_virial[2][1]),
+                    pref * (ke_diag_scaled[2] - cur_virial[2][2]),
+                ],
+            ];
+            let br = CRescale {
+                mode: cfg.barostat_mode,
+                p_ref_bar: p_ref,
+                tau_p_ps: cfg.tau_p_ps,
+                compressibility_bar_inv: cfg.compressibility_bar_inv,
+                temp_ref_k: t_ref,
             };
-            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
-            let drift = -(cfg.compressibility_bar_inv * dt_eff / (denom * cfg.tau_p_ps))
-                * (p_ref - p_inst);
-            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * dt_eff
-                / (vol_prev * cfg.tau_p_ps))
-                .sqrt()
-                * rng.normal()
-                / denom;
-            let mu = (drift + noise).clamp(-0.05, 0.05).exp();
-            (mu, if scale_z { mu } else { 1.0 })
+            br.compute_matrix(cell, p_tensor, dt_eff, &mut rng)
         } else {
-            (1.0, 1.0)
+            [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
         };
+        let has_aniso = baro_mat[3] != 0.0
+            || baro_mat[4] != 0.0
+            || baro_mat[5] != 0.0
+            || (baro_mat[0] - baro_mat[1]).abs() > 0.0;
+        let has_box_scale = has_aniso
+            || (baro_mat[0] - 1.0).abs() > 0.0
+            || (baro_mat[2] - 1.0).abs() > 0.0;
 
-        if (v_scale - 1.0).abs() > 0.0 || (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
-            eng.apply_thermo_baro(v_scale, mu_xy, mu_z)?;
+        if has_aniso {
+            eng.apply_thermo_baro_aniso(v_scale, baro_mat)?;
+        } else if (v_scale - 1.0).abs() > 0.0 || has_box_scale {
+            eng.apply_thermo_baro(v_scale, baro_mat[0], baro_mat[2])?;
         }
 
         time_ps += dt_eff;
@@ -1259,13 +1354,8 @@ fn run_md_cuda(
             );
         }
 
-        if (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
-            cell.diagonal[0] *= mu_xy;
-            cell.diagonal[1] *= mu_xy;
-            cell.diagonal[2] *= mu_z;
-            cell.tilt[0] *= mu_xy;
-            cell.tilt[1] *= mu_xy;
-            cell.tilt[2] *= mu_xy;
+        if has_box_scale {
+            CRescale::apply_matrix_to_cell(&mut cell, baro_mat);
         }
 
         // Live mid-loop GPU M4 solvent evaporation + GPU hot-rebuild
