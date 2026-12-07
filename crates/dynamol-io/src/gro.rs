@@ -53,8 +53,11 @@ impl Gro {
 }
 
 pub fn read_gro(path: &Path) -> Result<Gro, String> {
-    let input = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&input).map_err(|e| format!("{}:{e}", path.display()))
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let input = String::from_utf8_lossy(&bytes);
+    let mut gro = parse(&input).map_err(|e| format!("{}:{e}", path.display()))?;
+    gro.sha256 = format!("{:x}", Sha256::digest(&bytes));
+    Ok(gro)
 }
 
 fn parse(input: &str) -> Result<Gro, String> {

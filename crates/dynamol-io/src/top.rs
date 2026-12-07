@@ -248,7 +248,7 @@ impl Term {
             .ok_or_else(|| format!("missing function in {kind}"))?;
         let function: u32 = integer(f, "function")?;
         let valid = if kind == "dihedrals" {
-            matches!(function, 4 | 9)
+            matches!(function, 1 | 4 | 9)
         } else {
             function == 1
         };
@@ -470,7 +470,10 @@ impl Parser {
             return Err(format!("maximum include depth exceeded at {label}"));
         }
         let bytes = fs::read(&file).map_err(|e| format!("{label}: {e}"))?;
-        let text = std::str::from_utf8(&bytes).map_err(|e| format!("{label}: {e}"))?;
+        // GROMACS .top/.itp files on Windows frequently contain non-UTF-8 (e.g. GBK) bytes
+        // inside `;` comments. Hash exact raw bytes and lossy-decode text so comments never fail.
+        let text_owned = String::from_utf8_lossy(&bytes);
+        let text: &str = text_owned.as_ref();
         self.files
             .insert(label.clone(), format!("{:x}", Sha256::digest(&bytes)));
         stack.push(file.clone());

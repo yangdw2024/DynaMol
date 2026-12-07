@@ -1,0 +1,65 @@
+{
+  "name": "Binary_OPV_Bulk_Equilibration_And_Annealing",
+  "gro": "path/to/binary_blend.gro",
+  "top": "path/to/binary_blend.top",
+  "work_dir": ".cache/runs/example_binary_opv",
+  "device": "cuda",
+  "fast": true,
+  "cutoff_nm": 1.2,
+  "spme_grid": [64, 64, 64],
+  "ewald_zfac": 1.0,
+  "enable_3dc": false,
+  "enable_walls": false,
+  "nstlist": 20,
+  "nstcouple": 10,
+  "traj_compressed": true,
+  "stages": [
+    {
+      "name": "em",
+      "kind": "minimize",
+      "steps": 100,
+      "minimize_step_nm": 0.002
+    },
+    {
+      "name": "nvt_heat",
+      "kind": "nvt",
+      "steps": 5000,
+      "dt_ps": 0.002,
+      "stride": 250,
+      "lincs": true,
+      "temp_k": 150.0,
+      "temp_end_k": 300.0,
+      "tau_t_ps": 0.5
+    },
+    {
+      "name": "npt_isotropic_300k",
+      "kind": "npt",
+      "steps": 25000,
+      "dt_ps": 0.002,
+      "stride": 500,
+      "lincs": true,
+      "temp_k": 300.0,
+      "tau_t_ps": 0.5,
+      "pressure_bar": 1.0,
+      "semiisotropic": false,
+      "tau_p_ps": 1.0
+    },
+    {
+      "name": "thermal_annealing_373k",
+      "kind": "annealing",
+      "dt_ps": 0.002,
+      "stride": 500,
+      "lincs": true,
+      "tau_t_ps": 0.5,
+      "pressure_bar": 1.0,
+      "semiisotropic": false,
+      "tau_p_ps": 1.0,
+      "segments": [
+        { "temp_start_k": 300.0, "temp_end_k": 373.0, "steps": 50000 },
+        { "temp_start_k": 373.0, "temp_end_k": 373.0, "steps": 300000 },
+        { "temp_start_k": 373.0, "temp_end_k": 300.0, "steps": 100000 },
+        { "temp_start_k": 300.0, "temp_end_k": 300.0, "steps": 50000 }
+      ]
+    }
+  ]
+}

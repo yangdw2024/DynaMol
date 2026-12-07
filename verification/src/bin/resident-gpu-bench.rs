@@ -216,7 +216,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
         1,
         None,
     )?;
-    let (e_f64, _) = mini_f64.eval_and_step(false, 0.002, 1.0, 1.0)?;
+    let (e_f64, _) = mini_f64.eval_and_step(false, 0.002, 1.0, 1.0, 1.0)?;
     let f_f64 = mini_f64.get_forces()?;
     let gmx_pot = 639.692395973685;
     let diff_f64 = (e_f64.total_potential() - gmx_pot).abs();
@@ -239,7 +239,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
         20,
         None,
     )?;
-    let (e_fast, _) = mini_fast.eval_and_step(false, 0.002, 1.0, 1.0)?;
+    let (e_fast, _) = mini_fast.eval_and_step(false, 0.002, 1.0, 1.0, 1.0)?;
     let f_fast = mini_fast.get_forces()?;
     let mut sq_sum = 0.0;
     let mut max_abs = 0.0f64;
@@ -271,7 +271,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
         20,
         Some(0.03),
     )?;
-    if bad_eng.eval_and_step(false, 0.002, 1.0, 1.0).is_ok() {
+    if bad_eng.eval_and_step(false, 0.002, 1.0, 1.0, 1.0).is_ok() {
         return Err("0.05 nm Z-wall hardware guard failed to trigger!".into());
     }
     println!("Hardware 0.05 nm Z-wall safety guard: TRIGGERED & ABORTED CLEANLY");
@@ -293,7 +293,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
     )?;
     // Warmup 10 steps (with GPU LINCS + Leap-frog)
     for _ in 0..10 {
-        let (e, _) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0)?;
+        let (e, _) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0, 1.0)?;
         if !e.total_potential().is_finite() {
             return Err("non-finite energy during 158k mixed warmup".into());
         }
@@ -304,7 +304,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
     let t0 = Instant::now();
     let mut last_e = 0.0;
     for _ in 0..n_meas {
-        let (e, vram) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0)?;
+        let (e, vram) = full_eng.eval_and_step(true, 0.001, 0.995, 1.0, 1.0)?;
         last_e = e.total_potential();
         if !last_e.is_finite() {
             return Err("non-finite energy during 158k mixed steady-state".into());
@@ -321,7 +321,7 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
     // Also measure 60 steady-state steps in GROMACS-style nstcouple=10 pipelined bursts (6 x 10 steps)
     let t_b0 = Instant::now();
     for _ in 0..6 {
-        let (e, vram) = full_eng.run_burst(10, 0.001, 0.995, 1.0)?;
+        let (e, vram) = full_eng.run_burst(10, 0.001, 0.995, 1.0, 1.0)?;
         last_e = e.total_potential();
         if !last_e.is_finite() {
             return Err("non-finite energy during 158k burst steady-state".into());

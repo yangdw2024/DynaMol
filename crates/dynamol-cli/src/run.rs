@@ -158,7 +158,7 @@ fn build_full_topology(
                             },
                         });
                     }
-                    ("dihedrals", Some(9)) if term.atoms.len() == 4 && term.params.len() >= 3 => {
+                    ("dihedrals", Some(1 | 9)) if term.atoms.len() == 4 && term.params.len() >= 3 => {
                         bonded.push(BondedTerm {
                             atoms: vec![
                                 offset + term.atoms[0] - 1,
@@ -817,7 +817,8 @@ fn write_updated_top(
     model: &dynamol_io::Model,
     seg_counts: &[usize],
 ) -> Result<(), String> {
-    let raw = fs::read_to_string(orig_top).map_err(|e| format!("read {}: {e}", orig_top.display()))?;
+    let bytes = fs::read(orig_top).map_err(|e| format!("read {}: {e}", orig_top.display()))?;
+    let raw = String::from_utf8_lossy(&bytes);
     let mut out = String::new();
     for line in raw.lines() {
         if line.trim().to_ascii_lowercase().starts_with("[ molecules ]") {
@@ -888,12 +889,16 @@ fn run_md_cuda(
     let mut peak_vram = 0u64;
     if minimize_steps > 0 {
         for _ in 0..minimize_steps {
-            let (_em, vm) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0)?;
+            let (_em, vm) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0)?;
             peak_vram = peak_vram.max(vm);
             eng.minimize_step(minimize_step_nm, minimize_step_nm)?;
         }
+        let (p_m, v_m, c_m) = eng.get_state()?;
+        positions = p_m;
+        velocities = v_m;
+        cell = c_m;
     }
-    let (e0, vram0) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0)?;
+    let (e0, vram0) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0)?;
     peak_vram = peak_vram.max(vram0);
 
     let initial_forces = if read_initial_forces {
@@ -1047,16 +1052,16 @@ fn run_md_cuda(
         };
 
         // Compute exact full-virial C-rescale factor on host (matches CRescale::apply)
-        let mu_xy = if let Some(p_ref) = cfg.pressure_bar {
+        let (mu_xy, mu_z) = if let Some(p_ref) = cfg.pressure_bar {
             let t_ref = cur_temp_ref.unwrap_or(300.0);
             let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
             let pref = (2.0 / vol) * KJ_MOL_NM3_TO_BAR;
             let p_xx = pref * (last_ke_diag[0] - last_virial[0][0]);
             let p_yy = pref * (last_ke_diag[1] - last_virial[1][1]);
             let p_zz = pref * (last_ke_diag[2] - last_virial[2][2]);
-            let (p_inst, denom) = match cfg.barostat_mode {
-                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0),
-                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0),
+            let (p_inst, denom, scale_z) = match cfg.barostat_mode {
+                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0, true),
+                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0, false),
             };
             let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
             let drift = -(cfg.compressibility_bar_inv * dt_eff / (denom * cfg.tau_p_ps))
@@ -1066,26 +1071,28 @@ fn run_md_cuda(
                 .sqrt()
                 * rng.normal()
                 / denom;
-            (drift + noise).clamp(-0.05, 0.05).exp()
+            let mu = (drift + noise).clamp(-0.05, 0.05).exp();
+            (mu, if scale_z { mu } else { 1.0 })
         } else {
-            1.0
+            (1.0, 1.0)
         };
 
         let (es, vram_s) = if chunk > 1 {
-            eng.run_burst(chunk as usize, cfg.dt_ps, v_scale, mu_xy)?
+            eng.run_burst(chunk as usize, cfg.dt_ps, v_scale, mu_xy, mu_z)?
         } else {
-            eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy)?
+            eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy, mu_z)?
         };
         peak_vram = peak_vram.max(vram_s);
         last_ke = es.kinetic_kj;
         last_ke_diag = es.ke_diag;
         last_virial = es.virial;
-        if (mu_xy - 1.0).abs() > 0.0 {
+        if (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
             cell.diagonal[0] *= mu_xy;
             cell.diagonal[1] *= mu_xy;
+            cell.diagonal[2] *= mu_z;
             cell.tilt[0] *= mu_xy;
             cell.tilt[1] *= mu_xy;
-            cell.tilt[2] *= mu_xy;
+            cell.tilt[2] *= mu_z;
         }
         time_ps += dt_eff;
         let abs_step = step_offset + s_end;

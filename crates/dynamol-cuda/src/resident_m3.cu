@@ -1559,11 +1559,12 @@ __global__ void k_res_finalize_vel_ke(const double* pos, const double* old_pos, 
     }
 }
 
-__global__ void k_res_scale_xy(double* pos, int n, double mu_xy) {
+__global__ void k_res_scale_box(double* pos, int n, double mu_xy, double mu_z) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     pos[3*i]     *= mu_xy;
     pos[3*i + 1] *= mu_xy;
+    pos[3*i + 2] *= mu_z;
 }
 
 struct ResidentHandle {
@@ -1831,7 +1832,7 @@ void* dynamol_cuda_resident_create(
 }
 
 static void enqueue_fast_step(
-    ResidentHandle* h, int do_step, bool calc_ener_vir, double dt, double v_scale, double mu_xy
+    ResidentHandle* h, int do_step, bool calc_ener_vir, double dt, double v_scale, double mu_xy, double mu_z
 ) {
     int n = h->n_atoms;
     int ab = (n + 255) / 256;
@@ -1883,10 +1884,13 @@ static void enqueue_fast_step(
             ax_f, by_f, cz_f, h->d_cl_pos, h->d_cl_atype, h->d_cl_bb_min, h->d_cl_bb_max, 1
         );
         float rl = static_cast<float>(h->rc + 0.12);
+        int rx_cur = std::max(1, std::min((h->cx - 1) / 2, static_cast<int>(ceil((h->rc + 0.12) / (h->cell.ax / h->cx)))));
+        int ry_cur = std::max(1, std::min((h->cy - 1) / 2, static_cast<int>(ceil((h->rc + 0.12) / (h->cell.by / h->cy)))));
+        int rz_cur = std::max(1, std::min((h->cz - 1) / 2, static_cast<int>(ceil((h->rc + 0.12) / (h->cell.cz / h->cz)))));
         k_build_cluster_nblist<<<cl_blocks, 256, 0, snb>>>(
             h->d_n_clusters, h->d_cl_orig, h->d_cl_cell, h->d_cl_bb_min, h->d_cl_bb_max,
             h->d_cell_cl_start, h->d_cell_cl_count, h->d_excl_off, h->d_excl_idx,
-            h->cx, h->cy, h->cz, h->rx, h->ry, h->rz, ax_f, by_f, cz_f, rl * rl,
+            h->cx, h->cy, h->cz, rx_cur, ry_cur, rz_cur, ax_f, by_f, cz_f, rl * rl,
             h->d_cj_count, h->d_cj_list, h->d_cj_excl, h->d_err
         );
     } else {
@@ -1950,10 +1954,11 @@ static void enqueue_fast_step(
             }
         }
         k_res_finalize_vel_ke<<<ab, 256, 0, snb>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
-        if (mu_xy != 1.0) {
-            k_res_scale_xy<<<ab, 256, 0, snb>>>(h->d_pos, n, mu_xy);
+        if (mu_xy != 1.0 || mu_z != 1.0) {
+            k_res_scale_box<<<ab, 256, 0, snb>>>(h->d_pos, n, mu_xy, mu_z);
             h->cell.ax *= mu_xy;
             h->cell.by *= mu_xy;
+            h->cell.cz *= mu_z;
         }
         h->step_counter++;
     } else {
@@ -1962,20 +1967,20 @@ static void enqueue_fast_step(
 }
 
 int dynamol_cuda_resident_eval_and_step(
-    void* ptr, int do_step, double dt, double v_scale, double mu_xy,
+    void* ptr, int do_step, double dt, double v_scale, double mu_xy, double mu_z,
     double* h_energies_out, double* h_ke_out, double* h_virial6_out, double* h_ke_diag3_out,
     uint32_t* h_err_out, uint64_t* h_vram_out
 );
 
 int dynamol_cuda_resident_run_burst(
-    void* ptr, int n_steps, double dt, double v_scale, double mu_xy,
+    void* ptr, int n_steps, double dt, double v_scale, double mu_xy, double mu_z,
     double* h_energies_out, double* h_ke_out, double* h_virial6_out, double* h_ke_diag3_out,
     uint32_t* h_err_out, uint64_t* h_vram_out
 ) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     if (!h->fast_mode || n_steps <= 1) {
         return dynamol_cuda_resident_eval_and_step(
-            ptr, 1, dt, v_scale, mu_xy, h_energies_out, h_ke_out, h_virial6_out, h_ke_diag3_out, h_err_out, h_vram_out
+            ptr, 1, dt, v_scale, mu_xy, mu_z, h_energies_out, h_ke_out, h_virial6_out, h_ke_diag3_out, h_err_out, h_vram_out
         );
     }
     cudaStream_t snb = h->stream_nb;
@@ -1984,7 +1989,8 @@ int dynamol_cuda_resident_run_burst(
         bool is_last = (s == n_steps - 1);
         double vs = is_last ? v_scale : 1.0;
         double mx = is_last ? mu_xy : 1.0;
-        enqueue_fast_step(h, 1, is_last, dt, vs, mx);
+        double mz = is_last ? mu_z : 1.0;
+        enqueue_fast_step(h, 1, is_last, dt, vs, mx, mz);
     }
     if (h_energies_out || h_ke_out || h_virial6_out || h_ke_diag3_out) {
         cudaMemcpyAsync(h->h_pinned_energies, h->d_energies, sizeof(double) * kNumEnergySlots, cudaMemcpyDeviceToHost, snb);
@@ -2013,7 +2019,7 @@ int dynamol_cuda_resident_run_burst(
 }
 
 int dynamol_cuda_resident_eval_and_step(
-    void* ptr, int do_step, double dt, double v_scale, double mu_xy,
+    void* ptr, int do_step, double dt, double v_scale, double mu_xy, double mu_z,
     double* h_energies_out, double* h_ke_out, double* h_virial6_out, double* h_ke_diag3_out,
     uint32_t* h_err_out, uint64_t* h_vram_out
 ) {
@@ -2026,7 +2032,7 @@ int dynamol_cuda_resident_eval_and_step(
     if (h->fast_mode) {
         cudaStream_t snb = h->stream_nb;
         cudaMemsetAsync(h->d_err, 0, sizeof(uint32_t), snb);
-        enqueue_fast_step(h, do_step, true, dt, v_scale, mu_xy);
+        enqueue_fast_step(h, do_step, true, dt, v_scale, mu_xy, mu_z);
         if (h_energies_out || h_ke_out || h_virial6_out || h_ke_diag3_out) {
             cudaMemcpyAsync(h->h_pinned_energies, h->d_energies, sizeof(double) * kNumEnergySlots, cudaMemcpyDeviceToHost, snb);
         }
@@ -2100,10 +2106,11 @@ int dynamol_cuda_resident_eval_and_step(
             }
         }
         k_res_finalize_vel_ke<<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
-        if (mu_xy != 1.0) {
-            k_res_scale_xy<<<ab, 256>>>(h->d_pos, n, mu_xy);
+        if (mu_xy != 1.0 || mu_z != 1.0) {
+            k_res_scale_box<<<ab, 256>>>(h->d_pos, n, mu_xy, mu_z);
             h->cell.ax *= mu_xy;
             h->cell.by *= mu_xy;
+            h->cell.cz *= mu_z;
         }
         h->step_counter++;
     }

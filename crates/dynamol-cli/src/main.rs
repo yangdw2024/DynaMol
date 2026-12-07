@@ -11,8 +11,47 @@ mod run;
 mod workflow;
 use std::{env, path::Path, process::ExitCode};
 
+fn print_usage() {
+    println!(
+        "DynaMol — Clean-room Rust + CUDA Molecular Dynamics Engine for OPV Films & Blends
+
+USAGE:
+  dynamol <SUBCOMMAND> [OPTIONS]
+
+CORE SUBCOMMANDS:
+  run             Run full-force-field MD on CPU (f64) or CUDA (--device cuda --fast|--deterministic)
+  resume          Resume MD bit-exactly from a checksummed atomic checkpoint (--checkpoint-in)
+  workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
+  analyze         Compute OPV observables (rho(z), selective pi-pi RDF, MSD/D, P2 orientation, interface/bulk)
+  export          Export topology-versioned .dmtj trajectories to .gro / .pdb for MolNova / VMD
+  inspect         Validate and summarize GROMACS .gro + .top/.itp molecular topologies
+
+DIAGNOSTIC & BENCHMARK SUBCOMMANDS:
+  point           Single-point LJ evaluation (cpu | oracle | cuda-f64 | cuda-tiled-f64 | cuda-tiled-mixed)
+  bonded-point    Single-point bonded force field evaluation
+  molecular-point Single-point molecular nonbonded evaluation
+  molecular-nve   Short molecular NVE trajectory check
+  nve             Single-component LJ NVE benchmark
+  minimize        CUDA soft-core energy minimization (requires --features cuda)
+
+Run `dynamol <subcommand>` without arguments for subcommand-specific flags."
+    );
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty()
+        || args
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        print_usage();
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| s == "--version" || s == "-V") {
+        println!("dynamol {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if args.first().is_some_and(|s| s == "workflow") {
         return workflow::run(&args[1..]);
     }

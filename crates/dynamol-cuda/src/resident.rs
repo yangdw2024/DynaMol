@@ -106,6 +106,7 @@ unsafe extern "C" {
         dt: f64,
         v_scale: f64,
         mu_xy: f64,
+        mu_z: f64,
         h_energies_out: *mut f64,
         h_ke_out: *mut f64,
         h_virial6_out: *mut f64,
@@ -120,6 +121,7 @@ unsafe extern "C" {
         dt: f64,
         v_scale: f64,
         mu_xy: f64,
+        mu_z: f64,
         h_energies_out: *mut f64,
         h_ke_out: *mut f64,
         h_virial6_out: *mut f64,
@@ -252,6 +254,7 @@ impl ResidentGpuEngine {
         dt: f64,
         v_scale: f64,
         mu_xy: f64,
+        mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
         let mut e = [0.0f64; 11];
         let mut ke = 0.0f64;
@@ -266,6 +269,7 @@ impl ResidentGpuEngine {
                 dt,
                 v_scale,
                 mu_xy,
+                mu_z,
                 e.as_mut_ptr(),
                 &mut ke,
                 v6.as_mut_ptr(),
@@ -314,6 +318,7 @@ impl ResidentGpuEngine {
         dt: f64,
         v_scale: f64,
         mu_xy: f64,
+        mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
         let mut e = [0.0f64; 11];
         let mut ke = 0.0f64;
@@ -328,6 +333,7 @@ impl ResidentGpuEngine {
                 dt,
                 v_scale,
                 mu_xy,
+                mu_z,
                 e.as_mut_ptr(),
                 &mut ke,
                 v6.as_mut_ptr(),

@@ -99,7 +99,7 @@ fn potential(term: &Term) -> Option<(&'static str, Potential)> {
                 k: p[1],
             },
         ),
-        ("dihedrals", Some(function @ (4 | 9))) => (
+        ("dihedrals", Some(function @ (1 | 4 | 9))) => (
             if function == 4 {
                 "Per.-Imp.-Dih."
             } else {

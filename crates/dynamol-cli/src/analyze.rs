@@ -1,14 +1,17 @@
 //! Built-in OPV scientific trajectory analyzer (`dynamol analyze`).
-//! Generic for arbitrary binary, ternary, or multi-component OPV thin films:
+//! Generic for arbitrary binary, ternary, or multi-component OPV thin films & bulk blends:
 //! - Total & per-molecule-template vertical number density profile rho(z)
-//! - Radial distribution function g(r) & pi-pi stacking peak in [0.30, 0.45] nm
-//! - Inter-template interface contact counts (< 0.40 nm) & ternary interface enrichment
+//! - All-atom & group/atom-type selective intermolecular pi-pi stacking RDF g(r) (e.g., ca/cc/cd)
+//! - Per-template-pair selective RDFs & pi-pi peak detection in [0.30, 0.45] nm
+//! - Inter-template interface contact counts (< 0.40 nm), atom/molecule interface vs bulk fractions,
+//!   and ternary third-component interface partner share time series
 //! - Conjugated molecular plane normal orientation (face-on / tilted / edge-on & Herman's P2)
-//! - Multi-frame morphological evolution time series
+//! - Per-component unwrapped COM Mean Square Displacement MSD(t) & Einstein self-diffusion D
+//! - Origin / DoubaoPlot / Matplotlib ready CSV export via `--csv-dir`
 
 use dynamol_io::traj::read_trajectory;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -17,6 +20,9 @@ use std::path::PathBuf;
 struct MolSpan {
     template: String,
     start: usize,
+    len: usize,
+    masses: Vec<f64>,
+    total_mass: f64,
     heavy_offsets: Vec<usize>,
 }
 
@@ -115,10 +121,172 @@ fn mol_plane_normal_cos_theta(positions: &[[f64; 3]], span: &MolSpan, box_diag: 
     normal[2].abs().clamp(0.0, 1.0)
 }
 
+fn mol_com_mic(positions: &[[f64; 3]], span: &MolSpan, box_diag: [f64; 3]) -> [f64; 3] {
+    let ref_p = positions[span.start];
+    let mut com = [0.0; 3];
+    for off in 0..span.len {
+        let p = positions[span.start + off];
+        let m = span.masses[off];
+        for a in 0..3 {
+            let mut d = p[a] - ref_p[a];
+            d -= box_diag[a] * (d / box_diag[a]).round();
+            com[a] += m * (ref_p[a] + d);
+        }
+    }
+    let inv_m = 1.0 / span.total_mass.max(1e-30);
+    [com[0] * inv_m, com[1] * inv_m, com[2] * inv_m]
+}
+
+fn ordered_pair_key(a: &str, b: &str) -> String {
+    if a <= b {
+        format!("{a}--{b}")
+    } else {
+        format!("{b}--{a}")
+    }
+}
+
+/// Ordinary least squares slope of y(x) over the given slice.
+fn linear_slope(xs: &[f64], ys: &[f64]) -> f64 {
+    let n = xs.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let nf = n as f64;
+    let mx = xs.iter().sum::<f64>() / nf;
+    let my = ys.iter().sum::<f64>() / nf;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for (&x, &y) in xs.iter().zip(ys.iter()) {
+        let dx = x - mx;
+        num += dx * (y - my);
+        den += dx * dx;
+    }
+    if den > 1e-30 { num / den } else { 0.0 }
+}
+
+/// Iterates over all unordered atom pairs (a < b) within `rmax` using an O(N) spatial cell list
+/// when the box accommodates >= 3 cells per axis and N > 400; otherwise exact O(N^2).
+fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
+    positions: &[[f64; 3]],
+    box_diag: [f64; 3],
+    rmax: f64,
+    mut f: F,
+) {
+    let n = positions.len();
+    let [lx, ly, lz] = box_diag;
+    let rmax2 = rmax * rmax;
+    let cx = (lx / rmax).floor() as usize;
+    let cy = (ly / rmax).floor() as usize;
+    let cz = (lz / rmax).floor() as usize;
+    if n <= 400 || cx < 3 || cy < 3 || cz < 3 {
+        for a in 0..n {
+            let pa = positions[a];
+            for (b, pb) in positions.iter().enumerate().skip(a + 1) {
+                let mut dx = pa[0] - pb[0];
+                let mut dy = pa[1] - pb[1];
+                let mut dz = pa[2] - pb[2];
+                dx -= lx * (dx / lx).round();
+                dy -= ly * (dy / ly).round();
+                dz -= lz * (dz / lz).round();
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 < rmax2 {
+                    f(a, b, r2.sqrt());
+                }
+            }
+        }
+        return;
+    }
+
+    let n_cells = cx * cy * cz;
+    let mut cells: Vec<Vec<usize>> = vec![Vec::new(); n_cells];
+    let inv_wx = (cx as f64) / lx;
+    let inv_wy = (cy as f64) / ly;
+    let inv_wz = (cz as f64) / lz;
+    for (idx, p) in positions.iter().enumerate() {
+        let ix = ((p[0].rem_euclid(lx) * inv_wx).floor() as usize).min(cx - 1);
+        let iy = ((p[1].rem_euclid(ly) * inv_wy).floor() as usize).min(cy - 1);
+        let iz = ((p[2].rem_euclid(lz) * inv_wz).floor() as usize).min(cz - 1);
+        cells[(ix * cy + iy) * cz + iz].push(idx);
+    }
+
+    for ix in 0..cx {
+        for iy in 0..cy {
+            for iz in 0..cz {
+                let cid = (ix * cy + iy) * cz + iz;
+                let list_a = &cells[cid];
+                if list_a.is_empty() {
+                    continue;
+                }
+                for dx_c in [-1isize, 0, 1] {
+                    let nx = ((ix as isize + dx_c).rem_euclid(cx as isize)) as usize;
+                    for dy_c in [-1isize, 0, 1] {
+                        let ny = ((iy as isize + dy_c).rem_euclid(cy as isize)) as usize;
+                        for dz_c in [-1isize, 0, 1] {
+                            let nz = ((iz as isize + dz_c).rem_euclid(cz as isize)) as usize;
+                            let ncid = (nx * cy + ny) * cz + nz;
+                            if ncid < cid {
+                                continue;
+                            }
+                            let list_b = &cells[ncid];
+                            if list_b.is_empty() {
+                                continue;
+                            }
+                            if ncid == cid {
+                                for i in 0..list_a.len() {
+                                    let a = list_a[i];
+                                    let pa = positions[a];
+                                    for &b in &list_a[(i + 1)..] {
+                                        let pb = positions[b];
+                                        let mut dx = pa[0] - pb[0];
+                                        let mut dy = pa[1] - pb[1];
+                                        let mut dz = pa[2] - pb[2];
+                                        dx -= lx * (dx / lx).round();
+                                        dy -= ly * (dy / ly).round();
+                                        dz -= lz * (dz / lz).round();
+                                        let r2 = dx * dx + dy * dy + dz * dz;
+                                        if r2 < rmax2 {
+                                            if a < b {
+                                                f(a, b, r2.sqrt());
+                                            } else {
+                                                f(b, a, r2.sqrt());
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                for &a in list_a {
+                                    let pa = positions[a];
+                                    for &b in list_b {
+                                        let pb = positions[b];
+                                        let mut dx = pa[0] - pb[0];
+                                        let mut dy = pa[1] - pb[1];
+                                        let mut dz = pa[2] - pb[2];
+                                        dx -= lx * (dx / lx).round();
+                                        dy -= ly * (dy / ly).round();
+                                        dz -= lz * (dz / lz).round();
+                                        let r2 = dx * dx + dy * dy + dz * dz;
+                                        if r2 < rmax2 {
+                                            if a < b {
+                                                f(a, b, r2.sqrt());
+                                            } else {
+                                                f(b, a, r2.sqrt());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--top <system.top>] [--csv-dir <dir>]"
+            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--top <system.top>] [--csv-dir <dir>]"
                 .into(),
         );
     }
@@ -126,6 +294,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut z_bins = 20usize;
     let mut rdf_rmax = 1.2f64;
     let mut rdf_bins = 60usize;
+    let mut rdf_atom_types_arg: Option<String> = None;
     let mut top_path: Option<PathBuf> = None;
     let mut csv_dir: Option<PathBuf> = None;
     let mut i = 1;
@@ -148,6 +317,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 rdf_bins = next(i)?.parse().map_err(|_| "bad --rdf-bins")?;
                 i += 2;
             }
+            "--rdf-atom-types" => {
+                rdf_atom_types_arg = Some(next(i)?.to_string());
+                i += 2;
+            }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
                 i += 2;
@@ -165,14 +338,35 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("trajectory contains zero frames".into());
     }
 
+    let sel_type_set: BTreeSet<String> = rdf_atom_types_arg
+        .as_deref()
+        .unwrap_or("ca,cc,cd")
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let mut atom_templates = Vec::<String>::new();
+    let mut atom_mol_id = Vec::<usize>::new();
+    let mut atom_is_heavy = Vec::<bool>::new();
+    let mut atom_is_selected = Vec::<bool>::new();
     let mut mol_spans = Vec::<MolSpan>::new();
+    let mut orient_spans = Vec::<usize>::new();
+    let mut sel_counts_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
+    let mut heavy_counts_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
+    let mut mol_counts_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total_sel_atoms = 0usize;
+    let mut used_fallback_heavy_sel = false;
+
     if let Some(ref tp) = top_path {
         let top = dynamol_io::top::read_top(tp)?;
         let mut off = 0usize;
+        let mut mol_idx = 0usize;
         for block in &top.blocks {
             let tmpl = &top.templates[&block.name];
             let n_m = tmpl.atoms.len();
+            let masses: Vec<f64> = tmpl.atoms.iter().map(|a| a.mass).collect();
+            let total_mass: f64 = masses.iter().sum();
             let heavy_offsets: Vec<usize> = tmpl
                 .atoms
                 .iter()
@@ -180,17 +374,48 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .filter_map(|(idx, a)| (a.mass > 2.0).then_some(idx))
                 .collect();
             for _ in 0..block.count {
-                for _ in 0..n_m {
+                for a in &tmpl.atoms {
+                    let is_h = a.mass > 2.0;
+                    let is_sel = sel_type_set.contains(&a.atom_type.to_ascii_lowercase());
                     atom_templates.push(block.name.clone());
+                    atom_mol_id.push(mol_idx);
+                    atom_is_heavy.push(is_h);
+                    atom_is_selected.push(is_sel);
+                    if is_h {
+                        *heavy_counts_by_tmpl.entry(block.name.clone()).or_insert(0) += 1;
+                    }
+                    if is_sel {
+                        *sel_counts_by_tmpl.entry(block.name.clone()).or_insert(0) += 1;
+                        total_sel_atoms += 1;
+                    }
                 }
                 if heavy_offsets.len() >= 10 {
-                    mol_spans.push(MolSpan {
-                        template: block.name.clone(),
-                        start: off,
-                        heavy_offsets: heavy_offsets.clone(),
-                    });
+                    orient_spans.push(mol_idx);
                 }
+                mol_spans.push(MolSpan {
+                    template: block.name.clone(),
+                    start: off,
+                    len: n_m,
+                    masses: masses.clone(),
+                    total_mass,
+                    heavy_offsets: heavy_offsets.clone(),
+                });
+                *mol_counts_by_tmpl.entry(block.name.clone()).or_insert(0) += 1;
                 off += n_m;
+                mol_idx += 1;
+            }
+        }
+        // Fallback: if no atoms matched the requested atom-type list, select all heavy atoms
+        if total_sel_atoms == 0 && !atom_is_heavy.is_empty() {
+            used_fallback_heavy_sel = true;
+            for idx in 0..atom_is_heavy.len() {
+                if atom_is_heavy[idx] {
+                    atom_is_selected[idx] = true;
+                    *sel_counts_by_tmpl
+                        .entry(atom_templates[idx].clone())
+                        .or_insert(0) += 1;
+                    total_sel_atoms += 1;
+                }
             }
         }
     }
@@ -199,15 +424,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut z_stats_by_tmpl: BTreeMap<String, (f64, f64, u64, [u64; 3])> = BTreeMap::new();
     let mut inter_contacts: BTreeMap<String, u64> = BTreeMap::new();
-    let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new(); // (face_on, tilted, edge_on, sum_cos2, n)
+    let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
     let mut tmpl_frames = 0usize;
+    let mut tmpl_vol_sum = 0.0f64;
     let mut time_series = Vec::with_capacity(frames.len());
 
     let mut rdf_counts = vec![0.0f64; rdf_bins];
+    let mut sel_rdf_all = vec![0.0f64; rdf_bins];
+    let mut sel_rdf_pairs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut close_contacts_04nm = 0u64;
     let mut total_vol = 0.0;
     let mut total_atoms = 0.0;
     let dr = rdf_rmax / (rdf_bins as f64);
+    let pair_cutoff = rdf_rmax.max(0.40);
+
+    // Unwrapped molecular COM history for MSD & self-diffusion (tracked on matching topology frames)
+    let mut msd_times: Vec<f64> = Vec::new();
+    let mut msd_unwrapped_coms: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut prev_raw_coms: Option<Vec<[f64; 3]>> = None;
+    let mut cur_unwrap_coms: Vec<[f64; 3]> = Vec::new();
 
     let last_lz = frames.last().unwrap().cell.diagonal[2];
     let dz = last_lz / (z_bins as f64);
@@ -222,9 +457,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let has_tmpl = !atom_templates.is_empty() && atom_templates.len() == n;
         if has_tmpl {
             tmpl_frames += 1;
+            tmpl_vol_sum += vol;
         }
 
         let mut frame_inter: BTreeMap<String, u64> = BTreeMap::new();
+        let mut atom_hetero_hit = if has_tmpl { vec![false; n] } else { Vec::new() };
+        let mut mol_hetero_hit = if has_tmpl {
+            vec![false; mol_spans.len()]
+        } else {
+            Vec::new()
+        };
+
         for (idx, p) in f.positions.iter().enumerate() {
             let z_wrap = p[2].rem_euclid(lz);
             let zb = ((z_wrap / lz) * (z_bins as f64))
@@ -254,38 +497,54 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
-        for a in 0..n {
-            for b in (a + 1)..n {
-                let mut dx = f.positions[a][0] - f.positions[b][0];
-                let mut dy = f.positions[a][1] - f.positions[b][1];
-                let mut dz_p = f.positions[a][2] - f.positions[b][2];
-                dx -= lx * (dx / lx).round();
-                dy -= ly * (dy / ly).round();
-                dz_p -= lz * (dz_p / lz).round();
-                let r = (dx * dx + dy * dy + dz_p * dz_p).sqrt();
-                if r < 0.40 {
-                    close_contacts_04nm += 1;
-                    if has_tmpl && atom_templates[a] != atom_templates[b] {
-                        let (t1, t2) = if atom_templates[a] < atom_templates[b] {
-                            (&atom_templates[a], &atom_templates[b])
-                        } else {
-                            (&atom_templates[b], &atom_templates[a])
-                        };
-                        let key = format!("{t1}--{t2}");
-                        *inter_contacts.entry(key.clone()).or_insert(0) += 1;
-                        *frame_inter.entry(key).or_insert(0) += 1;
+        for_each_pair_within(&f.positions, f.cell.diagonal, pair_cutoff, |a, b, r| {
+            if r < 0.40 {
+                close_contacts_04nm += 1;
+                if has_tmpl && atom_templates[a] != atom_templates[b] {
+                    let key = ordered_pair_key(&atom_templates[a], &atom_templates[b]);
+                    *inter_contacts.entry(key.clone()).or_insert(0) += 1;
+                    *frame_inter.entry(key).or_insert(0) += 1;
+                    if atom_is_heavy[a] && atom_is_heavy[b] {
+                        atom_hetero_hit[a] = true;
+                        atom_hetero_hit[b] = true;
+                        mol_hetero_hit[atom_mol_id[a]] = true;
+                        mol_hetero_hit[atom_mol_id[b]] = true;
                     }
                 }
-                if r < rdf_rmax {
-                    let bin = ((r / dr).floor() as usize).min(rdf_bins - 1);
-                    rdf_counts[bin] += 2.0;
+            }
+            if r < rdf_rmax {
+                let bin = ((r / dr).floor() as usize).min(rdf_bins - 1);
+                rdf_counts[bin] += 2.0;
+                if has_tmpl
+                    && atom_is_selected[a]
+                    && atom_is_selected[b]
+                    && atom_mol_id[a] != atom_mol_id[b]
+                {
+                    sel_rdf_all[bin] += 2.0;
+                    let key = ordered_pair_key(&atom_templates[a], &atom_templates[b]);
+                    let w = if atom_templates[a] == atom_templates[b] {
+                        2.0
+                    } else {
+                        1.0
+                    };
+                    sel_rdf_pairs
+                        .entry(key)
+                        .or_insert_with(|| vec![0.0f64; rdf_bins])[bin] += w;
                 }
             }
-        }
+        });
 
         let mut frame_orient: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
+        let mut frame_atom_iface = serde_json::Map::new();
+        let mut frame_atom_bulk = serde_json::Map::new();
+        let mut frame_mol_iface = serde_json::Map::new();
+        let mut frame_mol_bulk = serde_json::Map::new();
+        let mut frame_partner_share = serde_json::Map::new();
+
         if has_tmpl {
-            for sp in &mol_spans {
+            // Orientation for conjugated/large templates (>= 10 heavy atoms)
+            for &midx in &orient_spans {
+                let sp = &mol_spans[midx];
                 let cos_t = mol_plane_normal_cos_theta(&f.positions, sp, f.cell.diagonal);
                 let angle_deg = cos_t.acos().to_degrees();
                 let oa = orient_acc
@@ -307,6 +566,75 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 fo.1 += cos_t * cos_t;
                 fo.2 += 1;
             }
+
+            // Per-frame heavy-atom & molecule interface vs bulk/core fractions
+            let mut heavy_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
+            for idx in 0..n {
+                if atom_hetero_hit[idx] {
+                    *heavy_hit_by_tmpl
+                        .entry(atom_templates[idx].clone())
+                        .or_insert(0) += 1;
+                }
+            }
+            let mut mol_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
+            for (midx, sp) in mol_spans.iter().enumerate() {
+                if mol_hetero_hit[midx] {
+                    *mol_hit_by_tmpl.entry(sp.template.clone()).or_insert(0) += 1;
+                }
+            }
+            for (tname, &h_tot) in &heavy_counts_by_tmpl {
+                let h_hit = *heavy_hit_by_tmpl.get(tname).unwrap_or(&0);
+                let frac = (h_hit as f64) / (h_tot.max(1) as f64);
+                frame_atom_iface.insert(tname.clone(), json!(frac));
+                frame_atom_bulk.insert(tname.clone(), json!(1.0 - frac));
+            }
+            for (tname, &m_tot) in &mol_counts_by_tmpl {
+                let m_hit = *mol_hit_by_tmpl.get(tname).unwrap_or(&0);
+                let frac = (m_hit as f64) / (m_tot.max(1) as f64);
+                frame_mol_iface.insert(tname.clone(), json!(frac));
+                frame_mol_bulk.insert(tname.clone(), json!(1.0 - frac));
+            }
+            // Per-frame partner shares (tracks ternary third-component interface preference over time)
+            for tname in mol_counts_by_tmpl.keys() {
+                let mut total_c = 0.0f64;
+                let mut per_p = Vec::<(String, f64)>::new();
+                for (pkey, &pcnt) in &frame_inter {
+                    let parts: Vec<&str> = pkey.split("--").collect();
+                    if parts.len() == 2 && (parts[0] == tname || parts[1] == tname) {
+                        let partner = if parts[0] == tname { parts[1] } else { parts[0] };
+                        let v = pcnt as f64;
+                        per_p.push((partner.to_string(), v));
+                        total_c += v;
+                    }
+                }
+                let mut pm = serde_json::Map::new();
+                if total_c > 0.0 {
+                    for (p, v) in per_p {
+                        pm.insert(p, json!(v / total_c));
+                    }
+                }
+                frame_partner_share.insert(tname.clone(), json!(pm));
+            }
+
+            // Unwrapped COM tracking for MSD
+            let raw_coms: Vec<[f64; 3]> = mol_spans
+                .iter()
+                .map(|sp| mol_com_mic(&f.positions, sp, f.cell.diagonal))
+                .collect();
+            if let Some(ref prev) = prev_raw_coms {
+                for (m_i, (r_cur, r_prev)) in raw_coms.iter().zip(prev.iter()).enumerate() {
+                    for a in 0..3 {
+                        let mut d = r_cur[a] - r_prev[a];
+                        d -= f.cell.diagonal[a] * (d / f.cell.diagonal[a]).round();
+                        cur_unwrap_coms[m_i][a] += d;
+                    }
+                }
+            } else {
+                cur_unwrap_coms = raw_coms.clone();
+            }
+            prev_raw_coms = Some(raw_coms);
+            msd_times.push(f.time_ps);
+            msd_unwrapped_coms.push(cur_unwrap_coms.clone());
         }
 
         let mut fo_json = serde_json::Map::new();
@@ -327,6 +655,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "atoms": n,
             "box_diag_nm": f.cell.diagonal,
             "inter_template_contacts": frame_inter,
+            "atom_interface_fraction_by_template": frame_atom_iface,
+            "atom_bulk_fraction_by_template": frame_atom_bulk,
+            "mol_interface_fraction_by_template": frame_mol_iface,
+            "mol_bulk_fraction_by_template": frame_mol_bulk,
+            "interface_partner_share_by_template": frame_partner_share,
             "face_on_fraction_by_template": fo_json,
             "p2_orientation_by_template": p2_json,
         }));
@@ -372,6 +705,127 @@ pub fn run(args: &[String]) -> Result<(), String> {
         })
         .collect();
 
+    // Normalize selective intermolecular pi-pi stacking RDFs
+    let mut sel_g_all = vec![0.0f64; rdf_bins];
+    let mut sel_g_pairs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut sel_peaks_json = serde_json::Map::new();
+
+    if tmpl_frames > 0 && total_sel_atoms > 0 {
+        let tf = tmpl_frames as f64;
+        let mean_tvol = tmpl_vol_sum / tf;
+        let n_sel_f = total_sel_atoms as f64;
+        let rho_sel = n_sel_f / mean_tvol;
+        let mut pk_r = 0.0;
+        let mut pk_g = 0.0;
+        for (k, &c) in sel_rdf_all.iter().enumerate() {
+            let r_lo = (k as f64) * dr;
+            let r_hi = ((k + 1) as f64) * dr;
+            let r_mid = 0.5 * (r_lo + r_hi);
+            let shell_vol = (4.0 / 3.0) * PI * (r_hi.powi(3) - r_lo.powi(3));
+            let g = (c / tf) / (n_sel_f * rho_sel * shell_vol);
+            sel_g_all[k] = g;
+            if (0.30..=0.45).contains(&r_mid) && g > pk_g {
+                pk_g = g;
+                pk_r = r_mid;
+            }
+        }
+        sel_peaks_json.insert(
+            "all_selected".into(),
+            json!({"r_peak_nm": pk_r, "g_r_peak": pk_g}),
+        );
+
+        for (pkey, counts) in &sel_rdf_pairs {
+            let parts: Vec<&str> = pkey.split("--").collect();
+            if parts.len() != 2 {
+                continue;
+            }
+            let na = *sel_counts_by_tmpl.get(parts[0]).unwrap_or(&0) as f64;
+            let nb = *sel_counts_by_tmpl.get(parts[1]).unwrap_or(&0) as f64;
+            if na == 0.0 || nb == 0.0 {
+                continue;
+            }
+            let norm_base = na * (nb / mean_tvol);
+            let mut gvec = vec![0.0f64; rdf_bins];
+            let mut pr = 0.0;
+            let mut pg = 0.0;
+            for (k, &c) in counts.iter().enumerate() {
+                let r_lo = (k as f64) * dr;
+                let r_hi = ((k + 1) as f64) * dr;
+                let r_mid = 0.5 * (r_lo + r_hi);
+                let shell_vol = (4.0 / 3.0) * PI * (r_hi.powi(3) - r_lo.powi(3));
+                let g = (c / tf) / (norm_base * shell_vol);
+                gvec[k] = g;
+                if (0.30..=0.45).contains(&r_mid) && g > pg {
+                    pg = g;
+                    pr = r_mid;
+                }
+            }
+            sel_peaks_json.insert(pkey.clone(), json!({"r_peak_nm": pr, "g_r_peak": pg}));
+            sel_g_pairs.insert(pkey.clone(), gvec);
+        }
+    }
+
+    // Compute per-component MSD(dt) and Einstein self-diffusion D = slope / 6
+    let mut msd_dt: Vec<f64> = Vec::new();
+    let mut msd_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut msd_summary_json = serde_json::Map::new();
+    if msd_unwrapped_coms.len() >= 2 {
+        let nf_m = msd_unwrapped_coms.len();
+        let t0 = msd_times[0];
+        let uniform = if nf_m >= 3 {
+            let dt0 = msd_times[1] - msd_times[0];
+            dt0 > 0.0
+                && (2..nf_m).all(|k| ((msd_times[k] - msd_times[k - 1]) - dt0).abs() <= 1e-4 * dt0 + 1e-9)
+        } else {
+            true
+        };
+        let mut mols_by_tmpl: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (midx, sp) in mol_spans.iter().enumerate() {
+            mols_by_tmpl
+                .entry(sp.template.clone())
+                .or_default()
+                .push(midx);
+        }
+        let max_lag = nf_m - 1;
+        for &tm in &msd_times {
+            msd_dt.push(tm - t0);
+        }
+        for (tname, mlist) in &mols_by_tmpl {
+            let mut curve = vec![0.0f64; max_lag + 1];
+            for (lag, c_val) in curve.iter_mut().enumerate().skip(1) {
+                let mut sum_r2 = 0.0;
+                let n_origins = if uniform { nf_m - lag } else { 1 };
+                for orig in 0..n_origins {
+                    let c0 = &msd_unwrapped_coms[orig];
+                    let c1 = &msd_unwrapped_coms[orig + lag];
+                    for &midx in mlist {
+                        let dx = c1[midx][0] - c0[midx][0];
+                        let dy = c1[midx][1] - c0[midx][1];
+                        let dz_m = c1[midx][2] - c0[midx][2];
+                        sum_r2 += dx * dx + dy * dy + dz_m * dz_m;
+                    }
+                }
+                *c_val = sum_r2 / ((n_origins * mlist.len()) as f64);
+            }
+            let fit_start = if curve.len() >= 5 { curve.len() / 5 } else { 0 };
+            let slope = linear_slope(&msd_dt[fit_start..], &curve[fit_start..]);
+            let d_nm2_ps = (slope / 6.0).max(0.0);
+            let d_cm2_s = d_nm2_ps * 1.0e-2;
+            msd_summary_json.insert(
+                tname.clone(),
+                json!({
+                    "n_molecules": mlist.len(),
+                    "final_dt_ps": msd_dt.last().copied().unwrap_or(0.0),
+                    "final_msd_nm2": curve.last().copied().unwrap_or(0.0),
+                    "d_nm2_per_ps": d_nm2_ps,
+                    "d_cm2_per_s": d_cm2_s,
+                    "multi_origin_averaged": uniform,
+                }),
+            );
+            msd_by_tmpl.insert(tname.clone(), curve);
+        }
+    }
+
     let mut z_by_tmpl_json = serde_json::Map::new();
     let mut inter_contacts_json = serde_json::Map::new();
     let mut orientation_json = serde_json::Map::new();
@@ -411,7 +865,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
         }
-        // Per-component vertical domain distribution & inter-component interface preference (binary/ternary)
         for (tname, &(sum_z, sum_z2, cnt, regions)) in &z_stats_by_tmpl {
             if cnt > 0 {
                 let cf = cnt as f64;
@@ -456,7 +909,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         fs::create_dir_all(cdir).map_err(|e| format!("create {}: {e}", cdir.display()))?;
         let tmpl_names: Vec<String> = z_by_tmpl.keys().cloned().collect();
 
-        // 1. rho_z.csv (Origin / DoubaoPlot friendly columns: z_center_nm, total_nm3, <tmpl>_nm3...)
+        // 1. rho_z.csv
         {
             let mut w = BufWriter::new(
                 File::create(cdir.join("rho_z.csv")).map_err(|e| e.to_string())?,
@@ -479,7 +932,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 2. rdf.csv
+        // 2. rdf.csv (all-atom)
         {
             let mut w =
                 BufWriter::new(File::create(cdir.join("rdf.csv")).map_err(|e| e.to_string())?);
@@ -499,7 +952,51 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 3. orientation_p2.csv
+        // 3. rdf_selective.csv (intermolecular selective aromatic/backbone pi-pi RDF by template pair)
+        if tmpl_frames > 0 && total_sel_atoms > 0 {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("rdf_selective.csv")).map_err(|e| e.to_string())?,
+            );
+            let sel_keys: Vec<String> = sel_g_pairs.keys().cloned().collect();
+            write!(w, "r_center_nm,g_all_selected").map_err(|e| e.to_string())?;
+            for sk in &sel_keys {
+                write!(w, ",g_{sk}").map_err(|e| e.to_string())?;
+            }
+            writeln!(w).map_err(|e| e.to_string())?;
+            for (k, &ga) in sel_g_all.iter().enumerate() {
+                let r_mid = (k as f64 + 0.5) * dr;
+                write!(w, "{r_mid:.6},{ga:.8}").map_err(|e| e.to_string())?;
+                for sk in &sel_keys {
+                    let v = sel_g_pairs[sk][k];
+                    write!(w, ",{v:.8}").map_err(|e| e.to_string())?;
+                }
+                writeln!(w).map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 4. msd.csv (per-component unwrapped COM MSD(dt))
+        if !msd_dt.is_empty() && !msd_by_tmpl.is_empty() {
+            let mut w =
+                BufWriter::new(File::create(cdir.join("msd.csv")).map_err(|e| e.to_string())?);
+            let m_keys: Vec<String> = msd_by_tmpl.keys().cloned().collect();
+            write!(w, "dt_ps").map_err(|e| e.to_string())?;
+            for mk in &m_keys {
+                write!(w, ",{mk}_msd_nm2").map_err(|e| e.to_string())?;
+            }
+            writeln!(w).map_err(|e| e.to_string())?;
+            for (k, &dt_val) in msd_dt.iter().enumerate() {
+                write!(w, "{dt_val:.6}").map_err(|e| e.to_string())?;
+                for mk in &m_keys {
+                    let v = msd_by_tmpl[mk][k];
+                    write!(w, ",{v:.8}").map_err(|e| e.to_string())?;
+                }
+                writeln!(w).map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 5. orientation_p2.csv
         {
             let mut w = BufWriter::new(
                 File::create(cdir.join("orientation_p2.csv")).map_err(|e| e.to_string())?,
@@ -529,16 +1026,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 4. time_series.csv
+        // 6. time_series.csv (includes contacts + atom/mol interface vs bulk fractions)
         {
             let mut w = BufWriter::new(
                 File::create(cdir.join("time_series.csv")).map_err(|e| e.to_string())?,
             );
             let pair_keys: Vec<String> = inter_contacts.keys().cloned().collect();
-            write!(w, "step,time_ps,topology_version,atoms,box_x_nm,box_y_nm,box_z_nm")
-                .map_err(|e| e.to_string())?;
+            write!(
+                w,
+                "step,time_ps,topology_version,atoms,box_x_nm,box_y_nm,box_z_nm"
+            )
+            .map_err(|e| e.to_string())?;
             for pk in &pair_keys {
                 write!(w, ",contacts_{pk}").map_err(|e| e.to_string())?;
+            }
+            for tn in &tmpl_names {
+                write!(w, ",atom_iface_frac_{tn},atom_bulk_frac_{tn},mol_iface_frac_{tn}")
+                    .map_err(|e| e.to_string())?;
             }
             writeln!(w).map_err(|e| e.to_string())?;
             for ts in &time_series {
@@ -554,6 +1058,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 for pk in &pair_keys {
                     let v = ts["inter_template_contacts"][pk].as_u64().unwrap_or(0);
                     write!(w, ",{v}").map_err(|e| e.to_string())?;
+                }
+                for tn in &tmpl_names {
+                    let ai = ts["atom_interface_fraction_by_template"][tn]
+                        .as_f64()
+                        .unwrap_or(0.0);
+                    let ab = ts["atom_bulk_fraction_by_template"][tn]
+                        .as_f64()
+                        .unwrap_or(1.0);
+                    let mi = ts["mol_interface_fraction_by_template"][tn]
+                        .as_f64()
+                        .unwrap_or(0.0);
+                    write!(w, ",{ai:.6},{ab:.6},{mi:.6}").map_err(|e| e.to_string())?;
                 }
                 writeln!(w).map_err(|e| e.to_string())?;
             }
@@ -574,6 +1090,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "r_peak_nm": pi_pi_peak_r,
             "g_r_peak": pi_pi_peak_g,
         },
+        "selective_pi_pi_rdf": {
+            "atom_types": sel_type_set.into_iter().collect::<Vec<_>>(),
+            "fallback_all_heavy": used_fallback_heavy_sel,
+            "selected_atom_count": total_sel_atoms,
+            "intermolecular_only": true,
+            "peaks_0_30_to_0_45_nm": sel_peaks_json,
+        },
+        "msd_diffusion_by_template": msd_summary_json,
         "inter_template_contacts_lt_0_4nm": inter_contacts_json,
         "orientation_by_template": orientation_json,
         "component_distribution": component_dist_json,
