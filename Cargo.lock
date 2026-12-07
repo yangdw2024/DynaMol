@@ -102,6 +102,8 @@ dependencies = [
  "dynamol-cli",
  "dynamol-core",
  "dynamol-cpu",
+ "dynamol-cuda",
+ "dynamol-io",
  "dynamol-oracle",
 ]
 

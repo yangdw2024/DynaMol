@@ -31,15 +31,25 @@ pub fn evaluate_3dc(
         return Err(format!("3dc: ewald_zfac must be >= 1.0, got {ewald_zfac}"));
     }
     let lz = cell.diagonal[2];
+    let mut q_tot = 0.0;
     let mut mz = 0.0;
     for (i, (r, &q)) in positions.iter().zip(charges).enumerate() {
+        if !q.is_finite() || !r[2].is_finite() {
+            return Err(format!("3dc: non-finite charge or z coordinate at atom {i}"));
+        }
         if r[2] <= 0.0 || r[2] >= lz {
             return Err(format!(
                 "3dc: atom {i} z={} crossed slab boundary (0, {lz})",
                 r[2]
             ));
         }
+        q_tot += q;
         mz += q * r[2];
+    }
+    if q_tot.abs() > 1e-4 {
+        return Err(format!(
+            "3dc: net charge {q_tot:.3e} e exceeds neutrality tolerance 1e-4 e (Mz would be origin-dependent)"
+        ));
     }
     let vol_ext = cell.diagonal[0] * cell.diagonal[1] * lz * ewald_zfac;
     let pref = (2.0 * PI / vol_ext) * F_ELEC;
@@ -78,7 +88,7 @@ pub struct ZWallConfig {
 
 fn wall_93_raw(d: f64, sigma: f64, epsilon: f64, density: f64) -> (f64, f64) {
     // Exact half-space integral of 12-6 LJ (GROMACS 9-3 wall):
-    // 2*pi*rho*(C12/(45*d^9) - C6/(6*d^3)) = (2/3)*pi*rho*eps*sigma^3 * (2/15*(sigma/d)^9 - (sigma/d)^3)
+    // 2*pi*rho*(C12/(90*d^9) - C6/(12*d^3)) = (2/3)*pi*rho*eps*sigma^3 * (2/15*(sigma/d)^9 - (sigma/d)^3)
     let pref = (2.0 / 3.0) * PI * density * epsilon * sigma.powi(3);
     let sr = sigma / d;
     let sr3 = sr * sr * sr;

@@ -1,74 +1,68 @@
 # DynaMol
 
-M0 的单组分 Lennard–Jones CPU 原型，支持单点计算和固定盒 NVE 动力学。输入静态坐标后，用 Rust CPU 邻居表或独立的双循环 Oracle 计算势能、逐原子力和三乘三对维里。构建、示例与测试均可离线运行。
+**DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-当前执行路线见 [实施总纲](规划/2026-11-26_DynaMol实施总纲.md)，本轮进展与证据见 [实施记录](docs/2026-11-26_实施/状态与操作记录.md)。M0 仍处于待验收状态。
+## Core Capabilities (v1.0 Scientific Baseline)
 
-## 跑第一个算例
+- **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
+  - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
+  - Bonded force field: harmonic bonds (`bonds/1`), harmonic angles (`angles/1`), periodic proper (`dihedrals/9`) & improper (`dihedrals/4`) torsions.
+  - Long-range electrostatics: 3D Smooth Particle Mesh Ewald (**SPME**, 4th-order B-spline, `ewald-rtol` aligned with GROMACS 2026.3).
+  - Constraints & Ensembles: **LINCS**, **Leap-frog**, **V-rescale** thermostat, **C-rescale** barostat (isotropic & semi-isotropic XY-only), and bit-exact checksummed atomic checkpoints.
+  - 2D Thin-Film Physics: **Yeh–Berkowitz `3dc`** dipole correction (`ewald-zfac`) and dual **9-3 Z-walls** (`wall-r-linpot`, 0.05 nm hard safety guard).
+  - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
+- **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
+  - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
+  - M2/M3A/M3B GPU-resident full-force-field engine with device-side cell list, multi-type LJ + real-space Ewald + CSR exclusions + 1-4, persistent `cuFFT` SPME, `3dc`, and dual 9-3 Z-walls (verified on 158,023-atom OPV film within 1.25 GiB board VRAM).
+- **Binary Trajectory & Built-in Analysis (`dynamol-io`, `dynamol-cli`)**:
+  - Topology-versioned `.dmtj` binary trajectories and `dynamol analyze` (Z-axis density profile $\rho(z)$, RDF $g(r)$, close-contact statistics).
 
-在 Windows PowerShell 进入仓库根目录。当前本机使用隔离磁盘的 Rust、MSVC 和 CUDA 工具链。
+## Quickstart
 
-```powershell
-. ./scripts/enter-build.ps1
-cargo build --release --workspace --locked --offline
-cargo run --release --locked --offline -p dynamol-cli -- point cpu examples/dimer.lj
-cargo run --release --locked --offline -p dynamol-cli -- point oracle examples/dimer.lj
+### Build (CPU-only or with CUDA)
+
+```bash
+# CPU-only build & test
+cargo test --release --workspace --exclude dynamol-cuda --locked
+
+# Full CUDA build & test (requires NVIDIA CUDA Toolkit with cuFFT)
+cargo test --release --workspace --all-features --locked
 ```
 
-输入依次为六个盒参数 `ax by cz bx cx cy`、三个 LJ 参数 `sigma epsilon cutoff`、截断模式和每个粒子的笛卡尔坐标。行末可以加 `#` 注释。截断模式支持 `plain`、`shift` 或 `switch 0.8`（数字为切换起始半径）。长度单位为 nm，能量与维里为 kJ/mol，力为 kJ/(mol·nm)。输出的原子和维里行索引从零开始。
+### Run Full-Force-Field MD, Resume, and Analyze
 
-## 检验
+```bash
+# Single-point LJ
+cargo run --release -p dynamol-cli -- point cpu examples/dimer.lj
 
-完整 M0 裁决入口如下。它保留每条命令的输出、源码与程序哈希、C 盘 USN 增量和未关闭账本项。现行 G1 未通过时返回非零退出码。C 盘记录没有进程归属信息，按已知产物名称检查，同时保存完整增量供复查。
+# Full-force-field charged 2D film MD with SPME, 3dc, Z-walls, LINCS, V-rescale, evaporation & binary trajectory
+cargo run --release -p dynamol-cli -- run \
+  --gro frame.gro --top system.top \
+  --cutoff 1.2 --lj-modifier shift \
+  --spme-grid 32,32,64 --ewald-rtol 1e-5 --ewald-zfac 3.0 \
+  --3dc --z-walls --wall-density 10.0 --wall-r-linpot 0.2 --wall-type WALL \
+  --lincs --temp 300 --steps 100 --stride 10 \
+  --evap-z 4.8 --evap-template CF \
+  --traj-out evap.dmtj --checkpoint-out state.cpt
 
-```powershell
-./scripts/verify.ps1
+# Bit-exact checkpoint resume
+cargo run --release -p dynamol-cli -- resume \
+  --gro frame.gro --top system.top --checkpoint-in state.cpt \
+  --cutoff 1.2 --lj-modifier shift --spme-grid 32,32,64 --ewald-rtol 1e-5 \
+  --ewald-zfac 3.0 --3dc --z-walls --wall-density 10.0 --wall-r-linpot 0.2 --wall-type WALL \
+  --lincs --temp 300 --steps 100 --stride 10
+
+# Analyze binary trajectory (Z-density profile, RDF, close contacts)
+cargo run --release -p dynamol-cli -- analyze evap.dmtj --z-bins 20 --rdf-rmax 1.2 --rdf-bins 60
 ```
 
-单项核查命令如下。
+## Scientific Governance & Verification
 
-```powershell
-. ./scripts/enter-build.ps1
-cargo test --workspace --release --locked --offline -- --nocapture
-./verification/cuda-smoke/run.ps1
-cargo build --workspace --release --locked --offline
-python -B verification/verify_l1.py
-python -B verification/diagnose_s2.py
-python -B verification/check_lj_reference.py
-```
+- Physics specification: [PHYSICS_SPEC.md](PHYSICS_SPEC.md)
+- Acceptance criteria: [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md)
+- Failure ledger (`OPEN = 0`): [FAILURE_LEDGER.md](FAILURE_LEDGER.md)
+- v1.0 Release Report: [docs/2026-12-06_DynaMol_v1_Release_Report.md](docs/2026-12-06_DynaMol_v1_Release_Report.md)
 
-L1 脚本分别调用两个后端，对指定的全部粒子和六个独立应变分量做检验。它同时报告生产核总能量的直接中心差分、独立 50 位十进制势能差分及牛顿第三定律。退出码 1 表示至少一项超过冻结门槛。S2 诊断中另列的减半步长仅用于定位误差。
+## License
 
-最新修正将 Oracle 的基础 LJ 力改为距离平方表达式。新增的 65 位解析回归覆盖三种截断及坐标扰动。当前固定 S2 两后端最大力差为 4.66e-15 kJ/(mol·nm)，G1 的中心差分仍有超限。实测及候选验收方法见 [G1 修复与待批方案](docs/2026-11-25_G1修复/实测与待批方案.md)。
-
-`verification/compare_gromacs.py --gmx <可执行程序>` 在隔离目录生成六套独立输入，运行 grompp、零步 mdrun、energy 和 traj，并与 DynaMol 同帧比较。WSL 复现方式和本轮证据见 [实测记录](docs/2026-11-25_M0/实测记录.md)。一次 CUDA 矢量加法只检验工具链与设备往返。实际薄膜和 GPU 力场尚在后续里程碑。
-
-## 输入核查与审计材料
-
-`verification/audit_gromacs_inputs.py --top <top> --gro <gro> --mdp <有效mdp>` 只读核查直接 include、分子区段、原子标签及中性分子电荷。稳定身份按坐标行序与拓扑展开建立，保留 GRO 显示编号和重复分子区段。它输出来源哈希，遇到中性残差给出 `REQUIRES_REVIEW`，尚未覆盖完整力场语义。
-
-`verification/export_audit.py <M0运行目录/report.json>` 生成带 SHA-256 的独立审阅包，要求当前源码和 Git HEAD 与实测一致。材料保留原始失败，审阅包生成不会关闭账本。
-
-## 候选版本与恢复
-
-`candidate/m0` 保存 M0 候选与验证设施，`prototype/m1` 的工作树位于 `.cache/worktrees/m1`。该原型加入独立的 f64 CUDA 小体系单点路径，具体入口及已核查范围见该工作树的 `docs/M1_PROTOTYPE.md`。正式 M1 继续依赖 M0 结案。
-
-开工前快照位置记录在 `.cache/implementation-current.txt`。恢复命令只接受新的 D/E 盘候选目录，逐文件验证 SHA-256，失败保留现场。
-
-```powershell
-./scripts/restore-candidate.ps1 -Snapshot (Get-Content .cache/implementation-current.txt) -Destination .cache/runs/restore-candidate-new
-```
-
-## 运行 NVE
-
-几何文件沿用单点输入。速度文件每行依次为质量（u）及三个笛卡尔速度分量（nm/ps），行顺序与几何文件相同。复现 512 粒子算例时使用同一份已热化的初始坐标和速度。
-
-```powershell
-. ./scripts/enter-build.ps1
-cargo build --workspace --release --locked --offline
-$initial = ".cache/runs/g3-equil-01"
-& "$env:CARGO_TARGET_DIR/release/dynamol.exe" nve "$initial/initial.lj" "$initial/initial.vel" 0.001 1000 ".cache/runs/nve-example"
-python -B verification/verify_nve.py $initial
-```
-
-输出目录须为新路径。thermo.tsv 记录第 0 步及后续每步的势能、动能、总能与三维总动量；frames.tsv 给出采样步的主盒坐标、镜像计数和全步速度。complete.txt 标记已写完的运行。初态及制备证据见[本轮实测与复核](docs/2026-11-25_M0续研/实测与复核.md)。
+MIT License — see [LICENSE](LICENSE).

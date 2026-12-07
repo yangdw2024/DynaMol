@@ -2,6 +2,7 @@
 pub mod gro;
 pub mod normalize;
 pub mod top;
+pub mod traj;
 
 use dynamol_core::molecule::Layout;
 use std::{collections::BTreeMap, path::Path};

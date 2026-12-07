@@ -120,6 +120,12 @@ impl DynamicSystemState {
         if !cfg.z_absorb_nm.is_finite() {
             return Err("invalid z_absorb_nm".into());
         }
+        if !cfg.max_mol_charge_residual_e.is_finite() || cfg.max_mol_charge_residual_e < 0.0 {
+            return Err("invalid max_mol_charge_residual_e".into());
+        }
+        if cfg.max_removals_per_step == Some(0) {
+            return Ok(None);
+        }
         // Build atom ranges per active molecule
         let mut cursor = 0usize;
         let mut ranges = Vec::with_capacity(self.active_molecules.len());

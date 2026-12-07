@@ -1,6 +1,7 @@
 //! Unified `dynamol run` and `dynamol resume` CLI commands for full-force-field CPU f64 MD.
 
 use dynamol_core::Modifier;
+use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::bonded::Potential as BondedPot;
 use dynamol_cpu::engine::{BondedKind, BondedTerm, FullTopology, RunConfig, run_md};
@@ -8,6 +9,7 @@ use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
 use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 use dynamol_cpu::lincs::BondConstraint;
 use dynamol_cpu::spme::SpmeParams;
+use dynamol_io::traj::{TrajFrame, TrajWriter};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -228,6 +230,9 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut compressibility = 4.5e-5_f64;
     let mut rng_seed = 42_u64;
     let mut print_forces = false;
+    let mut traj_out: Option<PathBuf> = None;
+    let mut evap_z: Option<f64> = None;
+    let mut evap_template = String::from("CF");
 
     let mut i = 0;
     while i < args.len() {
@@ -283,6 +288,9 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--compressibility" => { compressibility = next(i)?.parse().map_err(|_| "bad --compressibility")?; i += 2; }
             "--seed" => { rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
             "--print-forces" => { print_forces = true; i += 1; }
+            "--traj-out" => { traj_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--evap-z" => { evap_z = Some(next(i)?.parse().map_err(|_| "bad --evap-z")?); i += 2; }
+            "--evap-template" => { evap_template = next(i)?.to_string(); i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -360,11 +368,84 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         cpt_out.as_deref().map(Path::new),
     )?;
 
+    // Optional M4 evaporation transaction at final step boundary
+    let mut evap_summary = serde_json::Value::Null;
+    let mut final_topo_ver = 0u64;
+    let mut final_pos_for_traj = summary.final_positions.clone();
+    if let Some(z_abs) = evap_z {
+        let mut mols = Vec::new();
+        let mut off = 0usize;
+        let mut mid = 1u64;
+        for (seg_idx, block) in model.top.blocks.iter().enumerate() {
+            let n_m = model.top.templates[&block.name].atoms.len();
+            for _ in 0..block.count {
+                let ids: Vec<u64> = (off..(off + n_m)).map(|x| x as u64).collect();
+                mols.push(MoleculeInstance {
+                    mol_id: mid,
+                    template_name: block.name.clone(),
+                    segment_index: seg_idx,
+                    stable_atom_ids: ids,
+                });
+                mid += 1;
+                off += n_m;
+            }
+        }
+        let mut dyn_state = DynamicSystemState::new(
+            mols,
+            summary.final_positions.clone(),
+            summary.final_velocities.clone(),
+            topo.masses.clone(),
+            topo.charges.clone(),
+            model.top.blocks.len(),
+        )?;
+        let ecfg = EvaporationConfig {
+            z_absorb_nm: z_abs,
+            evaporable_templates: HashSet::from([evap_template]),
+            max_removals_per_step: None,
+            max_mol_charge_residual_e: 1e-4,
+        };
+        if let Some(ev) = dyn_state.try_evaporate_step(summary.final_step, summary.final_time_ps, &ecfg)? {
+            final_topo_ver = ev.to_version;
+            final_pos_for_traj = dyn_state.positions.clone();
+            evap_summary = json!({
+                "from_version": ev.from_version,
+                "to_version": ev.to_version,
+                "removed_molecules": ev.removed.len(),
+                "removed_mass_amu": ev.total_removed_mass_amu,
+                "removed_charge_e": ev.total_removed_charge_e,
+                "removed_ke_kj": ev.total_removed_ke_kj,
+                "delta_dof": ev.delta_dof,
+                "segment_counts": dyn_state.segment_counts,
+            });
+        }
+    }
+
+    if let Some(ref tpath) = traj_out {
+        let mut tw = TrajWriter::create(tpath)?;
+        tw.write_frame(&TrajFrame {
+            topology_version: 0,
+            step: 0,
+            time_ps: 0.0,
+            cell: model.gro.cell,
+            positions: model.gro.atoms.iter().map(|a| a.position).collect(),
+        })?;
+        tw.write_frame(&TrajFrame {
+            topology_version: final_topo_ver,
+            step: summary.final_step,
+            time_ps: summary.final_time_ps,
+            cell: summary.final_cell,
+            positions: final_pos_for_traj,
+        })?;
+        tw.flush()?;
+    }
+
     let e = &summary.initial_eval.energies;
     let mut out = json!({
         "atoms": model.gro.atoms.len(),
         "final_step": summary.final_step,
         "final_time_ps": summary.final_time_ps,
+        "final_topology_version": final_topo_ver,
+        "evaporation": evap_summary,
         "final_box_diag_nm": summary.final_cell.diagonal,
         "initial_energies_kj_mol": {
             "bond": e.bond,
