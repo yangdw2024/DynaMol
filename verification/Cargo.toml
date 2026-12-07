@@ -4,8 +4,14 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+cuda = ["dep:dynamol-cuda"]
+
 [dependencies]
 dynamol-core = { path = "../crates/dynamol-core" }
 dynamol-cpu = { path = "../crates/dynamol-cpu" }
+dynamol-cuda = { path = "../crates/dynamol-cuda", optional = true }
+dynamol-io = { path = "../crates/dynamol-io" }
 dynamol-oracle = { path = "../crates/dynamol-oracle" }
 dynamol-cli = { path = "../crates/dynamol-cli" }

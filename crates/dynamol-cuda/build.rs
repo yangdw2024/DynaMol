@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/half_nve.cuh");
     println!("cargo:rerun-if-changed=src/device_nve_list.cuh");
     println!("cargo:rerun-if-changed=src/compact_nve.cuh");
+    println!("cargo:rerun-if-changed=src/m3_kernels.cu");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
@@ -32,6 +33,7 @@ fn main() {
     }
     let status = compiler
         .arg("src/point.cu")
+        .arg("src/m3_kernels.cu")
         .arg("-o")
         .arg(&library)
         .status()
@@ -44,6 +46,7 @@ fn main() {
     let libraries = toolkit.join(if windows { "lib/x64" } else { "lib64" });
     println!("cargo:rustc-link-search=native={}", libraries.display());
     println!("cargo:rustc-link-lib=dylib=cudart");
+    println!("cargo:rustc-link-lib=dylib=cufft");
     if !windows {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }

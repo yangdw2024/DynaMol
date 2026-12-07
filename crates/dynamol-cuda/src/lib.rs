@@ -1,6 +1,7 @@
 //! CUDA Lennard-Jones single points and fixed-cell dynamics for the M1 worktree.
 mod buffered;
 mod clusters;
+pub mod m3;
 pub mod nve;
 mod softcore;
 pub use softcore::evaluate_softcore;
