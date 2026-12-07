@@ -2,7 +2,7 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.1 GPU Production & OPV Verification)
+## Core Capabilities (v1.2 8×8 Cluster GPU & Binary/Ternary OPV Morphology)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
   - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
@@ -13,9 +13,9 @@
   - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
 - **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
   - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
-  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` mixed precision or `--deterministic` pure `f64`) with device-side cached Verlet list, multi-type LJ + real-space Ewald + CSR exclusions + 1-4, persistent `cuFFT` SPME, `3dc`, dual 9-3 Z-walls, GPU LINCS, V-rescale/C-rescale, and live mid-loop M4 evaporation + hot-rebuild (verified on 1,025-atom `PM6-5/L8B/CF` against `gmx_d` to `7.24e-7 kJ/mol`, and 158,023-atom OPV film at `14.08 ns/day` within `1.87 GiB` board VRAM).
-- **Binary Trajectory, Visualization Export & Built-in OPV Analysis (`dynamol-io`, `dynamol-cli`)**:
-  - Topology-versioned `.dmtj` binary trajectories, `dynamol export` (multi-version `.gro` / `.pdb` frames for MolNova / VMD), and `dynamol analyze --top` (per-molecule-template vertical density $\rho(z)$, donor–acceptor interface contacts `< 0.40 nm`, RDF $g(r)$ & $\pi$-$\pi$ stacking peak).
+  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` half-list 8×8 spatial cluster tiling + 64-bit exclusion bitmask + precomputed LJ table + coalesced cluster forces, or `--deterministic` pure `f64`) with persistent `cuFFT` SPME, `3dc`, dual 9-3 Z-walls, GPU LINCS, exact full-virial GPU V-rescale/C-rescale, and live mid-loop M4 evaporation + hot-rebuild (verified on 1,025-atom charged OPV film against `gmx_d` to `7.24e-7 kJ/mol` energy / `1.23e-11 kJ/mol` GPU-CPU virial, and 158,023-atom OPV film at **`36.16 ns/day @ 2 fs`** within **`1.46 GiB`** board VRAM).
+- **Binary Trajectory, Visualization Export & Binary/Ternary OPV Analysis (`dynamol-io`, `dynamol-cli`)**:
+  - Topology-versioned `.dmtj` binary trajectories, `dynamol export` (multi-version `.gro` / `.pdb` frames for MolNova / VMD), and `dynamol analyze --top` (per-template vertical density $\rho_i(z)$, inter-template interface contacts & ternary partner enrichment, $\pi$-$\pi$ stacking RDF peak, conjugated-plane `face-on`/`edge-on` & Herman's $P_2$ orientation, and multi-frame time series).
 
 ## Quickstart
 

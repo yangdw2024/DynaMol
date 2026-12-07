@@ -1,13 +1,117 @@
 //! Built-in OPV scientific trajectory analyzer (`dynamol analyze`).
-//! Computes Z-axis number density profile rho(z) (total and per-molecule-template),
-//! radial distribution function g(r), pi-pi stacking RDF peak in [0.30, 0.45] nm,
-//! and inter-template donor-acceptor interface contact statistics (< 0.40 nm).
+//! Generic for arbitrary binary, ternary, or multi-component OPV thin films:
+//! - Total & per-molecule-template vertical number density profile rho(z)
+//! - Radial distribution function g(r) & pi-pi stacking peak in [0.30, 0.45] nm
+//! - Inter-template interface contact counts (< 0.40 nm) & ternary interface enrichment
+//! - Conjugated molecular plane normal orientation (face-on / tilted / edge-on & Herman's P2)
+//! - Multi-frame morphological evolution time series
 
 use dynamol_io::traj::read_trajectory;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::path::PathBuf;
+
+struct MolSpan {
+    template: String,
+    start: usize,
+    heavy_offsets: Vec<usize>,
+}
+
+/// Exact 3x3 symmetric Jacobi eigensolver returning the eigenvector of the smallest eigenvalue
+/// (the plane normal vector of a planar/conjugated molecular fragment).
+fn smallest_eigenvector_3x3(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..32 {
+        let mut p = 0usize;
+        let mut q = 1usize;
+        let mut max_off = a[0][1].abs();
+        if a[0][2].abs() > max_off {
+            max_off = a[0][2].abs();
+            p = 0;
+            q = 2;
+        }
+        if a[1][2].abs() > max_off {
+            max_off = a[1][2].abs();
+            p = 1;
+            q = 2;
+        }
+        if max_off < 1e-15 {
+            break;
+        }
+        let app = a[p][p];
+        let aqq = a[q][q];
+        let apq = a[p][q];
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+
+        a[p][p] = app - t * apq;
+        a[q][q] = aqq + t * apq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+        let r = 3 - p - q;
+        let arp = a[r][p];
+        let arq = a[r][q];
+        a[r][p] = c * arp - s * arq;
+        a[p][r] = a[r][p];
+        a[r][q] = s * arp + c * arq;
+        a[q][r] = a[r][q];
+        for row in &mut v {
+            let vrp = row[p];
+            let vrq = row[q];
+            row[p] = c * vrp - s * vrq;
+            row[q] = s * vrp + c * vrq;
+        }
+    }
+    let mut min_idx = 0usize;
+    if a[1][1] < a[min_idx][min_idx] {
+        min_idx = 1;
+    }
+    if a[2][2] < a[min_idx][min_idx] {
+        min_idx = 2;
+    }
+    let n = [v[0][min_idx], v[1][min_idx], v[2][min_idx]];
+    let norm = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-30);
+    [n[0] / norm, n[1] / norm, n[2] / norm]
+}
+
+fn mol_plane_normal_cos_theta(positions: &[[f64; 3]], span: &MolSpan, box_diag: [f64; 3]) -> f64 {
+    let ref_p = positions[span.start + span.heavy_offsets[0]];
+    let mut unwrapped = Vec::with_capacity(span.heavy_offsets.len());
+    let mut com = [0.0; 3];
+    for &off in &span.heavy_offsets {
+        let p = positions[span.start + off];
+        let mut u = [0.0; 3];
+        for a in 0..3 {
+            let mut d = p[a] - ref_p[a];
+            d -= box_diag[a] * (d / box_diag[a]).round();
+            u[a] = ref_p[a] + d;
+            com[a] += u[a];
+        }
+        unwrapped.push(u);
+    }
+    let inv_m = 1.0 / (unwrapped.len() as f64);
+    for c in &mut com {
+        *c *= inv_m;
+    }
+    let mut cov = [[0.0; 3]; 3];
+    for u in &unwrapped {
+        let d = [u[0] - com[0], u[1] - com[1], u[2] - com[2]];
+        for a in 0..3 {
+            for b in 0..3 {
+                cov[a][b] += d[a] * d[b] * inv_m;
+            }
+        }
+    }
+    let normal = smallest_eigenvector_3x3(cov);
+    normal[2].abs().clamp(0.0, 1.0)
+}
 
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
@@ -54,25 +158,43 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("trajectory contains zero frames".into());
     }
 
-    // Optional per-atom molecule-template labels from --top (for frames matching initial atom count)
-    let atom_templates: Vec<String> = if let Some(ref tp) = top_path {
+    let mut atom_templates = Vec::<String>::new();
+    let mut mol_spans = Vec::<MolSpan>::new();
+    if let Some(ref tp) = top_path {
         let top = dynamol_io::top::read_top(tp)?;
-        let mut labels = Vec::new();
+        let mut off = 0usize;
         for block in &top.blocks {
-            let n_m = top.templates[&block.name].atoms.len();
-            for _ in 0..(block.count * n_m) {
-                labels.push(block.name.clone());
+            let tmpl = &top.templates[&block.name];
+            let n_m = tmpl.atoms.len();
+            let heavy_offsets: Vec<usize> = tmpl
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, a)| (a.mass > 2.0).then_some(idx))
+                .collect();
+            for _ in 0..block.count {
+                for _ in 0..n_m {
+                    atom_templates.push(block.name.clone());
+                }
+                if heavy_offsets.len() >= 10 {
+                    mol_spans.push(MolSpan {
+                        template: block.name.clone(),
+                        start: off,
+                        heavy_offsets: heavy_offsets.clone(),
+                    });
+                }
+                off += n_m;
             }
         }
-        labels
-    } else {
-        Vec::new()
-    };
+    }
 
     let mut z_counts = vec![0.0f64; z_bins];
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut z_stats_by_tmpl: BTreeMap<String, (f64, f64, u64, [u64; 3])> = BTreeMap::new();
     let mut inter_contacts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new(); // (face_on, tilted, edge_on, sum_cos2, n)
     let mut tmpl_frames = 0usize;
+    let mut time_series = Vec::with_capacity(frames.len());
 
     let mut rdf_counts = vec![0.0f64; rdf_bins];
     let mut close_contacts_04nm = 0u64;
@@ -94,18 +216,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if has_tmpl {
             tmpl_frames += 1;
         }
+
+        let mut frame_inter: BTreeMap<String, u64> = BTreeMap::new();
         for (idx, p) in f.positions.iter().enumerate() {
-            let zb = ((p[2].rem_euclid(lz) / lz) * (z_bins as f64))
+            let z_wrap = p[2].rem_euclid(lz);
+            let zb = ((z_wrap / lz) * (z_bins as f64))
                 .floor()
                 .clamp(0.0, (z_bins - 1) as f64) as usize;
             z_counts[zb] += 1.0 / slab_vol;
             if has_tmpl {
+                let tname = &atom_templates[idx];
                 let entry = z_by_tmpl
-                    .entry(atom_templates[idx].clone())
+                    .entry(tname.clone())
                     .or_insert_with(|| vec![0.0f64; z_bins]);
                 entry[zb] += 1.0 / slab_vol;
+                let st = z_stats_by_tmpl
+                    .entry(tname.clone())
+                    .or_insert((0.0, 0.0, 0, [0; 3]));
+                st.0 += z_wrap;
+                st.1 += z_wrap * z_wrap;
+                st.2 += 1;
+                let region = if z_wrap < lz / 3.0 {
+                    0
+                } else if z_wrap < 2.0 * lz / 3.0 {
+                    1
+                } else {
+                    2
+                };
+                st.3[region] += 1;
             }
         }
+
         for a in 0..n {
             for b in (a + 1)..n {
                 let mut dx = f.positions[a][0] - f.positions[b][0];
@@ -123,7 +264,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         } else {
                             (&atom_templates[b], &atom_templates[a])
                         };
-                        *inter_contacts.entry(format!("{t1}--{t2}")).or_insert(0) += 1;
+                        let key = format!("{t1}--{t2}");
+                        *inter_contacts.entry(key.clone()).or_insert(0) += 1;
+                        *frame_inter.entry(key).or_insert(0) += 1;
                     }
                 }
                 if r < rdf_rmax {
@@ -132,6 +275,54 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
         }
+
+        let mut frame_orient: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
+        if has_tmpl {
+            for sp in &mol_spans {
+                let cos_t = mol_plane_normal_cos_theta(&f.positions, sp, f.cell.diagonal);
+                let angle_deg = cos_t.acos().to_degrees();
+                let oa = orient_acc
+                    .entry(sp.template.clone())
+                    .or_insert((0, 0, 0, 0.0, 0));
+                let fo = frame_orient
+                    .entry(sp.template.clone())
+                    .or_insert((0, 0.0, 0));
+                if angle_deg <= 30.0 {
+                    oa.0 += 1;
+                    fo.0 += 1;
+                } else if angle_deg < 60.0 {
+                    oa.1 += 1;
+                } else {
+                    oa.2 += 1;
+                }
+                oa.3 += cos_t * cos_t;
+                oa.4 += 1;
+                fo.1 += cos_t * cos_t;
+                fo.2 += 1;
+            }
+        }
+
+        let mut fo_json = serde_json::Map::new();
+        let mut p2_json = serde_json::Map::new();
+        for (tname, (face_cnt, sum_c2, cnt)) in &frame_orient {
+            if *cnt > 0 {
+                fo_json.insert(tname.clone(), json!((*face_cnt as f64) / (*cnt as f64)));
+                p2_json.insert(
+                    tname.clone(),
+                    json!(0.5 * (3.0 * (sum_c2 / (*cnt as f64)) - 1.0)),
+                );
+            }
+        }
+        time_series.push(json!({
+            "step": f.step,
+            "time_ps": f.time_ps,
+            "topology_version": f.topology_version,
+            "atoms": n,
+            "box_diag_nm": f.cell.diagonal,
+            "inter_template_contacts": frame_inter,
+            "face_on_fraction_by_template": fo_json,
+            "p2_orientation_by_template": p2_json,
+        }));
     }
 
     let nf = frames.len() as f64;
@@ -176,6 +367,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let mut z_by_tmpl_json = serde_json::Map::new();
     let mut inter_contacts_json = serde_json::Map::new();
+    let mut orientation_json = serde_json::Map::new();
+    let mut component_dist_json = serde_json::Map::new();
+
     if tmpl_frames > 0 {
         let tf = tmpl_frames as f64;
         for (tname, bins) in &z_by_tmpl {
@@ -194,6 +388,61 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for (pair_key, &cnt) in &inter_contacts {
             inter_contacts_json.insert(pair_key.clone(), json!((cnt as f64) / tf));
         }
+        for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
+            if cnt > 0 {
+                let cf = cnt as f64;
+                let mean_c2 = sum_c2 / cf;
+                orientation_json.insert(
+                    tname.clone(),
+                    json!({
+                        "samples": cnt,
+                        "face_on_fraction_0_30deg": (face as f64) / cf,
+                        "tilted_fraction_30_60deg": (tilt as f64) / cf,
+                        "edge_on_fraction_60_90deg": (edge as f64) / cf,
+                        "hermans_p2": 0.5 * (3.0 * mean_c2 - 1.0),
+                    }),
+                );
+            }
+        }
+        // Per-component vertical domain distribution & inter-component interface preference (binary/ternary)
+        for (tname, &(sum_z, sum_z2, cnt, regions)) in &z_stats_by_tmpl {
+            if cnt > 0 {
+                let cf = cnt as f64;
+                let mean_z = sum_z / cf;
+                let std_z = ((sum_z2 / cf) - mean_z * mean_z).max(0.0).sqrt();
+                let mut partner_contacts = serde_json::Map::new();
+                let mut total_partner = 0.0;
+                for (pkey, &pcnt) in &inter_contacts {
+                    let parts: Vec<&str> = pkey.split("--").collect();
+                    if parts.len() == 2 && (parts[0] == tname || parts[1] == tname) {
+                        let partner = if parts[0] == tname { parts[1] } else { parts[0] };
+                        let val = (pcnt as f64) / tf;
+                        partner_contacts.insert(partner.to_string(), json!(val));
+                        total_partner += val;
+                    }
+                }
+                let mut partner_share = serde_json::Map::new();
+                if total_partner > 0.0 {
+                    for (partner, val) in &partner_contacts {
+                        if let Some(v) = val.as_f64() {
+                            partner_share.insert(partner.clone(), json!(v / total_partner));
+                        }
+                    }
+                }
+                component_dist_json.insert(
+                    tname.clone(),
+                    json!({
+                        "mean_z_nm": mean_z,
+                        "std_z_nm": std_z,
+                        "bottom_third_fraction": (regions[0] as f64) / cf,
+                        "core_third_fraction": (regions[1] as f64) / cf,
+                        "top_third_fraction": (regions[2] as f64) / cf,
+                        "partner_contacts_lt_0_4nm": partner_contacts,
+                        "interface_partner_share": partner_share,
+                    }),
+                );
+            }
+        }
     }
 
     let topo_versions: Vec<u64> = frames.iter().map(|f| f.topology_version).collect();
@@ -209,9 +458,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "g_r_peak": pi_pi_peak_g,
         },
         "inter_template_contacts_lt_0_4nm": inter_contacts_json,
+        "orientation_by_template": orientation_json,
+        "component_distribution": component_dist_json,
         "z_density_profile": z_profile,
         "z_density_by_template": z_by_tmpl_json,
         "rdf": rdf,
+        "time_series": time_series,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     Ok(())

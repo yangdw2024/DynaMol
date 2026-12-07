@@ -775,14 +775,17 @@ fn run_md_cuda(
             z_walls: e0.z_walls,
         },
         forces: initial_forces,
-        virial: [[0.0; 3]; 3],
+        virial: e0.virial,
     };
 
-    let mut last_ke: f64 = velocities
-        .iter()
-        .zip(&active_topo.masses)
-        .map(|(v, &m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
-        .sum();
+    let mut last_ke_diag = [0.0f64; 3];
+    for (v, &m) in velocities.iter().zip(&active_topo.masses) {
+        last_ke_diag[0] += 0.5 * m * v[0] * v[0];
+        last_ke_diag[1] += 0.5 * m * v[1] * v[1];
+        last_ke_diag[2] += 0.5 * m * v[2] * v[2];
+    }
+    let mut last_ke: f64 = last_ke_diag[0] + last_ke_diag[1] + last_ke_diag[2];
+    let mut last_virial = e0.virial;
     let mut dof = (3 * active_topo.masses.len())
         .saturating_sub(if cfg.use_lincs {
             active_topo.constraints.len()
@@ -803,11 +806,16 @@ fn run_md_cuda(
                        t_ps: f64,
                        pe: f64,
                        ke: f64,
+                       ke_d: [f64; 3],
+                       vir: [[f64; 3]; 3],
                        cur_dof: usize,
                        c: dynamol_core::Cell| {
         let temp_k = 2.0 * ke / (cur_dof as f64 * KB);
         let vol = c.diagonal[0] * c.diagonal[1] * c.diagonal[2];
-        let p_bar = (2.0 * ke / (3.0 * vol)) * KJ_MOL_NM3_TO_BAR;
+        let p_xx = (2.0 / vol) * (ke_d[0] - vir[0][0]) * KJ_MOL_NM3_TO_BAR;
+        let p_yy = (2.0 / vol) * (ke_d[1] - vir[1][1]) * KJ_MOL_NM3_TO_BAR;
+        let p_zz = (2.0 / vol) * (ke_d[2] - vir[2][2]) * KJ_MOL_NM3_TO_BAR;
+        let p_bar = (p_xx + p_yy + p_zz) / 3.0;
         traj.push(StepRecord {
             step,
             time_ps: t_ps,
@@ -826,6 +834,8 @@ fn run_md_cuda(
         time_ps,
         e0.total_potential(),
         last_ke,
+        last_ke_diag,
+        last_virial,
         dof,
         cell,
     );
@@ -865,16 +875,19 @@ fn run_md_cuda(
             1.0
         };
 
-        // Compute semi-isotropic XY C-rescale factor on host
+        // Compute exact full-virial C-rescale factor on host (matches CRescale::apply)
         let mu_xy = if let Some(p_ref) = cfg.pressure_bar {
             let t_ref = cfg.temp_ref_k.unwrap_or(300.0);
             let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
-            let p_inst = (2.0 * last_ke / (3.0 * vol)) * KJ_MOL_NM3_TO_BAR;
-            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
-            let denom = match cfg.barostat_mode {
-                BarostatMode::Isotropic => 3.0,
-                BarostatMode::SemiIsotropicXyOnly => 2.0,
+            let pref = (2.0 / vol) * KJ_MOL_NM3_TO_BAR;
+            let p_xx = pref * (last_ke_diag[0] - last_virial[0][0]);
+            let p_yy = pref * (last_ke_diag[1] - last_virial[1][1]);
+            let p_zz = pref * (last_ke_diag[2] - last_virial[2][2]);
+            let (p_inst, denom) = match cfg.barostat_mode {
+                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0),
+                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0),
             };
+            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
             let drift = -(cfg.compressibility_bar_inv * cfg.dt_ps / (denom * cfg.tau_p_ps))
                 * (p_ref - p_inst);
             let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * cfg.dt_ps
@@ -890,6 +903,8 @@ fn run_md_cuda(
         let (es, vram_s) = eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy)?;
         peak_vram = peak_vram.max(vram_s);
         last_ke = es.kinetic_kj;
+        last_ke_diag = es.ke_diag;
+        last_virial = es.virial;
         if (mu_xy - 1.0).abs() > 0.0 {
             cell.diagonal[0] *= mu_xy;
             cell.diagonal[1] *= mu_xy;
@@ -929,11 +944,13 @@ fn run_md_cuda(
                         0
                     })
                     .max(1);
-                last_ke = velocities
-                    .iter()
-                    .zip(&active_topo.masses)
-                    .map(|(v, &m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
-                    .sum();
+                last_ke_diag = [0.0; 3];
+                for (v, &m) in velocities.iter().zip(&active_topo.masses) {
+                    last_ke_diag[0] += 0.5 * m * v[0] * v[0];
+                    last_ke_diag[1] += 0.5 * m * v[1] * v[1];
+                    last_ke_diag[2] += 0.5 * m * v[2] * v[2];
+                }
+                last_ke = last_ke_diag[0] + last_ke_diag[1] + last_ke_diag[2];
                 cur_topo_version = ev.to_version;
                 evaporation_events.push(ev);
                 // Hot-rebuild GPU resident engine on surviving topology
@@ -957,6 +974,8 @@ fn run_md_cuda(
                 time_ps,
                 es.total_potential(),
                 last_ke,
+                last_ke_diag,
+                last_virial,
                 dof,
                 cell,
             );

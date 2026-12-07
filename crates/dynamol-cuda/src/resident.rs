@@ -38,6 +38,8 @@ pub struct ResidentEnergies {
     pub z_walls: f64,
     pub coul_self: f64,
     pub kinetic_kj: f64,
+    pub virial: [[f64; 3]; 3],
+    pub ke_diag: [f64; 3],
 }
 
 impl ResidentEnergies {
@@ -106,6 +108,8 @@ unsafe extern "C" {
         mu_xy: f64,
         h_energies_out: *mut f64,
         h_ke_out: *mut f64,
+        h_virial6_out: *mut f64,
+        h_ke_diag3_out: *mut f64,
         h_err_out: *mut u32,
         h_vram_out: *mut u64,
     ) -> i32;
@@ -231,6 +235,8 @@ impl ResidentGpuEngine {
     ) -> Result<(ResidentEnergies, u64), String> {
         let mut e = [0.0f64; 11];
         let mut ke = 0.0f64;
+        let mut v6 = [0.0f64; 6];
+        let mut ke_diag = [0.0f64; 3];
         let mut err = 0u32;
         let mut vram = 0u64;
         let st = unsafe {
@@ -242,6 +248,8 @@ impl ResidentGpuEngine {
                 mu_xy,
                 e.as_mut_ptr(),
                 &mut ke,
+                v6.as_mut_ptr(),
+                ke_diag.as_mut_ptr(),
                 &mut err,
                 &mut vram,
             )
@@ -254,6 +262,11 @@ impl ResidentGpuEngine {
                 "ResidentGpuEngine hardware safety guard triggered (flags={err})"
             ));
         }
+        let virial = [
+            [v6[0], v6[3], v6[4]],
+            [v6[3], v6[1], v6[5]],
+            [v6[4], v6[5], v6[2]],
+        ];
         Ok((
             ResidentEnergies {
                 bond: e[0],
@@ -268,6 +281,8 @@ impl ResidentGpuEngine {
                 z_walls: e[9],
                 coul_self: e[10],
                 kinetic_kj: ke,
+                virial,
+                ke_diag,
             },
             vram,
         ))
