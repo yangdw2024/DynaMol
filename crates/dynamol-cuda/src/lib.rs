@@ -3,6 +3,7 @@ mod buffered;
 mod clusters;
 pub mod m3;
 pub mod nve;
+pub mod resident;
 mod softcore;
 pub use softcore::evaluate_softcore;
 
