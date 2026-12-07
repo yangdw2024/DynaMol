@@ -2,6 +2,7 @@
 //! trajectories into standard `.gro` or `.pdb` multi-frame files for MolNova / VMD.
 
 use dynamol_io::traj::{TrajFrame, read_trajectory_strided};
+use dynamol_io::xtc::XtcWriter;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -187,10 +188,18 @@ fn write_pdb_frames(
     w.flush().map_err(|e| e.to_string())
 }
 
+fn write_xtc_frames(path: &Path, frames: &[&TrajFrame]) -> Result<(), String> {
+    let mut w = XtcWriter::create(path)?;
+    for f in frames {
+        w.write_frame(f)?;
+    }
+    w.flush()
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol export <traj.dmtj|traj.xtc> --out <prefix> --format gro|pdb [--top <system.top>] [--gro <frame.gro>] [--frame-stride 1] [--max-frames N]"
+            "usage: dynamol export <traj.dmtj|traj.xtc> --out <prefix> --format gro|pdb|xtc [--top <system.top>] [--gro <frame.gro>] [--frame-stride 1] [--max-frames N]"
                 .into(),
         );
     }
@@ -226,8 +235,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if format != "gro" && format != "pdb" {
-        return Err(format!("unsupported --format {format} (expected gro or pdb)"));
+    if format != "gro" && format != "pdb" && format != "xtc" {
+        return Err(format!(
+            "unsupported --format {format} (expected gro, pdb, or xtc)"
+        ));
     }
     let prefix = out_prefix.ok_or("missing --out <prefix>")?;
     let frames = read_trajectory_strided(&traj_path, frame_stride, max_frames)?;
@@ -258,8 +269,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         };
         if format == "gro" {
             write_gro_frames(&file_path, vframes, &meta)?;
-        } else {
+        } else if format == "pdb" {
             write_pdb_frames(&file_path, vframes, &meta)?;
+        } else {
+            write_xtc_frames(&file_path, vframes)?;
         }
         exported.push(json!({
             "topology_version": ver,

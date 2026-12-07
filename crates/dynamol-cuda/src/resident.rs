@@ -217,9 +217,38 @@ impl ResidentGpuEngine {
         if cell.diagonal.iter().any(|&d| !d.is_finite() || d <= 0.0) {
             return Err("ResidentGpuEngine requires positive finite box lengths".into());
         }
-        if cell.tilt.iter().any(|&t| !t.is_finite() || t.abs() > 1e-12) {
+        if cell.tilt.iter().any(|&t| !t.is_finite()) {
             return Err(format!(
-                "ResidentGpuEngine requires orthogonal box (non-zero triclinic tilt {:?}); use --device cpu for triclinic cells",
+                "ResidentGpuEngine requires finite triclinic tilt values, got {:?}",
+                cell.tilt
+            ));
+        }
+        let [ax, by, cz] = cell.diagonal;
+        let [bx, cx, cy] = cell.tilt;
+        if bx.abs() > 0.5 * ax + 1e-9 || cx.abs() > 0.5 * ax + 1e-9 || cy.abs() > 0.5 * by + 1e-9 {
+            return Err(format!(
+                "ResidentGpuEngine triclinic cell violates reduced skew bounds (|bx|<=0.5ax, |cx|<=0.5ax, |cy|<=0.5by): diag={:?} tilt={:?}",
+                cell.diagonal, cell.tilt
+            ));
+        }
+        let h00 = 1.0 / ax;
+        let h11 = 1.0 / by;
+        let h01 = -bx / (ax * by);
+        let h12 = -cy / (by * cz);
+        let h02 = (bx * cy - by * cx) / (ax * by * cz);
+        let hx = 1.0 / (h00 * h00 + h01 * h01 + h02 * h02).sqrt();
+        let hy = 1.0 / (h11 * h11 + h12 * h12).sqrt();
+        let min_h = hx.min(hy).min(cz);
+        if 2.0 * rc >= min_h {
+            return Err(format!(
+                "ResidentGpuEngine cutoff {rc} nm exceeds half minimum perpendicular box height {min_h:.4} nm"
+            ));
+        }
+        if (enable_3dc || enable_walls)
+            && (cell.tilt[1].abs() > 1e-12 || cell.tilt[2].abs() > 1e-12)
+        {
+            return Err(format!(
+                "ResidentGpuEngine 3dc/Z-walls require c vector perpendicular to XY (cx=cy=0), got {:?}",
                 cell.tilt
             ));
         }

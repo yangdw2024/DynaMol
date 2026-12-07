@@ -54,6 +54,43 @@ struct CellMat {
     double bx, cx, cy;
 };
 
+struct CellMatF {
+    float ax, by, cz;
+    float bx, cx, cy;
+    float inv_ax, inv_by, inv_cz;
+    float h01, h02, h12;
+};
+
+static inline CellMatF make_cell_f(const CellMat& c) {
+    double h00 = 1.0 / c.ax;
+    double h11 = 1.0 / c.by;
+    double h22 = 1.0 / c.cz;
+    double h01 = -c.bx / (c.ax * c.by);
+    double h12 = -c.cy / (c.by * c.cz);
+    double h02 = (c.bx * c.cy - c.by * c.cx) / (c.ax * c.by * c.cz);
+    return CellMatF{
+        static_cast<float>(c.ax), static_cast<float>(c.by), static_cast<float>(c.cz),
+        static_cast<float>(c.bx), static_cast<float>(c.cx), static_cast<float>(c.cy),
+        static_cast<float>(h00), static_cast<float>(h11), static_cast<float>(h22),
+        static_cast<float>(h01), static_cast<float>(h02), static_cast<float>(h12)
+    };
+}
+
+static inline bool host_is_triclinic(const CellMat& c) {
+    return (std::fabs(c.bx) > 1e-12) || (std::fabs(c.cx) > 1e-12) || (std::fabs(c.cy) > 1e-12);
+}
+
+static inline void host_perp_heights(const CellMat& c, double& hx, double& hy, double& hz) {
+    double h00 = 1.0 / c.ax;
+    double h11 = 1.0 / c.by;
+    double h01 = -c.bx / (c.ax * c.by);
+    double h12 = -c.cy / (c.by * c.cz);
+    double h02 = (c.bx * c.cy - c.by * c.cx) / (c.ax * c.by * c.cz);
+    hx = 1.0 / std::sqrt(h00 * h00 + h01 * h01 + h02 * h02);
+    hy = 1.0 / std::sqrt(h11 * h11 + h12 * h12);
+    hz = c.cz;
+}
+
 struct BondGpu { int32_t i, j; double r0, k; };
 struct AngleGpu { int32_t i, j, k; double theta0, k_theta; };
 struct DihedralGpu { int32_t i, j, k, l; double phi0, k_phi; int32_t mult; };
@@ -62,13 +99,66 @@ struct LincsGpu { int32_t i, j; double length; };
 
 __device__ __forceinline__ void mic_vec(const CellMat& c, double dx, double dy, double dz,
                                         double& ox, double& oy, double& oz) {
-    double sz = dz / c.cz;
-    double sy = (dy - c.cy * sz) / c.by;
-    double sx = (dx - c.bx * sy - c.cx * sz) / c.ax;
-    double nz = rint(sz), ny = rint(sy), nx = rint(sx);
-    ox = dx - (c.ax * nx + c.bx * ny + c.cx * nz);
-    oy = dy - (c.by * ny + c.cy * nz);
-    oz = dz - (c.cz * nz);
+    double nz = rint(dz / c.cz);
+    double tx = dx - c.cx * nz;
+    double ty = dy - c.cy * nz;
+    double tz = dz - c.cz * nz;
+    double ny = rint(ty / c.by);
+    tx -= c.bx * ny;
+    ty -= c.by * ny;
+    double nx = rint(tx / c.ax);
+    tx -= c.ax * nx;
+    if (fabs(c.bx) > 1e-12 || fabs(c.cx) > 1e-12 || fabs(c.cy) > 1e-12) {
+        double min_l = fmin(c.ax, fmin(c.by, c.cz));
+        double best_sq = tx * tx + ty * ty + tz * tz;
+        if (best_sq >= 0.25 * min_l * min_l) {
+            double bx0 = tx, by0 = ty, bz0 = tz;
+            for (int ix = -1; ix <= 1; ++ix) {
+                for (int iy = -1; iy <= 1; ++iy) {
+                    for (int iz = -1; iz <= 1; ++iz) {
+                        double vx = tx - (c.ax * ix + c.bx * iy + c.cx * iz);
+                        double vy = ty - (c.by * iy + c.cy * iz);
+                        double vz = tz - (c.cz * iz);
+                        double sq = vx * vx + vy * vy + vz * vz;
+                        if (sq < best_sq) { best_sq = sq; bx0 = vx; by0 = vy; bz0 = vz; }
+                    }
+                }
+            }
+            tx = bx0; ty = by0; tz = bz0;
+        }
+    }
+    ox = tx;
+    oy = ty;
+    oz = tz;
+}
+
+__device__ __forceinline__ void mic_vec_f(const CellMatF& c,
+                                          float dx, float dy, float dz,
+                                          float& ox, float& oy, float& oz) {
+    float nz = rintf(dz * c.inv_cz);
+    float tx = dx - c.cx * nz;
+    float ty = dy - c.cy * nz;
+    float tz = dz - c.cz * nz;
+    float ny = rintf(ty * c.inv_by);
+    tx -= c.bx * ny;
+    ty -= c.by * ny;
+    float nx = rintf(tx * c.inv_ax);
+    ox = tx - c.ax * nx;
+    oy = ty;
+    oz = tz;
+}
+
+__device__ __forceinline__ void wrap_pos_f(const CellMatF& c, float x, float y, float z,
+                                           float& wx, float& wy, float& wz) {
+    float sz = z * c.inv_cz;
+    float sy = y * c.inv_by + z * c.h12;
+    float sx = x * c.inv_ax + y * c.h01 + z * c.h02;
+    sx -= floorf(sx);
+    sy -= floorf(sy);
+    sz -= floorf(sz);
+    wx = c.ax * sx + c.bx * sy + c.cx * sz;
+    wy = c.by * sy + c.cy * sz;
+    wz = c.cz * sz;
 }
 
 __device__ __forceinline__ bool is_excluded(int i, int j, const int32_t* off, const int32_t* idx) {
@@ -136,9 +226,9 @@ __global__ void k_build_cells(const double* pos, int n, CellMat cell,
                               int* atom_cell) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    double sx = pos[3 * i] / cell.ax;
-    double sy = pos[3 * i + 1] / cell.by;
     double sz = pos[3 * i + 2] / cell.cz;
+    double sy = (pos[3 * i + 1] - cell.cy * sz) / cell.by;
+    double sx = (pos[3 * i] - cell.bx * sy - cell.cx * sz) / cell.ax;
     int ix = static_cast<int>(floor((sx - floor(sx)) * cx));
     int iy = static_cast<int>(floor((sy - floor(sy)) * cy));
     int iz = static_cast<int>(floor((sz - floor(sz)) * cz));
@@ -152,14 +242,17 @@ __global__ void k_build_cells(const double* pos, int n, CellMat cell,
 
 // Step 1 of cluster build (fast_mode): count atoms per fine (ix, iy, iz) Z-slice bucket from pos_f32
 __global__ void k_count_cells_f32(const float4* __restrict__ pos_f32, int n,
-                                  float inv_ax, float inv_by, float inv_cz,
+                                  CellMatF cell,
                                   int cx, int cy, int cz, int* cell_count, int* atom_cell) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float4 p = pos_f32[i];
-    float sx = p.x * inv_ax; sx -= floorf(sx);
-    float sy = p.y * inv_by; sy -= floorf(sy);
-    float sz = p.z * inv_cz; sz -= floorf(sz);
+    float sz = p.z * cell.inv_cz;
+    float sy = p.y * cell.inv_by + p.z * cell.h12;
+    float sx = p.x * cell.inv_ax + p.y * cell.h01 + p.z * cell.h02;
+    sx -= floorf(sx);
+    sy -= floorf(sy);
+    sz -= floorf(sz);
     int ix = static_cast<int>(sx * cx); if (ix >= cx) ix = cx - 1; if (ix < 0) ix = 0;
     int iy = static_cast<int>(sy * cy); if (iy >= cy) iy = cy - 1; if (iy < 0) iy = 0;
     int iz = static_cast<int>(sz * cz); if (iz >= cz) iz = cz - 1; if (iz < 0) iz = 0;
@@ -205,14 +298,13 @@ __global__ void k_scatter_clusters(const int* atom_cell, int n, int cz, int* cel
 __global__ void k_pack_clusters_bb(
     const float4* __restrict__ pos_f32, const int32_t* __restrict__ atype,
     const int32_t* __restrict__ cl_orig, const int* d_n_clusters,
-    float ax, float by, float cz_box,
+    CellMatF cell,
     float4* cl_pos, int32_t* cl_atype,
     float4* cl_bb_min, float4* cl_bb_max, int2* cl_orig_mm, uint8_t* cl_pad_mask
 ) {
     int n_cl = *d_n_clusters;
     int ci = blockIdx.x * blockDim.x + threadIdx.x;
     if (ci >= n_cl) return;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz_box;
     float minx = 1e30f, miny = 1e30f, minz = 1e30f;
     float maxx = -1e30f, maxy = -1e30f, maxz = -1e30f;
     int min_o = 0x7FFFFFFF, max_o = -1;
@@ -223,9 +315,8 @@ __global__ void k_pack_clusters_bb(
         int orig = cl_orig[base + lane];
         if (orig >= 0) {
             float4 p = __ldg(&pos_f32[orig]);
-            float x = p.x - ax * floorf(p.x * inv_ax);
-            float y = p.y - by * floorf(p.y * inv_by);
-            float z = p.z - cz_box * floorf(p.z * inv_cz);
+            float x, y, z;
+            wrap_pos_f(cell, p.x, p.y, p.z, x, y, z);
             cl_pos[base + lane] = make_float4(x, y, z, p.w);
             cl_atype[base + lane] = atype[orig];
             if (x < minx) minx = x; if (x > maxx) maxx = x;
@@ -248,7 +339,7 @@ __global__ void k_pack_clusters_bb(
 // Step 4b: Non-rebuild fast per-slot parallel position refresh (8x wider parallelism, fully coalesced!)
 __global__ void k_pack_clusters_pos_fast(
     const float4* __restrict__ pos_f32, const int32_t* __restrict__ cl_orig,
-    const int* d_n_clusters, float ax, float by, float cz_box, float4* cl_pos
+    const int* d_n_clusters, CellMatF cell, float4* cl_pos
 ) {
     int n_slots = (*d_n_clusters) * 8;
     int s = blockIdx.x * blockDim.x + threadIdx.x;
@@ -256,9 +347,8 @@ __global__ void k_pack_clusters_pos_fast(
     int orig = cl_orig[s];
     if (orig >= 0) {
         float4 p = __ldg(&pos_f32[orig]);
-        float x = p.x - ax * floorf(p.x / ax);
-        float y = p.y - by * floorf(p.y / by);
-        float z = p.z - cz_box * floorf(p.z / cz_box);
+        float x, y, z;
+        wrap_pos_f(cell, p.x, p.y, p.z, x, y, z);
         cl_pos[s] = make_float4(x, y, z, p.w);
     } else {
         cl_pos[s] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -283,7 +373,7 @@ __global__ void k_build_cluster_nblist(
     const int* __restrict__ col_cl_start, const int* __restrict__ col_cl_count,
     const int32_t* __restrict__ excl_off, const int32_t* __restrict__ excl_idx,
     int cx, int cy, int rx, int ry,
-    float ax, float by, float cz_box, float rlist2,
+    CellMatF cell, int is_triclinic, float rlist, float rlist2,
     int32_t* cj_count, int32_t* cj_list, uint64_t* cj_excl, uint32_t* err_flag
 ) {
     int n_cl = *d_n_clusters;
@@ -292,9 +382,11 @@ __global__ void k_build_cluster_nblist(
     int col0 = cl_col[ci];
     int iy0 = col0 % cy;
     int ix0 = col0 / cy;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz_box;
 
     float4 amin = cl_bb_min[ci], amax = cl_bb_max[ci];
+    float cax = 0.5f * (amin.x + amax.x), hax = 0.5f * (amax.x - amin.x);
+    float cay = 0.5f * (amin.y + amax.y), hay = 0.5f * (amax.y - amin.y);
+    float caz = 0.5f * (amin.z + amax.z), haz = 0.5f * (amax.z - amin.z);
     int orig_i[8], emin_i[8], emax_i[8];
     int cl_emin = 0x7FFFFFFF, cl_emax = -1;
     uint64_t pad_rows_i = 0ULL;
@@ -334,12 +426,27 @@ __global__ void k_build_cluster_nblist(
             for (int cj = c_start; cj < c_end; ++cj) {
                 float4 bmin = __ldg(&cl_bb_min[cj]);
                 float4 bmax = __ldg(&cl_bb_max[cj]);
-                float dz = aabb_periodic_dist_1d(amin.z, amax.z, bmin.z, bmax.z, cz_box, inv_cz);
+                float dz = aabb_periodic_dist_1d(amin.z, amax.z, bmin.z, bmax.z, cell.cz, cell.inv_cz);
                 float dz2 = dz * dz;
                 if (dz2 >= rlist2) continue;
-                float dx = aabb_periodic_dist_1d(amin.x, amax.x, bmin.x, bmax.x, ax, inv_ax);
-                float dy = aabb_periodic_dist_1d(amin.y, amax.y, bmin.y, bmax.y, by, inv_by);
-                if (dx * dx + dy * dy + dz2 >= rlist2) continue;
+                if (!is_triclinic) {
+                    float dx = aabb_periodic_dist_1d(amin.x, amax.x, bmin.x, bmax.x, cell.ax, cell.inv_ax);
+                    float dy = aabb_periodic_dist_1d(amin.y, amax.y, bmin.y, bmax.y, cell.by, cell.inv_by);
+                    if (dx * dx + dy * dy + dz2 >= rlist2) continue;
+                } else {
+                    float cbx = 0.5f * (bmin.x + bmax.x), hbx = 0.5f * (bmax.x - bmin.x);
+                    float cby = 0.5f * (bmin.y + bmax.y), hby = 0.5f * (bmax.y - bmin.y);
+                    float cbz = 0.5f * (bmin.z + bmax.z), hbz = 0.5f * (bmax.z - bmin.z);
+                    float sx_h = hax + hbx, sy_h = hay + hby, sz_h = haz + hbz;
+                    if (rlist + sx_h < 0.5f * cell.ax && rlist + sy_h < 0.5f * cell.by && rlist + sz_h < 0.5f * cell.cz) {
+                        float dcx, dcy, dcz;
+                        mic_vec_f(cell, cax - cbx, cay - cby, caz - cbz, dcx, dcy, dcz);
+                        float dx = fmaxf(0.0f, fabsf(dcx) - sx_h);
+                        float dy = fmaxf(0.0f, fabsf(dcy) - sy_h);
+                        float dzt = fmaxf(0.0f, fabsf(dcz) - sz_h);
+                        if (dx * dx + dy * dy + dzt * dzt >= rlist2) continue;
+                    }
+                }
 
                 uint64_t mask = pad_rows_i;
                 uint8_t pad_j = __ldg(&cl_pad_mask[cj]);
@@ -385,7 +492,7 @@ __global__ void k_build_cluster_nblist(
 // - L1/LDG cached LJ table & 2048-pt Ewald lookup table (zero constant-cache serialization!)
 // ============================================================================
 
-template <bool CalcEnerVir>
+template <bool CalcEnerVir, bool IsTriclinic>
 __global__ void k_nb_cluster_8x8_f32(
     const int* d_n_clusters,
     const int32_t* __restrict__ cl_orig,
@@ -393,7 +500,7 @@ __global__ void k_nb_cluster_8x8_f32(
     const float4* __restrict__ lj_table, int n_types,
     const float2* __restrict__ ewald_tab,
     const int32_t* __restrict__ cj_count, const int32_t* __restrict__ cj_list, const uint64_t* __restrict__ cj_excl,
-    float ax, float by, float cz_box,
+    CellMatF cell,
     float rc2, float tab_scale, int has_ewald,
     float* forces_f32,
     double* e_lj, double* e_coul, double* vir6, uint32_t* err_flag
@@ -425,7 +532,6 @@ __global__ void k_nb_cluster_8x8_f32(
             ti_row[k] = (ti >= 0) ? (ti * n_types) : 0;
         }
 
-        float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz_box;
         int cnt = cj_count[ci];
         int base = ci * kMaxCjPerCluster;
 
@@ -446,9 +552,14 @@ __global__ void k_nb_cluster_8x8_f32(
             for (int k = 0; k < 2; ++k) {
                 int ia = i_grp * 2 + k;
                 if ((mask >> (ia * 8 + j_lane)) & 1ULL) continue;
-                float dx = pi[k].x - pj.x; dx -= ax * rintf(dx * inv_ax);
-                float dy = pi[k].y - pj.y; dy -= by * rintf(dy * inv_by);
-                float dz = pi[k].z - pj.z; dz -= cz_box * rintf(dz * inv_cz);
+                float dx, dy, dz;
+                if constexpr (IsTriclinic) {
+                    mic_vec_f(cell, pi[k].x - pj.x, pi[k].y - pj.y, pi[k].z - pj.z, dx, dy, dz);
+                } else {
+                    dx = pi[k].x - pj.x; dx -= cell.ax * rintf(dx * cell.inv_ax);
+                    dy = pi[k].y - pj.y; dy -= cell.by * rintf(dy * cell.inv_by);
+                    dz = pi[k].z - pj.z; dz -= cell.cz * rintf(dz * cell.inv_cz);
+                }
                 float r2 = dx * dx + dy * dy + dz * dz;
                 if (r2 >= rc2) continue;
                 if (r2 < 1e-10f) { atomicOr(err_flag, 1u); continue; }
@@ -658,24 +769,14 @@ __global__ void k_nonbonded_sr_f64(
 }
 
 // Fast FP32 Exclusions + 1-4 + Bonded + Film + Leapfrog (using float* forces_f32!)
-__device__ __forceinline__ void mic_vec_f(float ax, float by, float cz,
-                                          float inv_ax, float inv_by, float inv_cz,
-                                          float dx, float dy, float dz,
-                                          float& ox, float& oy, float& oz) {
-    ox = dx - ax * rintf(dx * inv_ax);
-    oy = dy - by * rintf(dy * inv_by);
-    oz = dz - cz * rintf(dz * inv_cz);
-}
-
 template <bool CalcEnerVir>
 __global__ void k_excl_f32(
     const float4* __restrict__ pos_f32, int n,
     const int32_t* __restrict__ excl_u_off, const int32_t* __restrict__ excl_u_idx,
-    float ax, float by, float cz, float beta,
+    CellMatF cell, float beta,
     float* forces_f32, double* e_coul_excl, double* vir6, uint32_t* err_flag
 ) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz;
     float two_beta_spi = 2.0f * beta / sqrtf(kPiF);
     [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (i < n) {
@@ -688,7 +789,7 @@ __global__ void k_excl_f32(
                 float4 pj = __ldg(&pos_f32[j]);
                 float qq = kFElecF * pi.w * pj.w;
                 float dx, dy, dz;
-                mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz, pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, dx, dy, dz);
+                mic_vec_f(cell, pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, dx, dy, dz);
                 float r2 = dx*dx + dy*dy + dz*dz;
                 if (r2 < 1e-10f) { atomicOr(err_flag, 1u); break; }
                 float inv_r = rsqrtf(r2);
@@ -726,17 +827,16 @@ template <bool CalcEnerVir>
 __global__ void k_pairs14_f32(
     const float4* __restrict__ pos_f32,
     const Pair14Gpu* __restrict__ pairs, int n_pairs,
-    float ax, float by, float cz,
+    CellMatF cell,
     float* forces_f32, double* e_lj14, double* e_coul_excl, double* vir6, uint32_t* err_flag
 ) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz;
     [[maybe_unused]] double acc[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (tid < n_pairs) {
         Pair14Gpu p = pairs[tid];
         float4 pi = __ldg(&pos_f32[p.i]), pj = __ldg(&pos_f32[p.j]);
         float dx, dy, dz;
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz, pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, dx, dy, dz);
+        mic_vec_f(cell, pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, dx, dy, dz);
         float r2 = dx*dx + dy*dy + dz*dz;
         if (r2 < 1e-10f) {
             atomicOr(err_flag, 1u);
@@ -773,21 +873,14 @@ __global__ void k_pairs14_f32(
 
 template <bool CalcEnerVir>
 __global__ void k_res_bonds_f32(const double* __restrict__ pos, const BondGpu* __restrict__ bonds, int n_bonds,
-                                float ax, float by, float cz,
+                                CellMat cell,
                                 float* forces_f32, double* e_bond, double* vir6) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    double inv_ax = 1.0 / static_cast<double>(ax);
-    double inv_by = 1.0 / static_cast<double>(by);
-    double inv_cz = 1.0 / static_cast<double>(cz);
     [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (idx < n_bonds) {
         BondGpu b = bonds[idx];
-        double dx = pos[3*b.i] - pos[3*b.j];
-        double dy = pos[3*b.i+1] - pos[3*b.j+1];
-        double dz = pos[3*b.i+2] - pos[3*b.j+2];
-        dx -= static_cast<double>(ax) * rint(dx * inv_ax);
-        dy -= static_cast<double>(by) * rint(dy * inv_by);
-        dz -= static_cast<double>(cz) * rint(dz * inv_cz);
+        double dx, dy, dz;
+        mic_vec(cell, pos[3*b.i] - pos[3*b.j], pos[3*b.i+1] - pos[3*b.j+1], pos[3*b.i+2] - pos[3*b.j+2], dx, dy, dz);
         double r2 = dx*dx + dy*dy + dz*dz;
         if (r2 >= 1e-12) {
             double r = sqrt(r2);
@@ -813,19 +906,18 @@ __global__ void k_res_bonds_f32(const double* __restrict__ pos, const BondGpu* _
 
 template <bool CalcEnerVir>
 __global__ void k_res_angles_f32(const double* __restrict__ pos, const AngleGpu* __restrict__ angles, int n_angles,
-                                 float ax, float by, float cz,
+                                 CellMatF cell,
                                  float* forces_f32, double* e_angle, double* vir6) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz;
     [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (idx < n_angles) {
         AngleGpu a = angles[idx];
         float r1x, r1y, r1z, r2x, r2y, r2z;
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz,
+        mic_vec_f(cell,
                   static_cast<float>(pos[3*a.i] - pos[3*a.j]),
                   static_cast<float>(pos[3*a.i+1] - pos[3*a.j+1]),
                   static_cast<float>(pos[3*a.i+2] - pos[3*a.j+2]), r1x, r1y, r1z);
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz,
+        mic_vec_f(cell,
                   static_cast<float>(pos[3*a.k] - pos[3*a.j]),
                   static_cast<float>(pos[3*a.k+1] - pos[3*a.j+1]),
                   static_cast<float>(pos[3*a.k+2] - pos[3*a.j+2]), r2x, r2y, r2z);
@@ -862,23 +954,22 @@ __global__ void k_res_angles_f32(const double* __restrict__ pos, const AngleGpu*
 
 template <bool CalcEnerVir>
 __global__ void k_res_dihedrals_f32(const double* __restrict__ pos, const DihedralGpu* __restrict__ dihs, int n_dihs,
-                                    float ax, float by, float cz,
+                                    CellMatF cell,
                                     float* forces_f32, double* e_dih, double* vir6) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    float inv_ax = 1.0f / ax, inv_by = 1.0f / by, inv_cz = 1.0f / cz;
     [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     if (idx < n_dihs) {
         DihedralGpu d = dihs[idx];
         float b1x, b1y, b1z, b2x, b2y, b2z, b3x, b3y, b3z;
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz,
+        mic_vec_f(cell,
                   static_cast<float>(pos[3*d.i] - pos[3*d.j]),
                   static_cast<float>(pos[3*d.i+1] - pos[3*d.j+1]),
                   static_cast<float>(pos[3*d.i+2] - pos[3*d.j+2]), b1x, b1y, b1z);
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz,
+        mic_vec_f(cell,
                   static_cast<float>(pos[3*d.k] - pos[3*d.j]),
                   static_cast<float>(pos[3*d.k+1] - pos[3*d.j+1]),
                   static_cast<float>(pos[3*d.k+2] - pos[3*d.j+2]), b2x, b2y, b2z);
-        mic_vec_f(ax, by, cz, inv_ax, inv_by, inv_cz,
+        mic_vec_f(cell,
                   static_cast<float>(pos[3*d.l] - pos[3*d.k]),
                   static_cast<float>(pos[3*d.l+1] - pos[3*d.k+1]),
                   static_cast<float>(pos[3*d.l+2] - pos[3*d.k+2]), b3x, b3y, b3z);
@@ -1125,7 +1216,9 @@ __global__ void k_res_spme_spread_z(const double* pos, const double* q, int n,
     if (i >= n) return;
     double qi = q[i];
     if (qi == 0.0) return;
-    double sx = pos[3*i] / ecell.ax, sy = pos[3*i+1] / ecell.by, sz = pos[3*i+2] / ecell.cz;
+    double sz = pos[3*i+2] / ecell.cz;
+    double sy = (pos[3*i+1] - ecell.cy * sz) / ecell.by;
+    double sx = (pos[3*i] - ecell.bx * sy - ecell.cx * sz) / ecell.ax;
     double ux = (sx - floor(sx)) * nx, uy = (sy - floor(sy)) * ny, uz = (sz - floor(sz)) * nz;
     int bx = static_cast<int>(floor(ux)), by = static_cast<int>(floor(uy)), bz = static_cast<int>(floor(uz));
     double mx[4], my[4], mz[4], dmx[4], dmy[4], dmz[4];
@@ -1160,9 +1253,23 @@ __global__ void k_res_spme_kspace_z(cufftDoubleComplex* grid, int nx, int ny, in
             grid[0].x = 0.0; grid[0].y = 0.0;
         } else {
             int iz = tid % nz, tmp = tid / nz, iy = tmp % ny, ix = tmp / ny;
-            double kx = 2.0 * kPi * ((ix <= nx/2) ? ix : (ix - nx)) / ecell.ax;
-            double ky = 2.0 * kPi * ((iy <= ny/2) ? iy : (iy - ny)) / ecell.by;
-            double kz = 2.0 * kPi * ((iz <= nz/2) ? iz : (iz - nz)) / ecell.cz;
+            bool is_tric = (fabs(ecell.bx) > 1e-12 || fabs(ecell.cx) > 1e-12 || fabs(ecell.cy) > 1e-12);
+            bool is_nyq = (((nx & 1) == 0 && ix == (nx >> 1))
+                        || ((ny & 1) == 0 && iy == (ny >> 1))
+                        || ((nz & 1) == 0 && iz == (nz >> 1)));
+            if (is_tric && is_nyq) {
+                grid[tid].x = 0.0; grid[tid].y = 0.0;
+            } else {
+            double mx = static_cast<double>((ix <= nx/2) ? ix : (ix - nx));
+            double my = static_cast<double>((iy <= ny/2) ? iy : (iy - ny));
+            double mz = static_cast<double>((iz <= nz/2) ? iz : (iz - nz));
+            double h00 = 1.0 / ecell.ax, h11 = 1.0 / ecell.by, h22 = 1.0 / ecell.cz;
+            double h01 = -ecell.bx / (ecell.ax * ecell.by);
+            double h12 = -ecell.cy / (ecell.by * ecell.cz);
+            double h02 = (ecell.bx * ecell.cy - ecell.by * ecell.cx) / (ecell.ax * ecell.by * ecell.cz);
+            double kx = 2.0 * kPi * (h00 * mx);
+            double ky = 2.0 * kPi * (h01 * mx + h11 * my);
+            double kz = 2.0 * kPi * (h02 * mx + h12 * my + h22 * mz);
             double k2 = kx*kx + ky*ky + kz*kz;
             double vol = ecell.ax * ecell.by * ecell.cz;
             double g = (2.0 * kPi * kFElec / vol) * exp(-k2 / (4.0 * beta * beta)) / k2
@@ -1180,6 +1287,7 @@ __global__ void k_res_spme_kspace_z(cufftDoubleComplex* grid, int nx, int ny, in
             double s = 2.0 * g;
             grid[tid].x = qk.x * s;
             grid[tid].y = qk.y * s;
+            }
         }
     }
     #pragma unroll
@@ -1210,7 +1318,9 @@ __global__ void k_res_spme_gather_z(const double* pos, const double* q, int n,
     if (i >= n) return;
     double qi = q[i];
     if (qi == 0.0) return;
-    double sx = pos[3*i] / ecell.ax, sy = pos[3*i+1] / ecell.by, sz = pos[3*i+2] / ecell.cz;
+    double sz = pos[3*i+2] / ecell.cz;
+    double sy = (pos[3*i+1] - ecell.cy * sz) / ecell.by;
+    double sx = (pos[3*i] - ecell.bx * sy - ecell.cx * sz) / ecell.ax;
     double ux = (sx - floor(sx)) * nx, uy = (sy - floor(sy)) * ny, uz = (sz - floor(sz)) * nz;
     int bx = static_cast<int>(floor(ux)), by = static_cast<int>(floor(uy)), bz = static_cast<int>(floor(uz));
     double mx[4], my[4], mz[4], dmx[4], dmy[4], dmz[4];
@@ -1232,23 +1342,30 @@ __global__ void k_res_spme_gather_z(const double* pos, const double* q, int n,
             }
         }
     }
-    forces[3*i]     -= qi * gux * nx / ecell.ax;
-    forces[3*i + 1] -= qi * guy * ny / ecell.by;
-    forces[3*i + 2] -= qi * guz * nz / ecell.cz;
+    double h00 = 1.0 / ecell.ax, h11 = 1.0 / ecell.by, h22 = 1.0 / ecell.cz;
+    double h01 = -ecell.bx / (ecell.ax * ecell.by);
+    double h12 = -ecell.cy / (ecell.by * ecell.cz);
+    double h02 = (ecell.bx * ecell.cy - ecell.by * ecell.cx) / (ecell.ax * ecell.by * ecell.cz);
+    double ds0 = gux * nx, ds1 = guy * ny, ds2 = guz * nz;
+    forces[3*i]     -= qi * (h00 * ds0);
+    forces[3*i + 1] -= qi * (h01 * ds0 + h11 * ds1);
+    forces[3*i + 2] -= qi * (h02 * ds0 + h12 * ds1 + h22 * ds2);
 }
 
 // Real-to-Complex (CUFFT_R2C / CUFFT_C2R) FP32 SPME kernels (modulo-free unrolled spread/gather!)
 __global__ void k_res_spme_spread_r(const float4* __restrict__ pos_f32, int n,
-                                    float eax, float eby, float ecz, int nx, int ny, int nz,
+                                    CellMatF ecell, int nx, int ny, int nz,
                                     float* grid_r) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float4 p = __ldg(&pos_f32[i]);
     if (p.w == 0.0f) return;
-    float inv_eax = 1.0f / eax, inv_eby = 1.0f / eby, inv_ecz = 1.0f / ecz;
-    float sx = p.x * inv_eax; sx -= floorf(sx);
-    float sy = p.y * inv_eby; sy -= floorf(sy);
-    float sz = p.z * inv_ecz; sz -= floorf(sz);
+    float sz = p.z * ecell.inv_cz;
+    float sy = p.y * ecell.inv_by + p.z * ecell.h12;
+    float sx = p.x * ecell.inv_ax + p.y * ecell.h01 + p.z * ecell.h02;
+    sx -= floorf(sx);
+    sy -= floorf(sy);
+    sz -= floorf(sz);
     float ux = sx * nx, uy = sy * ny, uz = sz * nz;
     float fx = floorf(ux), fy = floorf(uy), fz = floorf(uz);
     int bx = static_cast<int>(fx); if (bx >= nx) bx -= nx;
@@ -1285,7 +1402,7 @@ __global__ void k_res_spme_spread_r(const float4* __restrict__ pos_f32, int n,
 template <bool CalcEnerVir>
 __global__ void k_res_spme_kspace_r2c(cufftComplex* grid_k, int nx, int ny, int nz,
                                       const float* __restrict__ bx_m, const float* __restrict__ by_m, const float* __restrict__ bz_m,
-                                      float eax, float eby, float ecz, float beta,
+                                      CellMatF ecell, float beta,
                                       double* e_rec, double* vir6) {
     int nz_c = (nz >> 1) + 1;
     int total_k = nx * ny * nz_c;
@@ -1296,12 +1413,22 @@ __global__ void k_res_spme_kspace_r2c(cufftComplex* grid_k, int nx, int ny, int 
             grid_k[0].x = 0.0f; grid_k[0].y = 0.0f;
         } else {
             int iz = tid % nz_c, tmp = tid / nz_c, iy = tmp % ny, ix = tmp / ny;
-            float kx = (2.0f * kPiF / eax) * ((ix <= nx / 2) ? ix : (ix - nx));
-            float ky = (2.0f * kPiF / eby) * ((iy <= ny / 2) ? iy : (iy - ny));
-            float kz = (2.0f * kPiF / ecz) * static_cast<float>(iz);
+            bool is_tric = (fabsf(ecell.bx) > 1e-6f || fabsf(ecell.cx) > 1e-6f || fabsf(ecell.cy) > 1e-6f);
+            bool is_nyq = (((nx & 1) == 0 && ix == (nx >> 1))
+                        || ((ny & 1) == 0 && iy == (ny >> 1))
+                        || ((nz & 1) == 0 && iz == (nz >> 1)));
+            if (is_tric && is_nyq) {
+                grid_k[tid].x = 0.0f; grid_k[tid].y = 0.0f;
+            } else {
+            float mx = static_cast<float>((ix <= nx / 2) ? ix : (ix - nx));
+            float my = static_cast<float>((iy <= ny / 2) ? iy : (iy - ny));
+            float mz = static_cast<float>(iz);
+            float kx = (2.0f * kPiF) * (ecell.inv_ax * mx);
+            float ky = (2.0f * kPiF) * (ecell.h01 * mx + ecell.inv_by * my);
+            float kz = (2.0f * kPiF) * (ecell.h02 * mx + ecell.h12 * my + ecell.inv_cz * mz);
             float k2 = kx * kx + ky * ky + kz * kz;
             float inv_k2 = __fdividef(1.0f, k2);
-            float vol = eax * eby * ecz;
+            float vol = ecell.ax * ecell.by * ecell.cz;
             float inv_4b2 = 1.0f / (4.0f * beta * beta);
             float g = (2.0f * kPiF * kFElecF / vol) * __expf(-k2 * inv_4b2) * inv_k2
                       * __ldg(&bx_m[ix]) * __ldg(&by_m[iy]) * __ldg(&bz_m[iz]);
@@ -1321,6 +1448,7 @@ __global__ void k_res_spme_kspace_r2c(cufftComplex* grid_k, int nx, int ny, int 
             float s = 2.0f * g;
             grid_k[tid].x = qk.x * s;
             grid_k[tid].y = qk.y * s;
+            }
         }
     }
     if constexpr (CalcEnerVir) {
@@ -1350,7 +1478,7 @@ __global__ void k_res_spme_kspace_r2c(cufftComplex* grid_k, int nx, int ny, int 
 }
 
 __global__ void k_res_spme_gather_r(const float4* __restrict__ pos_f32, int n,
-                                    float eax, float eby, float ecz, int nx, int ny, int nz,
+                                    CellMatF ecell, int nx, int ny, int nz,
                                     const float* __restrict__ phi_grid_r, float* forces_spme_f32) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -1361,10 +1489,12 @@ __global__ void k_res_spme_gather_r(const float4* __restrict__ pos_f32, int n,
         forces_spme_f32[3*i + 2] = 0.0f;
         return;
     }
-    float inv_eax = 1.0f / eax, inv_eby = 1.0f / eby, inv_ecz = 1.0f / ecz;
-    float sx = p.x * inv_eax; sx -= floorf(sx);
-    float sy = p.y * inv_eby; sy -= floorf(sy);
-    float sz = p.z * inv_ecz; sz -= floorf(sz);
+    float sz = p.z * ecell.inv_cz;
+    float sy = p.y * ecell.inv_by + p.z * ecell.h12;
+    float sx = p.x * ecell.inv_ax + p.y * ecell.h01 + p.z * ecell.h02;
+    sx -= floorf(sx);
+    sy -= floorf(sy);
+    sz -= floorf(sz);
     float ux = sx * nx, uy = sy * ny, uz = sz * nz;
     float fx = floorf(ux), fy = floorf(uy), fz = floorf(uz);
     int bx = static_cast<int>(fx); if (bx >= nx) bx -= nx;
@@ -1402,9 +1532,10 @@ __global__ void k_res_spme_gather_r(const float4* __restrict__ pos_f32, int n,
             guz += mxi * myj * sz1;
         }
     }
-    forces_spme_f32[3*i]     = -p.w * gux * nx * inv_eax;
-    forces_spme_f32[3*i + 1] = -p.w * guy * ny * inv_eby;
-    forces_spme_f32[3*i + 2] = -p.w * guz * nz * inv_ecz;
+    float ds0 = gux * nx, ds1 = guy * ny, ds2 = guz * nz;
+    forces_spme_f32[3*i]     = -p.w * (ecell.inv_ax * ds0);
+    forces_spme_f32[3*i + 1] = -p.w * (ecell.h01 * ds0 + ecell.inv_by * ds1);
+    forces_spme_f32[3*i + 2] = -p.w * (ecell.h02 * ds0 + ecell.h12 * ds1 + ecell.inv_cz * ds2);
 }
 
 __global__ void k_merge_spme_forces_f32(float* forces_f32, const float* forces_spme_f32, int n3) {
@@ -1996,8 +2127,8 @@ void* dynamol_cuda_resident_create(
     int fast_mode, int nstlist, int remove_com_mode, int lj_shift, int coul_shift
 ) {
     if (n_atoms <= 0 || n_types <= 0) return nullptr;
-    if (std::fabs(cell_params[3]) > 1e-12 || std::fabs(cell_params[4]) > 1e-12 || std::fabs(cell_params[5]) > 1e-12) {
-        // Orthogonal-only resident GPU path; fail closed rather than silently corrupting triclinic tilt
+    if ((enable_3dc || enable_walls) && (std::fabs(cell_params[4]) > 1e-12 || std::fabs(cell_params[5]) > 1e-12)) {
+        // 2D slab 3dc/Z-walls require c perpendicular to XY (cx=cy=0)
         return nullptr;
     }
     auto* h = new ResidentHandle{};
@@ -2030,6 +2161,8 @@ void* dynamol_cuda_resident_create(
     h->e_self = -kFElec * (beta / sqrt(kPi)) * q2;
 
     double rlist = rc + 0.12;
+    double hx0 = 0.0, hy0 = 0.0, hz0 = 0.0;
+    host_perp_heights(h->cell, hx0, hy0, hz0);
     if (fast_mode) {
         auto choose_axis = [&](double L, int& c_out, int& r_out) {
             int c2 = static_cast<int>(floor(L / (0.55 * rlist)));
@@ -2041,17 +2174,17 @@ void* dynamol_cuda_resident_create(
                 r_out = 1;
             }
         };
-        choose_axis(h->cell.ax, h->cx, h->rx);
-        choose_axis(h->cell.by, h->cy, h->ry);
-        h->cz = std::max(4, std::min(64, static_cast<int>(floor(h->cell.cz / 0.25))));
+        choose_axis(hx0, h->cx, h->rx);
+        choose_axis(hy0, h->cy, h->ry);
+        h->cz = std::max(4, std::min(64, static_cast<int>(floor(hz0 / 0.25))));
         h->rz = 1;
         h->n_cols = h->cx * h->cy;
         h->n_cells = h->n_cols * h->cz;
         h->max_clusters = (n_atoms + 7) / 8 + h->n_cols + 1;
     } else {
-        h->cx = std::max(3, static_cast<int>(floor(h->cell.ax / rc)));
-        h->cy = std::max(3, static_cast<int>(floor(h->cell.by / rc)));
-        h->cz = std::max(3, static_cast<int>(floor(h->cell.cz / rc)));
+        h->cx = std::max(3, static_cast<int>(floor(hx0 / rc)));
+        h->cy = std::max(3, static_cast<int>(floor(hy0 / rc)));
+        h->cz = std::max(3, static_cast<int>(floor(hz0 / rc)));
         h->rx = h->ry = h->rz = 1;
         h->n_cols = h->cx * h->cy;
         h->n_cells = h->cx * h->cy * h->cz;
@@ -2296,9 +2429,8 @@ static void enqueue_fast_step(
         for (int k = 0; k < 11; ++k) cudaEventCreate(&pe[k]);
     }
     auto mark = [&](int idx, cudaStream_t st) { if (h->profile_mode) cudaEventRecord(pe[idx], st); };
-    float ax_f = static_cast<float>(h->cell.ax);
-    float by_f = static_cast<float>(h->cell.by);
-    float cz_f = static_cast<float>(h->cell.cz);
+    CellMatF cell_f = make_cell_f(h->cell);
+    bool is_triclinic = host_is_triclinic(h->cell);
 
     if (calc_ener_vir) {
         cudaMemsetAsync(h->d_energies, 0, sizeof(double) * kNumEnergySlots, snb);
@@ -2312,21 +2444,21 @@ static void enqueue_fast_step(
     if (h->beta > 0.0) {
         CellMat ecell = h->cell;
         ecell.cz *= h->ewald_zfac;
-        float eax = static_cast<float>(ecell.ax), eby = static_cast<float>(ecell.by), ecz = static_cast<float>(ecell.cz);
+        CellMatF ecell_f = make_cell_f(ecell);
         int nz_c = (h->nz >> 1) + 1;
         int total_k = h->nx * h->ny * nz_c;
         cudaStreamWaitEvent(ssp, h->ev_pos_ready, 0);
         mark(9, ssp);
         cudaMemsetAsync(h->d_grid_r, 0, sizeof(float) * total_grid, ssp);
-        k_res_spme_spread_r<<<ab, 256, 0, ssp>>>(h->d_pos_f32, n, eax, eby, ecz, h->nx, h->ny, h->nz, h->d_grid_r);
+        k_res_spme_spread_r<<<ab, 256, 0, ssp>>>(h->d_pos_f32, n, ecell_f, h->nx, h->ny, h->nz, h->d_grid_r);
         cufftExecR2C(h->fft_plan_r2c, h->d_grid_r, h->d_grid_k);
         if (calc_ener_vir) {
-            k_res_spme_kspace_r2c<true><<<(total_k + 255) / 256, 256, 0, ssp>>>(h->d_grid_k, h->nx, h->ny, h->nz, h->d_bx_f, h->d_by_f, h->d_bz_f, eax, eby, ecz, static_cast<float>(h->beta), &h->d_energies[7], d_vir6);
+            k_res_spme_kspace_r2c<true><<<(total_k + 255) / 256, 256, 0, ssp>>>(h->d_grid_k, h->nx, h->ny, h->nz, h->d_bx_f, h->d_by_f, h->d_bz_f, ecell_f, static_cast<float>(h->beta), &h->d_energies[7], d_vir6);
         } else {
-            k_res_spme_kspace_r2c<false><<<(total_k + 255) / 256, 256, 0, ssp>>>(h->d_grid_k, h->nx, h->ny, h->nz, h->d_bx_f, h->d_by_f, h->d_bz_f, eax, eby, ecz, static_cast<float>(h->beta), &h->d_energies[7], d_vir6);
+            k_res_spme_kspace_r2c<false><<<(total_k + 255) / 256, 256, 0, ssp>>>(h->d_grid_k, h->nx, h->ny, h->nz, h->d_bx_f, h->d_by_f, h->d_bz_f, ecell_f, static_cast<float>(h->beta), &h->d_energies[7], d_vir6);
         }
         cufftExecC2R(h->fft_plan_c2r, h->d_grid_k, h->d_grid_r);
-        k_res_spme_gather_r<<<ab, 256, 0, ssp>>>(h->d_pos_f32, n, eax, eby, ecz, h->nx, h->ny, h->nz, h->d_grid_r, h->d_forces_spme_f32);
+        k_res_spme_gather_r<<<ab, 256, 0, ssp>>>(h->d_pos_f32, n, ecell_f, h->nx, h->ny, h->nz, h->d_grid_r, h->d_forces_spme_f32);
         mark(10, ssp);
         cudaEventRecord(h->ev_spme_done, ssp);
     } else {
@@ -2339,27 +2471,29 @@ static void enqueue_fast_step(
         h->nblist_dirty = 0;
         cudaMemsetAsync(h->d_cell_count, 0, sizeof(int) * h->n_cells, snb);
         cudaMemsetAsync(h->d_cl_orig, -1, sizeof(int32_t) * static_cast<size_t>(h->max_clusters) * 8, snb);
-        k_count_cells_f32<<<ab, 256, 0, snb>>>(h->d_pos_f32, n, 1.0f / ax_f, 1.0f / by_f, 1.0f / cz_f, h->cx, h->cy, h->cz, h->d_cell_count, h->d_atom_cell);
+        k_count_cells_f32<<<ab, 256, 0, snb>>>(h->d_pos_f32, n, cell_f, h->cx, h->cy, h->cz, h->d_cell_count, h->d_atom_cell);
         k_prefix_cols_to_clusters<<<1, 1, 0, snb>>>(h->d_cell_count, h->n_cols, h->cz, h->d_cell_cl_start, h->d_cell_cl_count, h->d_cell_write_pos, h->d_n_clusters);
         k_scatter_clusters<<<ab, 256, 0, snb>>>(h->d_atom_cell, n, h->cz, h->d_cell_write_pos, h->d_cl_orig, h->d_cl_cell);
         k_pack_clusters_bb<<<cl_blocks, 256, 0, snb>>>(
             h->d_pos_f32, h->d_atype, h->d_cl_orig, h->d_n_clusters,
-            ax_f, by_f, cz_f, h->d_cl_pos, h->d_cl_atype, h->d_cl_bb_min, h->d_cl_bb_max,
+            cell_f, h->d_cl_pos, h->d_cl_atype, h->d_cl_bb_min, h->d_cl_bb_max,
             h->d_cl_orig_mm, h->d_cl_pad_mask
         );
+        double hx_cur = 0.0, hy_cur = 0.0, hz_cur = 0.0;
+        host_perp_heights(h->cell, hx_cur, hy_cur, hz_cur);
         float rl = static_cast<float>(h->rc + 0.12);
-        int rx_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (h->cell.ax / h->cx))));
-        int ry_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (h->cell.by / h->cy))));
+        int rx_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (hx_cur / h->cx))));
+        int ry_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (hy_cur / h->cy))));
         k_build_cluster_nblist<<<cl_blocks, 256, 0, snb>>>(
             h->d_n_clusters, h->d_cl_orig, h->d_cl_cell, h->d_cl_bb_min, h->d_cl_bb_max,
             h->d_cl_orig_mm, h->d_cl_pad_mask,
             h->d_cell_cl_start, h->d_cell_cl_count, h->d_excl_off, h->d_excl_idx,
-            h->cx, h->cy, rx_cur, ry_cur, ax_f, by_f, cz_f, rl * rl,
+            h->cx, h->cy, rx_cur, ry_cur, cell_f, is_triclinic ? 1 : 0, rl, rl * rl,
             h->d_cj_count, h->d_cj_list, h->d_cj_excl, h->d_err
         );
     } else {
         k_pack_clusters_pos_fast<<<(h->max_clusters * 8 + 255) / 256, 256, 0, snb>>>(
-            h->d_pos_f32, h->d_cl_orig, h->d_n_clusters, ax_f, by_f, cz_f, h->d_cl_pos
+            h->d_pos_f32, h->d_cl_orig, h->d_n_clusters, cell_f, h->d_cl_pos
         );
     }
     mark(1, snb);
@@ -2368,20 +2502,36 @@ static void enqueue_fast_step(
     float beta_f = static_cast<float>(h->beta);
     float tab_scale = static_cast<float>(kEwaldTabSize - 2) / rc_f;
     int has_ewald = 1;
-    if (calc_ener_vir) {
-        k_nb_cluster_8x8_f32<true><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
+    if (calc_ener_vir && !is_triclinic) {
+        k_nb_cluster_8x8_f32<true, false><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
             h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
             h->d_lj_table, h->n_types, h->d_ewald_tab,
             h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            ax_f, by_f, cz_f, rc_f * rc_f, tab_scale, has_ewald,
+            cell_f, rc_f * rc_f, tab_scale, has_ewald,
+            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
+        );
+    } else if (calc_ener_vir && is_triclinic) {
+        k_nb_cluster_8x8_f32<true, true><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
+            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
+            h->d_lj_table, h->n_types, h->d_ewald_tab,
+            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
+            cell_f, rc_f * rc_f, tab_scale, has_ewald,
+            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
+        );
+    } else if (!calc_ener_vir && !is_triclinic) {
+        k_nb_cluster_8x8_f32<false, false><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
+            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
+            h->d_lj_table, h->n_types, h->d_ewald_tab,
+            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
+            cell_f, rc_f * rc_f, tab_scale, has_ewald,
             h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
         );
     } else {
-        k_nb_cluster_8x8_f32<false><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
+        k_nb_cluster_8x8_f32<false, true><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
             h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
             h->d_lj_table, h->n_types, h->d_ewald_tab,
             h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            ax_f, by_f, cz_f, rc_f * rc_f, tab_scale, has_ewald,
+            cell_f, rc_f * rc_f, tab_scale, has_ewald,
             h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
         );
     }
@@ -2389,24 +2539,24 @@ static void enqueue_fast_step(
     mark(3, snb);
 
     if (calc_ener_vir) {
-        k_excl_f32<true><<<ab, 256, 0, snb>>>(h->d_pos_f32, n, h->d_excl_u_off, h->d_excl_u_idx, ax_f, by_f, cz_f, beta_f, h->d_forces_f32, &h->d_energies[6], d_vir6, h->d_err);
-        if (h->n_pairs > 0) k_pairs14_f32<true><<<(h->n_pairs + 255) / 256, 256, 0, snb>>>(h->d_pos_f32, h->d_pairs, h->n_pairs, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[4], &h->d_energies[6], d_vir6, h->d_err);
+        k_excl_f32<true><<<ab, 256, 0, snb>>>(h->d_pos_f32, n, h->d_excl_u_off, h->d_excl_u_idx, cell_f, beta_f, h->d_forces_f32, &h->d_energies[6], d_vir6, h->d_err);
+        if (h->n_pairs > 0) k_pairs14_f32<true><<<(h->n_pairs + 255) / 256, 256, 0, snb>>>(h->d_pos_f32, h->d_pairs, h->n_pairs, cell_f, h->d_forces_f32, &h->d_energies[4], &h->d_energies[6], d_vir6, h->d_err);
         mark(4, snb);
-        if (h->n_bonds > 0) k_res_bonds_f32<true><<<(h->n_bonds + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_bonds, h->n_bonds, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[0], d_vir6);
+        if (h->n_bonds > 0) k_res_bonds_f32<true><<<(h->n_bonds + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_bonds, h->n_bonds, h->cell, h->d_forces_f32, &h->d_energies[0], d_vir6);
         mark(5, snb);
-        if (h->n_angles > 0) k_res_angles_f32<true><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
+        if (h->n_angles > 0) k_res_angles_f32<true><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, cell_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
         mark(6, snb);
-        if (h->n_dihs > 0) k_res_dihedrals_f32<true><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_dihs > 0) k_res_dihedrals_f32<true><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
         mark(7, snb);
     } else {
-        k_excl_f32<false><<<ab, 256, 0, snb>>>(h->d_pos_f32, n, h->d_excl_u_off, h->d_excl_u_idx, ax_f, by_f, cz_f, beta_f, h->d_forces_f32, &h->d_energies[6], d_vir6, h->d_err);
-        if (h->n_pairs > 0) k_pairs14_f32<false><<<(h->n_pairs + 255) / 256, 256, 0, snb>>>(h->d_pos_f32, h->d_pairs, h->n_pairs, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[4], &h->d_energies[6], d_vir6, h->d_err);
+        k_excl_f32<false><<<ab, 256, 0, snb>>>(h->d_pos_f32, n, h->d_excl_u_off, h->d_excl_u_idx, cell_f, beta_f, h->d_forces_f32, &h->d_energies[6], d_vir6, h->d_err);
+        if (h->n_pairs > 0) k_pairs14_f32<false><<<(h->n_pairs + 255) / 256, 256, 0, snb>>>(h->d_pos_f32, h->d_pairs, h->n_pairs, cell_f, h->d_forces_f32, &h->d_energies[4], &h->d_energies[6], d_vir6, h->d_err);
         mark(4, snb);
-        if (h->n_bonds > 0) k_res_bonds_f32<false><<<(h->n_bonds + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_bonds, h->n_bonds, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[0], d_vir6);
+        if (h->n_bonds > 0) k_res_bonds_f32<false><<<(h->n_bonds + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_bonds, h->n_bonds, h->cell, h->d_forces_f32, &h->d_energies[0], d_vir6);
         mark(5, snb);
-        if (h->n_angles > 0) k_res_angles_f32<false><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
+        if (h->n_angles > 0) k_res_angles_f32<false><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, cell_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
         mark(6, snb);
-        if (h->n_dihs > 0) k_res_dihedrals_f32<false><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, ax_f, by_f, cz_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_dihs > 0) k_res_dihedrals_f32<false><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
         mark(7, snb);
     }
 
@@ -2585,9 +2735,11 @@ int dynamol_cuda_resident_eval_and_step(
     cudaMemset(h->d_err, 0, sizeof(uint32_t));
     cudaMemset(h->d_cell_head, -1, sizeof(int) * h->n_cells);
     k_build_cells<<<ab, 256>>>(h->d_pos, n, h->cell, h->cx, h->cy, h->cz, h->d_cell_head, h->d_cell_next, h->d_atom_cell);
-    int rx_f64 = std::max(1, static_cast<int>(ceil(h->rc / (h->cell.ax / h->cx))));
-    int ry_f64 = std::max(1, static_cast<int>(ceil(h->rc / (h->cell.by / h->cy))));
-    int rz_f64 = std::max(1, static_cast<int>(ceil(h->rc / (h->cell.cz / h->cz))));
+    double hx_f64 = 0.0, hy_f64 = 0.0, hz_f64 = 0.0;
+    host_perp_heights(h->cell, hx_f64, hy_f64, hz_f64);
+    int rx_f64 = std::max(1, static_cast<int>(ceil(h->rc / (hx_f64 / h->cx))));
+    int ry_f64 = std::max(1, static_cast<int>(ceil(h->rc / (hy_f64 / h->cy))));
+    int rz_f64 = std::max(1, static_cast<int>(ceil(h->rc / (hz_f64 / h->cz))));
     k_nonbonded_sr_f64<<<ab, 256>>>(
         h->d_pos, h->d_q, h->d_atype, n, h->d_type_sig, h->d_type_eps,
         h->d_excl_off, h->d_excl_idx, h->d_cell_head, h->d_cell_next, h->d_atom_cell,
@@ -2724,6 +2876,9 @@ int dynamol_cuda_resident_apply_thermo_baro(
             h->cell.bx *= mu_xy;
             h->cell.cx *= mu_xy;
             h->cell.cy *= mu_xy;
+            if (std::fabs(mu_xy - 1.0) > 1e-3 || std::fabs(mu_z - 1.0) > 1e-3) {
+                h->nblist_dirty = 1;
+            }
         }
         return static_cast<int>(cudaStreamSynchronize(h->stream_nb));
     } else {
@@ -2737,6 +2892,9 @@ int dynamol_cuda_resident_apply_thermo_baro(
             h->cell.bx *= mu_xy;
             h->cell.cx *= mu_xy;
             h->cell.cy *= mu_xy;
+            if (std::fabs(mu_xy - 1.0) > 1e-3 || std::fabs(mu_z - 1.0) > 1e-3) {
+                h->nblist_dirty = 1;
+            }
         }
         return static_cast<int>(cudaDeviceSynchronize());
     }

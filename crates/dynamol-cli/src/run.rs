@@ -530,6 +530,33 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             })?;
         }
         tw.flush()?;
+        if !summary.evaporation_events.is_empty() {
+            let mut cur_blocks: Vec<(String, usize)> = model
+                .top
+                .blocks
+                .iter()
+                .map(|b| (b.name.clone(), b.count))
+                .collect();
+            let init_ver = summary
+                .sampled_frames
+                .first()
+                .map_or(0, |f| f.topology_version);
+            let mut versions_map: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+            versions_map.insert(init_ver.to_string(), cur_blocks.clone());
+            for ev in &summary.evaporation_events {
+                for rm in &ev.removed {
+                    if let Some(slot) = cur_blocks.get_mut(rm.segment_index) {
+                        slot.1 = slot.1.saturating_sub(1);
+                    }
+                }
+                versions_map.insert(ev.to_version.to_string(), cur_blocks.clone());
+            }
+            let topo_sidecar = PathBuf::from(format!("{}.topo.json", tpath.display()));
+            let payload = serde_json::to_string_pretty(&json!({ "versions": versions_map }))
+                .map_err(|e| e.to_string())?;
+            fs::write(&topo_sidecar, payload)
+                .map_err(|e| format!("write {}: {e}", topo_sidecar.display()))?;
+        }
     }
 
     if let Some(ref gpath) = gro_out {

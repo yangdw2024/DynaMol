@@ -7,7 +7,7 @@
 use crate::traj::TrajFrame;
 use dynamol_core::{Cell, Vec3};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const XTC_MAGIC_1995: i32 = 1995;
@@ -443,6 +443,381 @@ fn decode_compressed_coords(
     Ok(positions)
 }
 
+struct BitWriter {
+    buf: Vec<u8>,
+    cur: u32,
+    bits: u32,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            cur: 0,
+            bits: 0,
+        }
+    }
+
+    fn send_bits(&mut self, mut nbits: u32, val: u32) {
+        while nbits >= 8 {
+            nbits -= 8;
+            let byte = (val >> nbits) & 0xFF;
+            self.cur = (self.cur << 8) | byte;
+            self.buf.push(((self.cur >> self.bits) & 0xFF) as u8);
+        }
+        if nbits > 0 {
+            let mask = (1u32 << nbits) - 1;
+            self.cur = (self.cur << nbits) | (val & mask);
+            self.bits += nbits;
+            if self.bits >= 8 {
+                self.bits -= 8;
+                self.buf.push(((self.cur >> self.bits) & 0xFF) as u8);
+            }
+        }
+    }
+
+    fn send_ints(&mut self, mut nbits: u32, sizes: [u32; 3], nums: [i32; 3]) {
+        let mut val: u128 = ((nums[0] as u128) * (sizes[1] as u128) + (nums[1] as u128))
+            * (sizes[2] as u128)
+            + (nums[2] as u128);
+        while nbits >= 8 {
+            self.send_bits(8, (val & 0xFF) as u32);
+            val >>= 8;
+            nbits -= 8;
+        }
+        if nbits > 0 {
+            self.send_bits(nbits, (val & ((1u128 << nbits) - 1)) as u32);
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits > 0 {
+            self.buf.push(((self.cur << (8 - self.bits)) & 0xFF) as u8);
+        }
+        self.buf
+    }
+}
+
+/// Pure-Rust GROMACS `.xtc` (XDR / 1995 compressed 3DFCOORD) trajectory writer.
+pub struct XtcWriter {
+    w: BufWriter<File>,
+    precision: f32,
+}
+
+impl XtcWriter {
+    /// Creates an `.xtc` writer using the standard GROMACS default precision (`1000.0`, 0.001 nm).
+    pub fn create(path: &Path) -> Result<Self, String> {
+        Self::create_with_precision(path, 1000.0)
+    }
+
+    /// Creates an `.xtc` writer with a custom precision factor (e.g. `1000.0` for 0.001 nm).
+    pub fn create_with_precision(path: &Path, precision: f32) -> Result<Self, String> {
+        if !precision.is_finite() || precision <= 0.0 {
+            return Err(format!("invalid XTC precision {precision}"));
+        }
+        let f = File::create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(Self {
+            w: BufWriter::new(f),
+            precision,
+        })
+    }
+
+    pub fn write_frame(&mut self, frame: &TrajFrame) -> Result<(), String> {
+        let natoms = frame.positions.len();
+        let natoms_i =
+            i32::try_from(natoms).map_err(|_| "XTC atom count exceeds i32::MAX".to_string())?;
+        let step_i = (frame.step.min(i32::MAX as u64)) as i32;
+
+        self.w
+            .write_all(&XTC_MAGIC_1995.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        self.w
+            .write_all(&natoms_i.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        self.w
+            .write_all(&step_i.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        self.w
+            .write_all(&(frame.time_ps as f32).to_be_bytes())
+            .map_err(|e| e.to_string())?;
+
+        // Row-major GROMACS box vectors: v1=(ax,0,0), v2=(bx,by,0), v3=(cx,cy,cz)
+        let box_mat = [
+            frame.cell.diagonal[0] as f32,
+            0.0f32,
+            0.0f32,
+            frame.cell.tilt[0] as f32,
+            frame.cell.diagonal[1] as f32,
+            0.0f32,
+            frame.cell.tilt[1] as f32,
+            frame.cell.tilt[2] as f32,
+            frame.cell.diagonal[2] as f32,
+        ];
+        for v in box_mat {
+            self.w
+                .write_all(&v.to_be_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+
+        // Coordinate size header (lsize == natoms)
+        self.w
+            .write_all(&natoms_i.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+
+        if natoms <= 9 {
+            for p in &frame.positions {
+                for &coord in p {
+                    self.w
+                        .write_all(&(coord as f32).to_be_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            return Ok(());
+        }
+
+        let prec_f64 = self.precision as f64;
+        let mut qcoords = Vec::with_capacity(natoms);
+        let mut minint = [i32::MAX; 3];
+        let mut maxint = [i32::MIN; 3];
+        for p in &frame.positions {
+            let mut c = [0i32; 3];
+            for d in 0..3 {
+                let scaled = (p[d] * prec_f64).round();
+                if !scaled.is_finite()
+                    || scaled < (i32::MIN as f64 / 2.0)
+                    || scaled > (i32::MAX as f64 / 2.0)
+                {
+                    return Err(format!(
+                        "XTC coordinate out of range at axis {d}: {}",
+                        p[d]
+                    ));
+                }
+                let iv = scaled as i32;
+                c[d] = iv;
+                if iv < minint[d] {
+                    minint[d] = iv;
+                }
+                if iv > maxint[d] {
+                    maxint[d] = iv;
+                }
+            }
+            qcoords.push(c);
+        }
+
+        let mut sizeint = [0u32; 3];
+        for d in 0..3 {
+            let span = (maxint[d] as i64) - (minint[d] as i64) + 1;
+            if span <= 0 || span > u32::MAX as i64 {
+                return Err("XTC coordinate span overflow".into());
+            }
+            sizeint[d] = span as u32;
+        }
+
+        let large_box = (sizeint[0] | sizeint[1] | sizeint[2]) > 0x00FF_FFFF;
+        let (bitsize, bitsizeint) = if large_box {
+            (
+                0u32,
+                [
+                    sizeof_int(sizeint[0]),
+                    sizeof_int(sizeint[1]),
+                    sizeof_int(sizeint[2]),
+                ],
+            )
+        } else {
+            (sizeof_ints(sizeint), [0u32; 3])
+        };
+
+        // Pick a balanced initial smallidx (~256 integer span = 0.256 nm at prec=1000)
+        let init_smallidx = 24usize.clamp(FIRSTIDX, MAGICINTS.len() - 1);
+        let payload = encode_compressed_coords(
+            &qcoords,
+            minint,
+            sizeint,
+            large_box,
+            bitsize,
+            bitsizeint,
+            init_smallidx,
+        );
+        let nbytes = u32::try_from(payload.len())
+            .map_err(|_| "XTC compressed frame exceeds u32::MAX bytes".to_string())?;
+        let pad = ((4 - (nbytes % 4)) % 4) as usize;
+
+        self.w
+            .write_all(&self.precision.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        for v in minint {
+            self.w
+                .write_all(&v.to_be_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        for v in maxint {
+            self.w
+                .write_all(&v.to_be_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        self.w
+            .write_all(&(init_smallidx as i32).to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        self.w
+            .write_all(&nbytes.to_be_bytes())
+            .map_err(|e| e.to_string())?;
+        self.w.write_all(&payload).map_err(|e| e.to_string())?;
+        if pad > 0 {
+            let zeros = [0u8; 4];
+            self.w
+                .write_all(&zeros[..pad])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        self.w.flush().map_err(|e| e.to_string())
+    }
+}
+
+fn delta_fits(a: [i32; 3], b: [i32; 3], limit: i32) -> bool {
+    let lim = limit as i64;
+    for d in 0..3 {
+        let diff = (a[d] as i64) - (b[d] as i64);
+        if diff.abs() >= lim {
+            return false;
+        }
+    }
+    true
+}
+
+fn encode_compressed_coords(
+    coords: &[[i32; 3]],
+    minint: [i32; 3],
+    sizeint: [u32; 3],
+    large_box: bool,
+    bitsize: u32,
+    bitsizeint: [u32; 3],
+    init_smallidx: usize,
+) -> Vec<u8> {
+    let natoms = coords.len();
+    let mut bw = BitWriter::new();
+    let mut idx = init_smallidx.clamp(FIRSTIDX, MAGICINTS.len() - 1);
+    let mut smallnum = (MAGICINTS[idx] / 2) as i32;
+    let mut smaller = if idx > FIRSTIDX {
+        (MAGICINTS[idx - 1] / 2) as i32
+    } else {
+        0
+    };
+    let mut sizesmall = [MAGICINTS[idx]; 3];
+    let mut prev_run = 0usize;
+
+    let mut i = 0usize;
+    while i < natoms {
+        let mut n_follow = 0usize;
+        let mut deltas = [[0i32; 3]; 8];
+        let mut all_smaller = true;
+
+        if i + 1 < natoms && delta_fits(coords[i], coords[i + 1], smallnum) {
+            // k = 0: anchor is coords[i+1], first delta is coords[i] - coords[i+1]
+            deltas[0] = [
+                coords[i][0] - coords[i + 1][0],
+                coords[i][1] - coords[i + 1][1],
+                coords[i][2] - coords[i + 1][2],
+            ];
+            if !delta_fits(coords[i], coords[i + 1], smaller) {
+                all_smaller = false;
+            }
+            n_follow = 1;
+            let mut prev_c = coords[i];
+            while n_follow < 8 && (i + 1 + n_follow) < natoms {
+                let nxt = coords[i + 1 + n_follow];
+                if delta_fits(nxt, prev_c, smallnum) {
+                    deltas[n_follow] = [
+                        nxt[0] - prev_c[0],
+                        nxt[1] - prev_c[1],
+                        nxt[2] - prev_c[2],
+                    ];
+                    if !delta_fits(nxt, prev_c, smaller) {
+                        all_smaller = false;
+                    }
+                    prev_c = nxt;
+                    n_follow += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let run = n_follow * 3;
+        let anchor = if n_follow > 0 {
+            coords[i + 1]
+        } else {
+            coords[i]
+        };
+        let rel = [
+            anchor[0] - minint[0],
+            anchor[1] - minint[1],
+            anchor[2] - minint[2],
+        ];
+        if large_box {
+            bw.send_bits(bitsizeint[0], rel[0] as u32);
+            bw.send_bits(bitsizeint[1], rel[1] as u32);
+            bw.send_bits(bitsizeint[2], rel[2] as u32);
+        } else {
+            bw.send_ints(bitsize, sizeint, rel);
+        }
+
+        let is_smaller: i32 = if n_follow > 0 && all_smaller && idx > FIRSTIDX {
+            -1
+        } else if n_follow == 0
+            && i + 1 < natoms
+            && idx + 1 < MAGICINTS.len()
+            && !delta_fits(coords[i], coords[i + 1], smallnum)
+        {
+            1
+        } else {
+            0
+        };
+
+        if run != prev_run || is_smaller != 0 {
+            bw.send_bits(1, 1);
+            let raw = (run as u32) + ((is_smaller + 1) as u32);
+            bw.send_bits(5, raw);
+            prev_run = run;
+        } else {
+            bw.send_bits(1, 0);
+        }
+
+        for delta in deltas.iter().take(n_follow) {
+            let shifted = [
+                delta[0] + smallnum,
+                delta[1] + smallnum,
+                delta[2] + smallnum,
+            ];
+            bw.send_ints(idx as u32, sizesmall, shifted);
+        }
+
+        let next_idx =
+            (idx as i32 + is_smaller).clamp(FIRSTIDX as i32, (MAGICINTS.len() - 1) as i32) as usize;
+        if next_idx != idx {
+            idx = next_idx;
+            if is_smaller < 0 {
+                smallnum = smaller;
+                smaller = if idx > FIRSTIDX {
+                    (MAGICINTS[idx - 1] / 2) as i32
+                } else {
+                    0
+                };
+            } else if is_smaller > 0 {
+                smaller = smallnum;
+                smallnum = (MAGICINTS[idx] / 2) as i32;
+            }
+            sizesmall = [MAGICINTS[idx]; 3];
+        }
+
+        i += n_follow + 1;
+    }
+
+    bw.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,59 +912,81 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    struct BitWriter {
-        buf: Vec<u8>,
-        cur: u32,
-        bits: u32,
-    }
-
-    impl BitWriter {
-        fn new() -> Self {
-            Self {
-                buf: Vec::new(),
-                cur: 0,
-                bits: 0,
+    #[test]
+    fn xtc_writer_roundtrip_triclinic_and_large_atom_count() {
+        let path = std::env::temp_dir().join("dynamol_test_writer_roundtrip.xtc");
+        let cell = Cell {
+            diagonal: [6.0, 5.5, 4.8],
+            tilt: [1.5, 0.9, 1.1],
+        };
+        let mut pos0 = Vec::with_capacity(64);
+        let mut pos1 = Vec::with_capacity(64);
+        for k in 0..64 {
+            let kf = k as f64;
+            // Mix clustered bonded atoms (small deltas) and distant jumps (large deltas)
+            let x = if k % 7 == 0 {
+                (kf * 0.73) % 5.5
+            } else {
+                1.0 + 0.09 * ((k % 7) as f64)
+            };
+            let y = 2.0 + 0.07 * ((k % 11) as f64) + (k / 11) as f64 * 0.65;
+            let z = 0.5 + 0.06 * kf;
+            pos0.push([x, y, z]);
+            pos1.push([x + 0.123, y - 0.045, z + 0.089]);
+        }
+        let frames_in = vec![
+            TrajFrame {
+                topology_version: 0,
+                step: 0,
+                time_ps: 0.0,
+                cell,
+                positions: pos0.clone(),
+            },
+            TrajFrame {
+                topology_version: 0,
+                step: 100,
+                time_ps: 0.2,
+                cell,
+                positions: pos1.clone(),
+            },
+        ];
+        {
+            let mut w = XtcWriter::create(&path).unwrap();
+            for f in &frames_in {
+                w.write_frame(f).unwrap();
+            }
+            w.flush().unwrap();
+        }
+        let decoded = read_xtc(&path).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].step, 0);
+        assert_eq!(decoded[1].step, 100);
+        assert!((decoded[1].time_ps - 0.2).abs() < 1e-6);
+        for d in 0..3 {
+            assert!((decoded[0].cell.diagonal[d] - cell.diagonal[d]).abs() < 1e-5);
+            assert!((decoded[0].cell.tilt[d] - cell.tilt[d]).abs() < 1e-5);
+        }
+        for (a, b) in decoded[0].positions.iter().zip(pos0.iter()) {
+            for d in 0..3 {
+                assert!(
+                    (a[d] - b[d]).abs() <= 0.0011,
+                    "frame0 diff too large: {} vs {}",
+                    a[d],
+                    b[d]
+                );
             }
         }
-
-        fn send_bits(&mut self, mut nbits: u32, val: u32) {
-            while nbits >= 8 {
-                nbits -= 8;
-                let byte = (val >> nbits) & 0xFF;
-                self.cur = (self.cur << 8) | byte;
-                self.buf.push(((self.cur >> self.bits) & 0xFF) as u8);
-            }
-            if nbits > 0 {
-                let mask = (1u32 << nbits) - 1;
-                self.cur = (self.cur << nbits) | (val & mask);
-                self.bits += nbits;
-                if self.bits >= 8 {
-                    self.bits -= 8;
-                    self.buf.push(((self.cur >> self.bits) & 0xFF) as u8);
-                }
+        for (a, b) in decoded[1].positions.iter().zip(pos1.iter()) {
+            for d in 0..3 {
+                assert!(
+                    (a[d] - b[d]).abs() <= 0.0011,
+                    "frame1 diff too large: {} vs {}",
+                    a[d],
+                    b[d]
+                );
             }
         }
-
-        fn send_ints(&mut self, mut nbits: u32, sizes: [u32; 3], nums: [i32; 3]) {
-            let mut val: u128 = ((nums[0] as u128) * (sizes[1] as u128) + (nums[1] as u128))
-                * (sizes[2] as u128)
-                + (nums[2] as u128);
-            while nbits >= 8 {
-                self.send_bits(8, (val & 0xFF) as u32);
-                val >>= 8;
-                nbits -= 8;
-            }
-            if nbits > 0 {
-                self.send_bits(nbits, (val & ((1u128 << nbits) - 1)) as u32);
-            }
-        }
-
-        fn finish(mut self) -> Vec<u8> {
-            if self.bits > 0 {
-                self.buf.push(((self.cur << (8 - self.bits)) & 0xFF) as u8);
-            }
-            self.buf
-        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
