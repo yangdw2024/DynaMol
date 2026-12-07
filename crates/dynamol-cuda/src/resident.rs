@@ -8,6 +8,27 @@ use std::ffi::c_void;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct RbDihedralGpu {
+    pub i: i32,
+    pub j: i32,
+    pub k: i32,
+    pub l: i32,
+    pub c: [f64; 6],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HarmonicImproperGpu {
+    pub i: i32,
+    pub j: i32,
+    pub k: i32,
+    pub l: i32,
+    pub xi0: f64,
+    pub k_xi: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct Pair14Gpu {
     pub i: i32,
     pub j: i32,
@@ -82,6 +103,10 @@ unsafe extern "C" {
         n_angles: i32,
         h_dihs: *const DihedralGpu,
         n_dihs: i32,
+        h_rb_dihs: *const RbDihedralGpu,
+        n_rb_dihs: i32,
+        h_harm_imps: *const HarmonicImproperGpu,
+        n_harm_imps: i32,
         h_pairs: *const Pair14Gpu,
         n_pairs: i32,
         h_lincs: *const LincsGpu,
@@ -111,12 +136,14 @@ unsafe extern "C" {
         v_scale: f64,
         mu_xy: f64,
         mu_z: f64,
+        scale_vel: i32,
     ) -> i32;
 
     fn dynamol_cuda_resident_apply_thermo_baro_aniso(
         ptr: *mut c_void,
         v_scale: f64,
         mat6: *const f64,
+        scale_vel: i32,
     ) -> i32;
 
     fn dynamol_cuda_resident_eval_and_step(
@@ -189,6 +216,8 @@ impl ResidentGpuEngine {
         bonds: &[BondGpu],
         angles: &[AngleGpu],
         dihedrals: &[DihedralGpu],
+        rb_dihedrals: &[RbDihedralGpu],
+        harm_impropers: &[HarmonicImproperGpu],
         pairs_14: &[Pair14Gpu],
         lincs: &[LincsGpu],
         cell: Cell,
@@ -304,6 +333,10 @@ impl ResidentGpuEngine {
                 angles.len() as i32,
                 if dihedrals.is_empty() { std::ptr::null() } else { dihedrals.as_ptr() },
                 dihedrals.len() as i32,
+                if rb_dihedrals.is_empty() { std::ptr::null() } else { rb_dihedrals.as_ptr() },
+                rb_dihedrals.len() as i32,
+                if harm_impropers.is_empty() { std::ptr::null() } else { harm_impropers.as_ptr() },
+                harm_impropers.len() as i32,
                 if pairs_14.is_empty() { std::ptr::null() } else { pairs_14.as_ptr() },
                 pairs_14.len() as i32,
                 if lincs.is_empty() { std::ptr::null() } else { lincs.as_ptr() },
@@ -468,9 +501,15 @@ impl ResidentGpuEngine {
         &mut self,
         v_scale: f64,
         mat6: [f64; 6],
+        scale_vel: bool,
     ) -> Result<(), String> {
         let st = unsafe {
-            dynamol_cuda_resident_apply_thermo_baro_aniso(self.ptr, v_scale, mat6.as_ptr())
+            dynamol_cuda_resident_apply_thermo_baro_aniso(
+                self.ptr,
+                v_scale,
+                mat6.as_ptr(),
+                i32::from(scale_vel),
+            )
         };
         if st != 0 {
             return Err(format!(
@@ -515,9 +554,21 @@ impl ResidentGpuEngine {
         ))
     }
 
-    pub fn apply_thermo_baro(&mut self, v_scale: f64, mu_xy: f64, mu_z: f64) -> Result<(), String> {
+    pub fn apply_thermo_baro(
+        &mut self,
+        v_scale: f64,
+        mu_xy: f64,
+        mu_z: f64,
+        scale_vel: bool,
+    ) -> Result<(), String> {
         let st = unsafe {
-            dynamol_cuda_resident_apply_thermo_baro(self.ptr, v_scale, mu_xy, mu_z)
+            dynamol_cuda_resident_apply_thermo_baro(
+                self.ptr,
+                v_scale,
+                mu_xy,
+                mu_z,
+                i32::from(scale_vel),
+            )
         };
         if st != 0 {
             return Err(format!("CUDA apply_thermo_baro failed with status {st}"));

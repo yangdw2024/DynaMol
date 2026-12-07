@@ -2,6 +2,20 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.3.0] - 2026-12-07
+
+Backward-compatible minor feature & performance release adding Ryckaert–Bellemans (`dihedrals/3`) and harmonic improper (`dihedrals/2`) force-field terms, symplectic Bernetti–Bussi $\mathbf{M}^{-T}$ barostat velocity rescaling, and a checkerboard Newton's-3rd-law half-list 8×8 warp-shuffle GPU nonbonded kernel pushing 84k dense `r_cut = 1.2 nm` throughput past `56+ ns/day`.
+
+### Added
+- **Ryckaert–Bellemans (`dihedrals/3`) & Harmonic Improper (`dihedrals/2`) Dihedrals** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added full parsing (`funct = 2` 2-param, `funct = 3` 6-param), CPU `f64` evaluation with branchless `O(1)` angle wrapping and finite-difference/virial unit tests, and dedicated GPU `f64` / `--fast` kernels (`RbDihedralGpu`, `HarmonicImproperGpu`) with zero overhead for periodic-only topologies.
+  - Verified on OPLS-AA `comb-rule = 3` `PM6:HDO:BT1` (1,287 atoms) against WSL `GROMACS 2026.3 double`: `|dU| = 6.54e-7 kJ/mol`, per-atom binary TRR force RMSD `2.26e-5 kJ/(mol·nm)`, max virial diff `1.69e-4 kJ/mol`, GPU `--fast` relative PE `8.70e-8`.
+- **Symplectic Bernetti–Bussi $\mathbf{M}^{-T}$ Barostat Velocity Rescaling** (`dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `CRescale::invert_upper_triangular`, `CRescale::apply_with_velocities`, CLI flags `--barostat-scale-vel` (default on) / `--no-barostat-scale-vel`, NPH zero-noise mode (`temp_ref_k = 0.0` when `--temp` omitted), exact symplectic $\mathbf{v}' = \mathbf{M}^{-T}\mathbf{v}$ map ($\mathbf{r}'\cdot\mathbf{v}' = \mathbf{r}\cdot\mathbf{v}$ and $\det(\mathbf{M})\det(\mathbf{M}^{-T}) = 1$), and O(1) post-barostat host KE tensor update on GPU.
+- **Checkerboard Half-List 8×8 Warp-Shuffle GPU Nonbonded Engine** (`dynamol-cuda`):
+  - Upgraded `k_build_cluster_nblist` and `k_nb_cluster_8x8_f32` to a load-balanced checkerboard half-list (`(ci + cj) & 1`), precomputed compact AABB `(cx, cy, cz, hz)` / `(hx, hy)`, 256-thread parallel `k_prefix_cols_to_clusters`, zero-shared-memory `__shfl_sync` `j`-atom broadcast with warp-reduced `fj` `atomicAdd`, `HasForceSwitch` template specialization, and `nstlist`-scaled adaptive Verlet skin.
+  - Accelerated 83,930-atom `PM6:HDO:BT1` (`r_cut = 1.2 nm`, `dt = 2 fs`, `DispCorr = EnerPres`, `SPME 64³`, `LINCS`) from `40.01 ns/day` (`v1.2.0`) to **`50.30 ns/day`** (`nstlist = 10`) and **`56.36–57.34 ns/day`** (`nstlist = 20`, **+40.9–43.3%**), keeping `rel_pe_diff = 1.84e-7` and peak VRAM `1,381.6 MiB` (`1.35 GiB`).
+
 ## [1.2.0] - 2026-12-07
 
 Backward-compatible minor feature release adding full 3×3 anisotropic triclinic C-rescale barostat, OPLS-AA geometric LJ combination rule (`comb-rule = 3`), GPU LJ `ForceSwitch` with exact analytical `DispCorr = EnerPres`, direct native `.xtc` trajectory streaming in `run`/`workflow`, cross-version M4 evaporation MSD tracking, and a 1.0 ns 83,930-atom dense dry-film annealing benchmark.

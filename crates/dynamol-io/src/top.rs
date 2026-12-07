@@ -234,10 +234,10 @@ impl Term {
                 source,
             });
         }
-        let (arity, required) = match kind {
-            "bonds" | "pairs" => (2, 2),
-            "angles" => (3, 2),
-            "dihedrals" => (4, 3),
+        let arity = match kind {
+            "bonds" | "pairs" => 2,
+            "angles" => 3,
+            "dihedrals" => 4,
             _ => return Err(format!("unsupported term {kind}")),
         };
         let (refs, tail) = fields
@@ -248,13 +248,20 @@ impl Term {
             .ok_or_else(|| format!("missing function in {kind}"))?;
         let function: u32 = integer(f, "function")?;
         let valid = if kind == "dihedrals" {
-            matches!(function, 1 | 4 | 9)
+            matches!(function, 1 | 2 | 3 | 4 | 9)
         } else {
             function == 1
         };
         if !valid {
             return Err(format!("unsupported {kind} function {function}"));
         }
+        let required = match (kind, function) {
+            ("bonds" | "pairs" | "angles", _) => 2,
+            ("dihedrals", 2) => 2,
+            ("dihedrals", 3) => 6,
+            ("dihedrals", _) => 3,
+            _ => unreachable!(),
+        };
         if values.len() != required && !(kind == "pairs" && values.is_empty() && gen_pairs) {
             return Err(format!(
                 "{kind}/{function} requires {required} explicit parameters (gen-pairs={gen_pairs})"
@@ -262,7 +269,7 @@ impl Term {
         }
         let mut params = Vec::new();
         for (i, value) in values.iter().enumerate() {
-            let param = if kind == "dihedrals" && i == 2 {
+            let param = if kind == "dihedrals" && matches!(function, 1 | 4 | 9) && i == 2 {
                 f64::from(integer::<u32>(value, "dihedral multiplicity")?)
             } else if kind == "pairs" {
                 nonnegative(value, "1-4 parameter")?

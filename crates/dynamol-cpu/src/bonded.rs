@@ -16,6 +16,15 @@ pub enum Potential {
         k: f64,
         multiplicity: u32,
     },
+    /// GROMACS `[ dihedrals ] funct = 2`: V(xi) = 0.5 * k * wrap(xi - xi0)^2
+    ImproperHarmonic {
+        xi0_radians: f64,
+        k: f64,
+    },
+    /// GROMACS `[ dihedrals ] funct = 3`: V(phi) = sum_{n=0..5} c[n] * (-cos(phi))^n
+    RyckaertBellemans {
+        c: [f64; 6],
+    },
 }
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -39,14 +48,18 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
 /// Links at or beyond half the smallest reduced diagonal are outside this candidate's scope.
 pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<SinglePoint, String> {
     let cell = cell.reduced()?;
-    let (arity, parameter, k) = match potential {
-        Potential::Bond { length_nm, k } => (2, length_nm, k),
-        Potential::Angle { radians, k } => (3, radians, k),
+    let (arity, params_ok) = match potential {
+        Potential::Bond { length_nm, k } => (2, length_nm.is_finite() && k.is_finite()),
+        Potential::Angle { radians, k } => (3, radians.is_finite() && k.is_finite()),
         Potential::Periodic {
             phase_radians, k, ..
-        } => (4, phase_radians, k),
+        } => (4, phase_radians.is_finite() && k.is_finite()),
+        Potential::ImproperHarmonic { xi0_radians, k } => {
+            (4, xi0_radians.is_finite() && k.is_finite())
+        }
+        Potential::RyckaertBellemans { c } => (4, c.iter().all(|v| v.is_finite())),
     };
-    if xyz.len() != arity || !parameter.is_finite() || !k.is_finite() {
+    if xyz.len() != arity || !params_ok {
         return Err("invalid bonded parameter or atom count".into());
     }
     for r in xyz {
@@ -59,17 +72,28 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
         }
     }
     let mut out = SinglePoint::zeros(arity);
-    if k == 0.0 {
-        return Ok(out);
-    }
-    if let Potential::Periodic {
-        phase_radians,
-        k,
-        multiplicity: 0,
-    } = potential
-    {
-        out.energy = k * (1.0 + phase_radians.cos());
-        return out.checked();
+    match potential {
+        Potential::Bond { k, .. }
+        | Potential::Angle { k, .. }
+        | Potential::Periodic { k, .. }
+        | Potential::ImproperHarmonic { k, .. }
+            if k == 0.0 =>
+        {
+            return Ok(out);
+        }
+        Potential::Periodic {
+            phase_radians,
+            k,
+            multiplicity: 0,
+        } => {
+            out.energy = k * (1.0 + phase_radians.cos());
+            return out.checked();
+        }
+        Potential::RyckaertBellemans { c } if c[1..].iter().all(|&v| v == 0.0) => {
+            out.energy = c[0];
+            return out.checked();
+        }
+        _ => {}
     }
     let limit = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min) / 2.0;
     let mut links = Vec::new();
@@ -114,26 +138,49 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
             let dv = scale(add(scale(v, c / v2), scale(u, -1.0)), g);
             (0.5 * k * delta * delta, vec![scale(du, -1.0), dv])
         }
-        Potential::Periodic {
-            phase_radians,
-            k,
-            multiplicity,
-        } => {
+        Potential::Periodic { .. }
+        | Potential::ImproperHarmonic { .. }
+        | Potential::RyckaertBellemans { .. } => {
             let (a, b, c) = (links[0], links[1], links[2]);
             let n1 = cross(a, b);
             let n2 = cross(b, c);
             let n1sq = dot(n1, n1);
             let n2sq = dot(n2, n2);
             if n1sq == 0.0 || n2sq == 0.0 {
-                return Err("collinear periodic dihedral".into());
+                return Err("collinear dihedral".into());
             }
             let length = dot(b, b).sqrt();
             let normals_cross = cross(n1, n2);
             let x = dot(n1, n2);
             let y = dot(normals_cross, b) / length;
             let phi = y.atan2(x);
-            let phase = f64::from(multiplicity) * phi - phase_radians;
-            let dphi = -k * f64::from(multiplicity) * phase.sin();
+            let (energy, dphi) = match potential {
+                Potential::Periodic {
+                    phase_radians,
+                    k,
+                    multiplicity,
+                } => {
+                    let phase = f64::from(multiplicity) * phi - phase_radians;
+                    (
+                        k * (1.0 + phase.cos()),
+                        -k * f64::from(multiplicity) * phase.sin(),
+                    )
+                }
+                Potential::ImproperHarmonic { xi0_radians, k } => {
+                    let mut dxi = phi - xi0_radians;
+                    dxi -= std::f64::consts::TAU * (dxi / std::f64::consts::TAU).round();
+                    (0.5 * k * dxi * dxi, k * dxi)
+                }
+                Potential::RyckaertBellemans { c } => {
+                    // GROMACS polymer convention: psi = phi - pi => cos(psi) = -cos(phi)
+                    let u = -phi.cos();
+                    let val = c[0] + u * (c[1] + u * (c[2] + u * (c[3] + u * (c[4] + u * c[5]))));
+                    let dv_du =
+                        c[1] + u * (2.0 * c[2] + u * (3.0 * c[3] + u * (4.0 * c[4] + 5.0 * u * c[5])));
+                    (val, dv_du * phi.sin())
+                }
+                _ => unreachable!(),
+            };
             let denominator = x * x + y * y;
             let gx = -dphi * y / denominator;
             let gy = dphi * x / denominator;
@@ -149,7 +196,7 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
             );
             let gb = add(direct, add(cross(gn1, a), cross(c, gn2)));
             let gc = cross(gn2, b);
-            (k * (1.0 + phase.cos()), vec![ga, gb, gc])
+            (energy, vec![ga, gb, gc])
         }
     };
     out.energy = energy;
@@ -291,6 +338,19 @@ mod tests {
                     phase_radians: 30.0_f64.to_radians(),
                     k: 0.7,
                     multiplicity: 3,
+                },
+            ),
+            (
+                4,
+                Potential::ImproperHarmonic {
+                    xi0_radians: 15.0_f64.to_radians(),
+                    k: 167.36,
+                },
+            ),
+            (
+                4,
+                Potential::RyckaertBellemans {
+                    c: [9.2789, 12.156, -13.120, -3.0597, 26.240, -31.495],
                 },
             ),
         ];

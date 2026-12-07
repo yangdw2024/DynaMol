@@ -283,11 +283,40 @@ impl CRescale {
         }
     }
 
-    /// Apply one C-rescale step, scaling cell and coordinates affinely. Returns [m00, m11, m22].
+    /// Exact analytical inverse of an upper-triangular scaling matrix
+    /// `M = [m00, m11, m22, m01, m02, m12]` such that `M * M^-1 = I` and `det(M) * det(M^-1) = 1`.
+    pub fn invert_upper_triangular(mat: [f64; 6]) -> [f64; 6] {
+        let [m00, m11, m22, m01, m02, m12] = mat;
+        let w00 = 1.0 / m00;
+        let w11 = 1.0 / m11;
+        let w22 = 1.0 / m22;
+        let w01 = -m01 * w00 * w11;
+        let w12 = -m12 * w11 * w22;
+        let w02 = (m01 * m12 - m02 * m11) * w00 * w11 * w22;
+        [w00, w11, w22, w01, w02, w12]
+    }
+
+    /// Apply one C-rescale step, scaling cell and coordinates affinely (`r' = M r`, `H' = M H`).
+    /// Returns `[m00, m11, m22]`.
     pub fn apply(
         &self,
         cell: &mut Cell,
         positions: &mut [Vec3],
+        pressure_bar: [[f64; 3]; 3],
+        dt: f64,
+        rng: &mut RngState,
+    ) -> [f64; 3] {
+        self.apply_with_velocities(cell, positions, None, pressure_bar, dt, rng)
+    }
+
+    /// Apply one C-rescale step with optional Bernetti–Bussi (2020) `M^-1` velocity rescaling
+    /// (`v' = M^-1 v`), preserving Liouville phase-space volume (`det(M) * det(M^-1) = 1`)
+    /// in both NPT and unthermostatted NPH ensembles. Returns `[m00, m11, m22]`.
+    pub fn apply_with_velocities(
+        &self,
+        cell: &mut Cell,
+        positions: &mut [Vec3],
+        velocities: Option<&mut [Vec3]>,
         pressure_bar: [[f64; 3]; 3],
         dt: f64,
         rng: &mut RngState,
@@ -300,6 +329,17 @@ impl CRescale {
             r[0] = m00 * x + m01 * y + m02 * z;
             r[1] = m11 * y + m12 * z;
             r[2] = m22 * z;
+        }
+        if let Some(vels) = velocities {
+            // Symplectic canonical momentum map for r' = M r is v' = M^-T v (lower-triangular),
+            // preserving both det(M)*det(M^-T) = 1 and the canonical 2-form dr ^ dp (r'·v' == r·v).
+            let [w00, w11, w22, w01, w02, w12] = Self::invert_upper_triangular(mat);
+            for v in vels.iter_mut() {
+                let [vx, vy, vz] = *v;
+                v[0] = w00 * vx;
+                v[1] = w01 * vx + w11 * vy;
+                v[2] = w02 * vx + w12 * vy + w22 * vz;
+            }
         }
         [m00, m11, m22]
     }
@@ -560,5 +600,69 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         assert!(Checkpoint::load_verified(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anisotropic_crescale_inverse_preserves_phase_space_and_jacobian() {
+        let mut cell = Cell {
+            diagonal: [3.2, 2.9, 3.5],
+            tilt: [0.4, -0.3, 0.25],
+        };
+        let mut pos = vec![[0.5, 1.1, 2.0], [1.8, 0.4, 1.2]];
+        let mut vel = vec![[0.3, -0.7, 0.5], [-0.4, 0.2, 0.9]];
+        let pos0 = pos.clone();
+        let vel0 = vel.clone();
+        let br = CRescale {
+            mode: BarostatMode::Anisotropic,
+            p_ref_bar: 1.0,
+            tau_p_ps: 2.0,
+            compressibility_bar_inv: 4.5e-5,
+            temp_ref_k: 0.0, // NPH deterministic drift
+        };
+        let p_tensor = [
+            [800.0, 250.0, -180.0],
+            [250.0, -400.0, 310.0],
+            [-180.0, 310.0, 520.0],
+        ];
+        let mut rng = RngState::from_seed(42);
+        let mat = br.compute_matrix(cell, p_tensor, 0.01, &mut rng);
+        let inv = CRescale::invert_upper_triangular(mat);
+        // Verify M * M^-1 == I to machine precision
+        let m = [
+            [mat[0], mat[3], mat[4]],
+            [0.0, mat[1], mat[5]],
+            [0.0, 0.0, mat[2]],
+        ];
+        let w = [
+            [inv[0], inv[3], inv[4]],
+            [0.0, inv[1], inv[5]],
+            [0.0, 0.0, inv[2]],
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                let prod: f64 = (0..3).map(|k| m[i][k] * w[k][j]).sum();
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!((prod - expected).abs() < 1e-14, "M*M^-1 mismatch at ({i},{j})");
+            }
+        }
+        let det_m = mat[0] * mat[1] * mat[2];
+        let det_w = inv[0] * inv[1] * inv[2];
+        assert!((det_m * det_w - 1.0).abs() < 1e-14);
+
+        // Apply to pos & vel and verify symplectic invariant r' · v' == r · v and recovery
+        let mut rng2 = RngState::from_seed(42);
+        br.apply_with_velocities(&mut cell, &mut pos, Some(&mut vel), p_tensor, 0.01, &mut rng2);
+        // Under r' = M r and v' = M^-T v: M^-1 r' == r, M^T v' == v, and r'·v' == r·v
+        for idx in 0..pos.len() {
+            let dot0: f64 = (0..3).map(|k| pos0[idx][k] * vel0[idx][k]).sum();
+            let dot1: f64 = (0..3).map(|k| pos[idx][k] * vel[idx][k]).sum();
+            assert!((dot1 - dot0).abs() < 1e-13, "symplectic r'·v' mismatch");
+            for i in 0..3 {
+                let r_rec: f64 = (0..3).map(|k| w[i][k] * pos[idx][k]).sum();
+                let v_rec: f64 = (0..3).map(|k| m[k][i] * vel[idx][k]).sum();
+                assert!((r_rec - pos0[idx][i]).abs() < 1e-14);
+                assert!((v_rec - vel0[idx][i]).abs() < 1e-14);
+            }
+        }
     }
 }

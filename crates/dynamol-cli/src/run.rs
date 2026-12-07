@@ -21,7 +21,9 @@ use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
-use dynamol_cuda::resident::{LincsGpu, Pair14Gpu, ResidentGpuEngine};
+use dynamol_cuda::resident::{
+    HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine,
+};
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
 use serde_json::json;
@@ -180,6 +182,42 @@ fn build_full_topology(
                             },
                         });
                     }
+                    ("dihedrals", Some(2)) if term.atoms.len() == 4 && term.params.len() >= 2 => {
+                        bonded.push(BondedTerm {
+                            atoms: vec![
+                                offset + term.atoms[0] - 1,
+                                offset + term.atoms[1] - 1,
+                                offset + term.atoms[2] - 1,
+                                offset + term.atoms[3] - 1,
+                            ],
+                            kind: BondedKind::ImproperDihedral,
+                            potential: BondedPot::ImproperHarmonic {
+                                xi0_radians: term.params[0].to_radians(),
+                                k: term.params[1],
+                            },
+                        });
+                    }
+                    ("dihedrals", Some(3)) if term.atoms.len() == 4 && term.params.len() >= 6 => {
+                        bonded.push(BondedTerm {
+                            atoms: vec![
+                                offset + term.atoms[0] - 1,
+                                offset + term.atoms[1] - 1,
+                                offset + term.atoms[2] - 1,
+                                offset + term.atoms[3] - 1,
+                            ],
+                            kind: BondedKind::ProperDihedral,
+                            potential: BondedPot::RyckaertBellemans {
+                                c: [
+                                    term.params[0],
+                                    term.params[1],
+                                    term.params[2],
+                                    term.params[3],
+                                    term.params[4],
+                                    term.params[5],
+                                ],
+                            },
+                        });
+                    }
                     ("dihedrals", Some(4)) if term.atoms.len() == 4 && term.params.len() >= 3 => {
                         bonded.push(BondedTerm {
                             atoms: vec![
@@ -247,6 +285,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut tau_t_ps = 0.5_f64;
     let mut pressure_bar: Option<f64> = None;
     let mut baro_mode = BarostatMode::Isotropic;
+    let mut barostat_scale_vel = true;
     let mut tau_p_ps = 2.0_f64;
     let mut compressibility = 4.5e-5_f64;
     let mut rng_seed = 42_u64;
@@ -339,6 +378,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--pressure" => { pressure_bar = Some(next(i)?.parse().map_err(|_| "bad --pressure")?); i += 2; }
             "--semiisotropic" => { baro_mode = BarostatMode::SemiIsotropicXyOnly; i += 1; }
             "--anisotropic" => { baro_mode = BarostatMode::Anisotropic; i += 1; }
+            "--barostat-scale-vel" => { barostat_scale_vel = true; i += 1; }
+            "--no-barostat-scale-vel" => { barostat_scale_vel = false; i += 1; }
             "--tau-p" => { tau_p_ps = next(i)?.parse().map_err(|_| "bad --tau-p")?; i += 2; }
             "--compressibility" => { compressibility = next(i)?.parse().map_err(|_| "bad --compressibility")?; i += 2; }
             "--seed" => { rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
@@ -433,6 +474,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         tau_t_ps,
         pressure_bar,
         barostat_mode: baro_mode,
+        barostat_scale_vel,
         tau_p_ps,
         compressibility_bar_inv: compressibility,
         rng_seed,
@@ -763,6 +805,8 @@ fn build_resident_gpu_engine(
     let mut bonds = Vec::new();
     let mut angles = Vec::new();
     let mut dihedrals = Vec::new();
+    let mut rb_dihedrals = Vec::new();
+    let mut harm_impropers = Vec::new();
     for term in &topo.bonded {
         match term.potential {
             BondedPot::Bond { length_nm, k } => bonds.push(BondGpu {
@@ -791,6 +835,23 @@ fn build_resident_gpu_engine(
                 k_phi: k,
                 mult: multiplicity as i32,
             }),
+            BondedPot::RyckaertBellemans { c } => rb_dihedrals.push(RbDihedralGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                l: term.atoms[3] as i32,
+                c,
+            }),
+            BondedPot::ImproperHarmonic { xi0_radians, k } => {
+                harm_impropers.push(HarmonicImproperGpu {
+                    i: term.atoms[0] as i32,
+                    j: term.atoms[1] as i32,
+                    k: term.atoms[2] as i32,
+                    l: term.atoms[3] as i32,
+                    xi0: xi0_radians,
+                    k_xi: k,
+                })
+            }
         }
     }
 
@@ -857,6 +918,8 @@ fn build_resident_gpu_engine(
         &bonds,
         &angles,
         &dihedrals,
+        &rb_dihedrals,
+        &harm_impropers,
         &pairs_14,
         &lincs,
         cell,
@@ -1293,7 +1356,7 @@ fn run_md_cuda(
 
         // Instantaneous full-virial 3x3 C-rescale matrix (isotropic / semiisotropic / anisotropic)
         let baro_mat = if let Some(p_ref) = cfg.pressure_bar {
-            let t_ref = cur_temp_ref.unwrap_or(300.0);
+            let t_ref = cur_temp_ref.unwrap_or(0.0);
             let pref = (2.0 / vol_prev) * KJ_MOL_NM3_TO_BAR;
             let p_tensor = [
                 [
@@ -1332,10 +1395,33 @@ fn run_md_cuda(
             || (baro_mat[2] - 1.0).abs() > 0.0;
 
         if has_aniso {
-            eng.apply_thermo_baro_aniso(v_scale, baro_mat)?;
+            eng.apply_thermo_baro_aniso(v_scale, baro_mat, cfg.barostat_scale_vel)?;
         } else if (v_scale - 1.0).abs() > 0.0 || has_box_scale {
-            eng.apply_thermo_baro(v_scale, baro_mat[0], baro_mat[2])?;
+            eng.apply_thermo_baro(v_scale, baro_mat[0], baro_mat[2], cfg.barostat_scale_vel)?;
         }
+
+        // Exact O(1) post-barostat kinetic energy tensor K' = W K W^T (W = M^-T lower-triangular)
+        let (ke_logged, ke_diag_logged) = if cfg.barostat_scale_vel && has_box_scale {
+            let [w00, w11, w22, w01, w02, w12] = CRescale::invert_upper_triangular(baro_mat);
+            let k = [
+                [ke_diag_scaled[0], ke_off_scaled[0], ke_off_scaled[1]],
+                [ke_off_scaled[0], ke_diag_scaled[1], ke_off_scaled[2]],
+                [ke_off_scaled[1], ke_off_scaled[2], ke_diag_scaled[2]],
+            ];
+            let w = [[w00, 0.0, 0.0], [w01, w11, 0.0], [w02, w12, w22]];
+            let mut wk = [[0.0f64; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    wk[i][j] = w[i][0] * k[0][j] + w[i][1] * k[1][j] + w[i][2] * k[2][j];
+                }
+            }
+            let d0 = wk[0][0] * w[0][0];
+            let d1 = wk[1][0] * w[1][0] + wk[1][1] * w[1][1];
+            let d2 = wk[2][0] * w[2][0] + wk[2][1] * w[2][1] + wk[2][2] * w[2][2];
+            (d0 + d1 + d2, [d0, d1, d2])
+        } else {
+            (ke_scaled, ke_diag_scaled)
+        };
 
         time_ps += dt_eff;
         let abs_step = step_offset + s_end;
@@ -1346,8 +1432,8 @@ fn run_md_cuda(
                 abs_step,
                 time_ps,
                 es.total_potential() + u_dc_s,
-                ke_scaled,
-                ke_diag_scaled,
+                ke_logged,
+                ke_diag_logged,
                 cur_virial,
                 dof,
                 cell,

@@ -278,6 +278,7 @@ pub struct RunConfig {
     pub tau_t_ps: f64,
     pub pressure_bar: Option<f64>,
     pub barostat_mode: BarostatMode,
+    pub barostat_scale_vel: bool,
     pub tau_p_ps: f64,
     pub compressibility_bar_inv: f64,
     pub rng_seed: u64,
@@ -601,7 +602,7 @@ pub fn run_md(
         p_ref_bar: p_ref,
         tau_p_ps: cfg.tau_p_ps,
         compressibility_bar_inv: cfg.compressibility_bar_inv,
-        temp_ref_k: cfg.temp_ref_k.unwrap_or(300.0),
+        temp_ref_k: cfg.temp_ref_k.unwrap_or(0.0),
     });
 
     let initial_eval = evaluate_full(cell, &positions, &active_topo, cfg)?;
@@ -663,7 +664,22 @@ pub fn run_md(
             let p_tensor =
                 CRescale::pressure_tensor_bar(cell, &velocities, &active_topo.masses, total_vir);
             if let Some(ref br) = baro {
-                br.apply(&mut cell, &mut positions, p_tensor, cfg.dt_ps, &mut rng);
+                let vel_opt = if cfg.barostat_scale_vel {
+                    Some(velocities.as_mut_slice())
+                } else {
+                    None
+                };
+                br.apply_with_velocities(
+                    &mut cell,
+                    &mut positions,
+                    vel_opt,
+                    p_tensor,
+                    cfg.dt_ps,
+                    &mut rng,
+                );
+                if cfg.barostat_scale_vel {
+                    e_kin = ke_of(&velocities, &active_topo.masses);
+                }
             }
 
             step += 1;

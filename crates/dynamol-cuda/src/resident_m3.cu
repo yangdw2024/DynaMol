@@ -94,6 +94,8 @@ static inline void host_perp_heights(const CellMat& c, double& hx, double& hy, d
 struct BondGpu { int32_t i, j; double r0, k; };
 struct AngleGpu { int32_t i, j, k; double theta0, k_theta; };
 struct DihedralGpu { int32_t i, j, k, l; double phi0, k_phi; int32_t mult; };
+struct RbDihedralGpu { int32_t i, j, k, l; double c[6]; };
+struct HarmonicImproperGpu { int32_t i, j, k, l; double xi0, k_xi; };
 struct Pair14Gpu { int32_t i, j; double sigma, epsilon, fudge_qq; };
 struct LincsGpu { int32_t i, j; double length; };
 
@@ -261,26 +263,37 @@ __global__ void k_count_cells_f32(const float4* __restrict__ pos_f32, int n,
     atomicAdd(&cell_count[cid], 1);
 }
 
-// Step 2: Pack atoms contiguously down each 2D (ix, iy) column in fine Z-slice order (eliminates ~30% tail padding!)
+// Step 2: Parallel 2D column packing (256 threads in 1 block)
 __global__ void k_prefix_cols_to_clusters(const int* cell_count, int n_cols, int cz,
                                           int* col_cl_start, int* col_cl_count,
                                           int* cell_write_pos, int* d_n_clusters) {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    int cl_off = 0;
-    for (int col = 0; col < n_cols; ++col) {
+    for (int col = threadIdx.x; col < n_cols; col += blockDim.x) {
         int base_c = col * cz;
         int col_atoms = 0;
-        int slot_base = cl_off * 8;
+        for (int iz = 0; iz < cz; ++iz) {
+            col_atoms += cell_count[base_c + iz];
+        }
+        col_cl_count[col] = (col_atoms + 7) >> 3;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        int cl_off = 0;
+        for (int col = 0; col < n_cols; ++col) {
+            col_cl_start[col] = cl_off;
+            cl_off += col_cl_count[col];
+        }
+        *d_n_clusters = cl_off;
+    }
+    __syncthreads();
+    for (int col = threadIdx.x; col < n_cols; col += blockDim.x) {
+        int base_c = col * cz;
+        int slot_base = col_cl_start[col] * 8;
+        int col_atoms = 0;
         for (int iz = 0; iz < cz; ++iz) {
             cell_write_pos[base_c + iz] = slot_base + col_atoms;
             col_atoms += cell_count[base_c + iz];
         }
-        int ncl = (col_atoms + 7) >> 3;
-        col_cl_start[col] = cl_off;
-        col_cl_count[col] = ncl;
-        cl_off += ncl;
     }
-    *d_n_clusters = cl_off;
 }
 
 // Step 3: Scatter atom indices into contiguous Z-ordered column cluster slots
@@ -330,8 +343,11 @@ __global__ void k_pack_clusters_bb(
             pad |= static_cast<uint8_t>(1u << lane);
         }
     }
-    cl_bb_min[ci] = make_float4(minx, miny, minz, 0.0f);
-    cl_bb_max[ci] = make_float4(maxx, maxy, maxz, 0.0f);
+    // Store precomputed AABB center + half-extent:
+    // cl_bb_min[ci] = (cx, cy, cz, hz)  -> single float4 load for fast Z-rejection!
+    // cl_bb_max[ci] = (hx, hy, 0, 0)
+    cl_bb_min[ci] = make_float4(0.5f * (minx + maxx), 0.5f * (miny + maxy), 0.5f * (minz + maxz), 0.5f * (maxz - minz));
+    cl_bb_max[ci] = make_float4(0.5f * (maxx - minx), 0.5f * (maxy - miny), 0.0f, 0.0f);
     cl_orig_mm[ci] = make_int2(min_o, max_o);
     cl_pad_mask[ci] = pad;
 }
@@ -355,16 +371,7 @@ __global__ void k_pack_clusters_pos_fast(
     }
 }
 
-__device__ __forceinline__ float aabb_periodic_dist_1d(float amin, float amax,
-                                                       float bmin, float bmax,
-                                                       float L, float inv_L) {
-    float ca = 0.5f * (amin + amax), ha = 0.5f * (amax - amin);
-    float cb = 0.5f * (bmin + bmax), hb = 0.5f * (bmax - bmin);
-    float d = fabsf(ca - cb - L * rintf((ca - cb) * inv_L)) - (ha + hb);
-    return (d > 0.0f) ? d : 0.0f;
-}
-
-// Step 5: Build FULL-LIST (0-atomic NB!) cluster-pair neighbor list with O(1) exclusion range bypass
+// Step 5: Build checkerboard HALF-LIST cluster-pair neighbor list with O(1) exclusion range bypass
 __global__ void k_build_cluster_nblist(
     const int* d_n_clusters,
     const int32_t* __restrict__ cl_orig, const int32_t* __restrict__ cl_col,
@@ -383,10 +390,9 @@ __global__ void k_build_cluster_nblist(
     int iy0 = col0 % cy;
     int ix0 = col0 / cy;
 
-    float4 amin = cl_bb_min[ci], amax = cl_bb_max[ci];
-    float cax = 0.5f * (amin.x + amax.x), hax = 0.5f * (amax.x - amin.x);
-    float cay = 0.5f * (amin.y + amax.y), hay = 0.5f * (amax.y - amin.y);
-    float caz = 0.5f * (amin.z + amax.z), haz = 0.5f * (amax.z - amin.z);
+    float4 ac = cl_bb_min[ci], ah = cl_bb_max[ci];
+    float cax = ac.x, cay = ac.y, caz = ac.z, haz = ac.w;
+    float hax = ah.x, hay = ah.y;
     int orig_i[8], emin_i[8], emax_i[8];
     int cl_emin = 0x7FFFFFFF, cl_emax = -1;
     uint64_t pad_rows_i = 0ULL;
@@ -424,23 +430,25 @@ __global__ void k_build_cluster_nblist(
             int c_start = col_cl_start[ncol];
             int c_end = c_start + col_cl_count[ncol];
             for (int cj = c_start; cj < c_end; ++cj) {
-                float4 bmin = __ldg(&cl_bb_min[cj]);
-                float4 bmax = __ldg(&cl_bb_max[cj]);
-                float dz = aabb_periodic_dist_1d(amin.z, amax.z, bmin.z, bmax.z, cell.cz, cell.inv_cz);
+                // Checkerboard half-list: every unordered pair {ci, cj} visited exactly once with 100% uniform warp load balance
+                if (cj != ci && (((cj > ci) ^ ((ci + cj) & 1)) != 0)) continue;
+                float4 bc = __ldg(&cl_bb_min[cj]); // (cbx, cby, cbz, hbz)
+                float dz_raw = fabsf(caz - bc.z - cell.cz * rintf((caz - bc.z) * cell.inv_cz)) - (haz + bc.w);
+                float dz = (dz_raw > 0.0f) ? dz_raw : 0.0f;
                 float dz2 = dz * dz;
                 if (dz2 >= rlist2) continue;
+                float4 bh = __ldg(&cl_bb_max[cj]); // (hbx, hby, 0, 0)
                 if (!is_triclinic) {
-                    float dx = aabb_periodic_dist_1d(amin.x, amax.x, bmin.x, bmax.x, cell.ax, cell.inv_ax);
-                    float dy = aabb_periodic_dist_1d(amin.y, amax.y, bmin.y, bmax.y, cell.by, cell.inv_by);
+                    float dx_raw = fabsf(cax - bc.x - cell.ax * rintf((cax - bc.x) * cell.inv_ax)) - (hax + bh.x);
+                    float dy_raw = fabsf(cay - bc.y - cell.by * rintf((cay - bc.y) * cell.inv_by)) - (hay + bh.y);
+                    float dx = (dx_raw > 0.0f) ? dx_raw : 0.0f;
+                    float dy = (dy_raw > 0.0f) ? dy_raw : 0.0f;
                     if (dx * dx + dy * dy + dz2 >= rlist2) continue;
                 } else {
-                    float cbx = 0.5f * (bmin.x + bmax.x), hbx = 0.5f * (bmax.x - bmin.x);
-                    float cby = 0.5f * (bmin.y + bmax.y), hby = 0.5f * (bmax.y - bmin.y);
-                    float cbz = 0.5f * (bmin.z + bmax.z), hbz = 0.5f * (bmax.z - bmin.z);
-                    float sx_h = hax + hbx, sy_h = hay + hby, sz_h = haz + hbz;
+                    float sx_h = hax + bh.x, sy_h = hay + bh.y, sz_h = haz + bc.w;
                     if (rlist + sx_h < 0.5f * cell.ax && rlist + sy_h < 0.5f * cell.by && rlist + sz_h < 0.5f * cell.cz) {
                         float dcx, dcy, dcz;
-                        mic_vec_f(cell, cax - cbx, cay - cby, caz - cbz, dcx, dcy, dcz);
+                        mic_vec_f(cell, cax - bc.x, cay - bc.y, caz - bc.z, dcx, dcy, dcz);
                         float dx = fmaxf(0.0f, fabsf(dcx) - sx_h);
                         float dy = fmaxf(0.0f, fabsf(dcy) - sy_h);
                         float dzt = fmaxf(0.0f, fabsf(dcz) - sz_h);
@@ -460,7 +468,7 @@ __global__ void k_build_cluster_nblist(
                         if (oi < 0) continue;
                         int lo_e = emin_i[a], hi_e = emax_i[a];
                         for (int b = 0; b < 8; ++b) {
-                            if (cj == ci && b == a) {
+                            if (cj == ci && b <= a) {
                                 mask |= (1ULL << (a * 8 + b));
                                 continue;
                             }
@@ -487,12 +495,12 @@ __global__ void k_build_cluster_nblist(
 }
 
 // ============================================================================
-// High-Throughput ZERO-ATOMIC Full-List 8x8 Warp-Tiled Shared-Memory NB Kernel
-// - ZERO global atomicAdd on forces! Direct coalesced writes into forces_f32!
-// - L1/LDG cached LJ table & 2048-pt Ewald lookup table (zero constant-cache serialization!)
+// High-Throughput Checkerboard Half-List 8x8 Warp-Shuffle NB Kernel
+// - Newton's 3rd law half-list with warp-reduced fj atomicAdd & zero shared memory
+// - L1/LDG cached LJ table & 2048-pt Ewald lookup table
 // ============================================================================
 
-template <bool CalcEnerVir, bool IsTriclinic>
+template <bool CalcEnerVir, bool IsTriclinic, bool HasForceSwitch>
 __global__ void k_nb_cluster_8x8_f32(
     const int* d_n_clusters,
     const int32_t* __restrict__ cl_orig,
@@ -505,9 +513,6 @@ __global__ void k_nb_cluster_8x8_f32(
     float* forces_f32,
     double* e_lj, double* e_coul, double* vir6, uint32_t* err_flag
 ) {
-    __shared__ float4 s_pj[kWarpsPerBlock][8];
-    __shared__ int32_t s_tj[kWarpsPerBlock][8];
-
     int warp_in_blk = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
     int ci = blockIdx.x * kWarpsPerBlock + warp_in_blk;
@@ -538,15 +543,22 @@ __global__ void k_nb_cluster_8x8_f32(
         for (int idx = 0; idx < cnt; ++idx) {
             int cj = cj_list[base + idx];
             uint64_t mask = cj_excl[base + idx];
+            float pjx_raw = 0.0f, pjy_raw = 0.0f, pjz_raw = 0.0f, pjq_raw = 0.0f;
+            int tj_raw = 0, orig_j_raw = -1;
             if (lane < 8) {
-                s_pj[warp_in_blk][lane] = __ldg(&cl_pos[cj * 8 + lane]);
-                s_tj[warp_in_blk][lane] = __ldg(&cl_atype[cj * 8 + lane]);
+                float4 tmp_p = __ldg(&cl_pos[cj * 8 + lane]);
+                pjx_raw = tmp_p.x; pjy_raw = tmp_p.y; pjz_raw = tmp_p.z; pjq_raw = tmp_p.w;
+                tj_raw = __ldg(&cl_atype[cj * 8 + lane]);
+                orig_j_raw = __ldg(&cl_orig[cj * 8 + lane]);
             }
-            __syncwarp();
+            float4 pj;
+            pj.x = __shfl_sync(0xFFFFFFFFu, pjx_raw, j_lane);
+            pj.y = __shfl_sync(0xFFFFFFFFu, pjy_raw, j_lane);
+            pj.z = __shfl_sync(0xFFFFFFFFu, pjz_raw, j_lane);
+            pj.w = __shfl_sync(0xFFFFFFFFu, pjq_raw, j_lane);
+            int tj = __shfl_sync(0xFFFFFFFFu, tj_raw, j_lane);
 
-            float4 pj = s_pj[warp_in_blk][j_lane];
-            int tj = s_tj[warp_in_blk][j_lane];
-            __syncwarp();
+            float fjx = 0.0f, fjy = 0.0f, fjz = 0.0f;
 
             #pragma unroll
             for (int k = 0; k < 2; ++k) {
@@ -575,7 +587,7 @@ __global__ void k_nb_cluster_8x8_f32(
                         u_lj_loc += (ljp.y * sr6 * (sr6 - 1.0f) - ljp.w);
                     }
                     f_over_r += ljp.z * sr6 * (2.0f * sr6 - 1.0f) * inv_r2;
-                    if (lj_rswitch > 0.0f) {
+                    if constexpr (HasForceSwitch) {
                         float r_f = r2 * inv_r;
                         float x = r_f - lj_rswitch;
                         if (x > 0.0f) {
@@ -609,18 +621,37 @@ __global__ void k_nb_cluster_8x8_f32(
                 float fpy = f_over_r * dy;
                 float fpz = f_over_r * dz;
                 fix[k] += fpx; fiy[k] += fpy; fiz[k] += fpz;
+                fjx -= fpx; fjy -= fpy; fjz -= fpz;
                 if constexpr (CalcEnerVir) {
-                    vxx -= 0.25f * dx * fpx;
-                    vyy -= 0.25f * dy * fpy;
-                    vzz -= 0.25f * dz * fpz;
-                    vxy -= 0.25f * dx * fpy;
-                    vxz -= 0.25f * dx * fpz;
-                    vyz -= 0.25f * dy * fpz;
+                    vxx -= 0.5f * dx * fpx;
+                    vyy -= 0.5f * dy * fpy;
+                    vzz -= 0.5f * dz * fpz;
+                    vxy -= 0.5f * dx * fpy;
+                    vxz -= 0.5f * dx * fpz;
+                    vyz -= 0.5f * dy * fpz;
+                }
+            }
+
+            // Reduce fj across the 4 i_grp rows -> 8 coalesced atomicAdds per cj cluster
+            fjx += __shfl_down_sync(0xFFFFFFFFu, fjx, 16);
+            fjy += __shfl_down_sync(0xFFFFFFFFu, fjy, 16);
+            fjz += __shfl_down_sync(0xFFFFFFFFu, fjz, 16);
+            fjx += __shfl_down_sync(0xFFFFFFFFu, fjx, 8);
+            fjy += __shfl_down_sync(0xFFFFFFFFu, fjy, 8);
+            fjz += __shfl_down_sync(0xFFFFFFFFu, fjz, 8);
+            if (lane < 8 && orig_j_raw >= 0) {
+                if (fabsf(fjx) > 1.0e9f || fabsf(fjy) > 1.0e9f || fabsf(fjz) > 1.0e9f
+                    || !isfinite(fjx) || !isfinite(fjy) || !isfinite(fjz)) {
+                    atomicOr(err_flag, 4u);
+                } else {
+                    if (fjx != 0.0f) atomicAdd(&forces_f32[3 * orig_j_raw],     fjx);
+                    if (fjy != 0.0f) atomicAdd(&forces_f32[3 * orig_j_raw + 1], fjy);
+                    if (fjz != 0.0f) atomicAdd(&forces_f32[3 * orig_j_raw + 2], fjz);
                 }
             }
         }
 
-        // Reduce fi across the 8 j-lanes -> DIRECT non-atomic store to forces_f32!
+        // Reduce fi across the 8 j-lanes -> atomicAdd to forces_f32
         #pragma unroll
         for (int k = 0; k < 2; ++k) {
             float sx = fix[k], sy = fiy[k], sz = fiz[k];
@@ -640,9 +671,9 @@ __global__ void k_nb_cluster_8x8_f32(
                         || !isfinite(sx) || !isfinite(sy) || !isfinite(sz)) {
                         atomicOr(err_flag, 4u);
                     } else {
-                        forces_f32[3 * orig]     = sx;
-                        forces_f32[3 * orig + 1] = sy;
-                        forces_f32[3 * orig + 2] = sz;
+                        if (sx != 0.0f) atomicAdd(&forces_f32[3 * orig],     sx);
+                        if (sy != 0.0f) atomicAdd(&forces_f32[3 * orig + 1], sy);
+                        if (sz != 0.0f) atomicAdd(&forces_f32[3 * orig + 2], sz);
                     }
                 }
             }
@@ -652,7 +683,7 @@ __global__ void k_nb_cluster_8x8_f32(
     if constexpr (CalcEnerVir) {
         __shared__ double s_red[kWarpsPerBlock][8];
         double acc[8] = {
-            0.5 * static_cast<double>(u_lj_loc), 0.5 * static_cast<double>(u_coul_loc),
+            static_cast<double>(u_lj_loc), static_cast<double>(u_coul_loc),
             static_cast<double>(vxx), static_cast<double>(vyy), static_cast<double>(vzz),
             static_cast<double>(vxy), static_cast<double>(vxz), static_cast<double>(vyz)
         };
@@ -1039,6 +1070,127 @@ __global__ void k_res_dihedrals_f32(const double* __restrict__ pos, const Dihedr
     }
 }
 
+template <bool CalcEnerVir>
+__global__ void k_res_rb_dihedrals_f32(const double* __restrict__ pos, const RbDihedralGpu* __restrict__ dihs, int n_dihs,
+                                       CellMatF cell,
+                                       float* forces_f32, double* e_dih, double* vir6) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (idx < n_dihs) {
+        RbDihedralGpu d = dihs[idx];
+        float b1x, b1y, b1z, b2x, b2y, b2z, b3x, b3y, b3z;
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.i] - pos[3*d.j]),
+                  static_cast<float>(pos[3*d.i+1] - pos[3*d.j+1]),
+                  static_cast<float>(pos[3*d.i+2] - pos[3*d.j+2]), b1x, b1y, b1z);
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.k] - pos[3*d.j]),
+                  static_cast<float>(pos[3*d.k+1] - pos[3*d.j+1]),
+                  static_cast<float>(pos[3*d.k+2] - pos[3*d.j+2]), b2x, b2y, b2z);
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.l] - pos[3*d.k]),
+                  static_cast<float>(pos[3*d.l+1] - pos[3*d.k+1]),
+                  static_cast<float>(pos[3*d.l+2] - pos[3*d.k+2]), b3x, b3y, b3z);
+        float mx = (-b1y)*b2z - (-b1z)*b2y, my = (-b1z)*b2x - (-b1x)*b2z, mz = (-b1x)*b2y - (-b1y)*b2x;
+        float nx = b2y*b3z - b2z*b3y, ny = b2z*b3x - b2x*b3z, nz = b2x*b3y - b2y*b3x;
+        float m2 = mx*mx + my*my + mz*mz, n2 = nx*nx + ny*ny + nz*nz, b2_2 = b2x*b2x + b2y*b2y + b2z*b2z;
+        if (m2 >= 1e-16f && n2 >= 1e-16f && b2_2 >= 1e-16f) {
+            float b2_len = sqrtf(b2_2);
+            float phi = atan2f(b2_len * ((-b1x)*nx + (-b1y)*ny + (-b1z)*nz), mx*nx + my*ny + mz*nz);
+            float sphi, cphi;
+            __sincosf(phi, &sphi, &cphi);
+            float u = -cphi;
+            float c1 = static_cast<float>(d.c[1]);
+            float c2 = static_cast<float>(d.c[2]), c3 = static_cast<float>(d.c[3]);
+            float c4 = static_cast<float>(d.c[4]), c5 = static_cast<float>(d.c[5]);
+            float dv_du = c1 + u * (2.0f * c2 + u * (3.0f * c3 + u * (4.0f * c4 + 5.0f * u * c5)));
+            float du_dphi = dv_du * sphi;
+            float fi_c = du_dphi * b2_len / m2;
+            float fl_c = -du_dphi * b2_len / n2;
+            float fix = fi_c*mx, fiy = fi_c*my, fiz = fi_c*mz;
+            float flx = fl_c*nx, fly = fl_c*ny, flz = fl_c*nz;
+            float k1 = ((-b1x)*b2x + (-b1y)*b2y + (-b1z)*b2z) / b2_2;
+            float k2 = (b3x*b2x + b3y*b2y + b3z*b2z) / b2_2;
+            float fjx = (-k1 - 1.0f)*fix + k2*flx, fjy = (-k1 - 1.0f)*fiy + k2*fly, fjz = (-k1 - 1.0f)*fiz + k2*flz;
+            float fkx = -fix - fjx - flx, fky = -fiy - fjy - fly, fkz = -fiz - fjz - flz;
+            atomicAdd(&forces_f32[3*d.i], fix); atomicAdd(&forces_f32[3*d.i+1], fiy); atomicAdd(&forces_f32[3*d.i+2], fiz);
+            atomicAdd(&forces_f32[3*d.j], fjx); atomicAdd(&forces_f32[3*d.j+1], fjy); atomicAdd(&forces_f32[3*d.j+2], fjz);
+            atomicAdd(&forces_f32[3*d.k], fkx); atomicAdd(&forces_f32[3*d.k+1], fky); atomicAdd(&forces_f32[3*d.k+2], fkz);
+            atomicAdd(&forces_f32[3*d.l], flx); atomicAdd(&forces_f32[3*d.l+1], fly); atomicAdd(&forces_f32[3*d.l+2], flz);
+            if constexpr (CalcEnerVir) {
+                float c0 = static_cast<float>(d.c[0]);
+                float val = c0 + u * (c1 + u * (c2 + u * (c3 + u * (c4 + u * c5))));
+                acc[0] = static_cast<double>(val);
+                float rlx = b2x + b3x, rly = b2y + b3y, rlz = b2z + b3z;
+                acc[1] = -0.5*(b1x*fix + b2x*fkx + rlx*flx); acc[2] = -0.5*(b1y*fiy + b2y*fky + rly*fly); acc[3] = -0.5*(b1z*fiz + b2z*fkz + rlz*flz);
+                acc[4] = -0.5*(b1x*fiy + b2x*fky + rlx*fly); acc[5] = -0.5*(b1x*fiz + b2x*fkz + rlx*flz); acc[6] = -0.5*(b1y*fiz + b2y*fkz + rly*flz);
+            }
+        }
+    }
+    if constexpr (CalcEnerVir) {
+        double* tgts[7] = {e_dih, &vir6[0], &vir6[1], &vir6[2], &vir6[3], &vir6[4], &vir6[5]};
+        block_reduce_add_256<7>(acc, tgts);
+    }
+}
+
+template <bool CalcEnerVir>
+__global__ void k_res_harm_impropers_f32(const double* __restrict__ pos, const HarmonicImproperGpu* __restrict__ imps, int n_imps,
+                                         CellMatF cell,
+                                         float* forces_f32, double* e_dih, double* vir6) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    [[maybe_unused]] double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (idx < n_imps) {
+        HarmonicImproperGpu d = imps[idx];
+        float b1x, b1y, b1z, b2x, b2y, b2z, b3x, b3y, b3z;
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.i] - pos[3*d.j]),
+                  static_cast<float>(pos[3*d.i+1] - pos[3*d.j+1]),
+                  static_cast<float>(pos[3*d.i+2] - pos[3*d.j+2]), b1x, b1y, b1z);
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.k] - pos[3*d.j]),
+                  static_cast<float>(pos[3*d.k+1] - pos[3*d.j+1]),
+                  static_cast<float>(pos[3*d.k+2] - pos[3*d.j+2]), b2x, b2y, b2z);
+        mic_vec_f(cell,
+                  static_cast<float>(pos[3*d.l] - pos[3*d.k]),
+                  static_cast<float>(pos[3*d.l+1] - pos[3*d.k+1]),
+                  static_cast<float>(pos[3*d.l+2] - pos[3*d.k+2]), b3x, b3y, b3z);
+        float mx = (-b1y)*b2z - (-b1z)*b2y, my = (-b1z)*b2x - (-b1x)*b2z, mz = (-b1x)*b2y - (-b1y)*b2x;
+        float nx = b2y*b3z - b2z*b3y, ny = b2z*b3x - b2x*b3z, nz = b2x*b3y - b2y*b3x;
+        float m2 = mx*mx + my*my + mz*mz, n2 = nx*nx + ny*ny + nz*nz, b2_2 = b2x*b2x + b2y*b2y + b2z*b2z;
+        if (m2 >= 1e-16f && n2 >= 1e-16f && b2_2 >= 1e-16f) {
+            float b2_len = sqrtf(b2_2);
+            float phi = atan2f(b2_len * ((-b1x)*nx + (-b1y)*ny + (-b1z)*nz), mx*nx + my*ny + mz*nz);
+            float dxi = phi - static_cast<float>(d.xi0);
+            const float two_pi_f = 2.0f * static_cast<float>(kPi);
+            dxi -= two_pi_f * rintf(dxi / two_pi_f);
+            float kx = static_cast<float>(d.k_xi);
+            float du_dphi = kx * dxi;
+            float fi_c = du_dphi * b2_len / m2;
+            float fl_c = -du_dphi * b2_len / n2;
+            float fix = fi_c*mx, fiy = fi_c*my, fiz = fi_c*mz;
+            float flx = fl_c*nx, fly = fl_c*ny, flz = fl_c*nz;
+            float k1 = ((-b1x)*b2x + (-b1y)*b2y + (-b1z)*b2z) / b2_2;
+            float k2 = (b3x*b2x + b3y*b2y + b3z*b2z) / b2_2;
+            float fjx = (-k1 - 1.0f)*fix + k2*flx, fjy = (-k1 - 1.0f)*fiy + k2*fly, fjz = (-k1 - 1.0f)*fiz + k2*flz;
+            float fkx = -fix - fjx - flx, fky = -fiy - fjy - fly, fkz = -fiz - fjz - flz;
+            atomicAdd(&forces_f32[3*d.i], fix); atomicAdd(&forces_f32[3*d.i+1], fiy); atomicAdd(&forces_f32[3*d.i+2], fiz);
+            atomicAdd(&forces_f32[3*d.j], fjx); atomicAdd(&forces_f32[3*d.j+1], fjy); atomicAdd(&forces_f32[3*d.j+2], fjz);
+            atomicAdd(&forces_f32[3*d.k], fkx); atomicAdd(&forces_f32[3*d.k+1], fky); atomicAdd(&forces_f32[3*d.k+2], fkz);
+            atomicAdd(&forces_f32[3*d.l], flx); atomicAdd(&forces_f32[3*d.l+1], fly); atomicAdd(&forces_f32[3*d.l+2], flz);
+            if constexpr (CalcEnerVir) {
+                acc[0] = 0.5 * static_cast<double>(kx * dxi * dxi);
+                float rlx = b2x + b3x, rly = b2y + b3y, rlz = b2z + b3z;
+                acc[1] = -0.5*(b1x*fix + b2x*fkx + rlx*flx); acc[2] = -0.5*(b1y*fiy + b2y*fky + rly*fly); acc[3] = -0.5*(b1z*fiz + b2z*fkz + rlz*flz);
+                acc[4] = -0.5*(b1x*fiy + b2x*fky + rlx*fly); acc[5] = -0.5*(b1x*fiz + b2x*fkz + rlx*flz); acc[6] = -0.5*(b1y*fiz + b2y*fkz + rly*flz);
+            }
+        }
+    }
+    if constexpr (CalcEnerVir) {
+        double* tgts[7] = {e_dih, &vir6[0], &vir6[1], &vir6[2], &vir6[3], &vir6[4], &vir6[5]};
+        block_reduce_add_256<7>(acc, tgts);
+    }
+}
+
 // Exclusions + 1-4 (LJ-14 + Coul-14) + block-reduced exact virial (golden f64)
 __global__ void k_excl_and_14(
     const double* pos, const double* q, int n,
@@ -1196,6 +1348,89 @@ __global__ void k_res_dihedrals(const double* pos, const DihedralGpu* dihs, int 
             double c1 = ((-b1x)*b2x + (-b1y)*b2y + (-b1z)*b2z) / b2_2;
             double c2 = (b3x*b2x + b3y*b2y + b3z*b2z) / b2_2;
             double fjx = (-c1 - 1.0)*fix + c2*flx, fjy = (-c1 - 1.0)*fiy + c2*fly, fjz = (-c1 - 1.0)*fiz + c2*flz;
+            double fkx = -fix - fjx - flx, fky = -fiy - fjy - fly, fkz = -fiz - fjz - flz;
+            atomicAdd(&forces[3*d.i], fix); atomicAdd(&forces[3*d.i+1], fiy); atomicAdd(&forces[3*d.i+2], fiz);
+            atomicAdd(&forces[3*d.j], fjx); atomicAdd(&forces[3*d.j+1], fjy); atomicAdd(&forces[3*d.j+2], fjz);
+            atomicAdd(&forces[3*d.k], fkx); atomicAdd(&forces[3*d.k+1], fky); atomicAdd(&forces[3*d.k+2], fkz);
+            atomicAdd(&forces[3*d.l], flx); atomicAdd(&forces[3*d.l+1], fly); atomicAdd(&forces[3*d.l+2], flz);
+            double rlx = b2x + b3x, rly = b2y + b3y, rlz = b2z + b3z;
+            acc[1] = -0.5*(b1x*fix + b2x*fkx + rlx*flx); acc[2] = -0.5*(b1y*fiy + b2y*fky + rly*fly); acc[3] = -0.5*(b1z*fiz + b2z*fkz + rlz*flz);
+            acc[4] = -0.5*(b1x*fiy + b2x*fky + rlx*fly); acc[5] = -0.5*(b1x*fiz + b2x*fkz + rlx*flz); acc[6] = -0.5*(b1y*fiz + b2y*fkz + rly*flz);
+        }
+    }
+    double* tgts[7] = {e_dih, &vir6[0], &vir6[1], &vir6[2], &vir6[3], &vir6[4], &vir6[5]};
+    block_reduce_add_256<7>(acc, tgts);
+}
+
+__global__ void k_res_rb_dihedrals(const double* pos, const RbDihedralGpu* dihs, int n_dihs,
+                                   CellMat cell, double* forces, double* e_dih, double* vir6) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (idx < n_dihs) {
+        RbDihedralGpu d = dihs[idx];
+        double b1x, b1y, b1z, b2x, b2y, b2z, b3x, b3y, b3z;
+        mic_vec(cell, pos[3*d.i]-pos[3*d.j], pos[3*d.i+1]-pos[3*d.j+1], pos[3*d.i+2]-pos[3*d.j+2], b1x, b1y, b1z);
+        mic_vec(cell, pos[3*d.k]-pos[3*d.j], pos[3*d.k+1]-pos[3*d.j+1], pos[3*d.k+2]-pos[3*d.j+2], b2x, b2y, b2z);
+        mic_vec(cell, pos[3*d.l]-pos[3*d.k], pos[3*d.l+1]-pos[3*d.k+1], pos[3*d.l+2]-pos[3*d.k+2], b3x, b3y, b3z);
+        double mx = (-b1y)*b2z - (-b1z)*b2y, my = (-b1z)*b2x - (-b1x)*b2z, mz = (-b1x)*b2y - (-b1y)*b2x;
+        double nx = b2y*b3z - b2z*b3y, ny = b2z*b3x - b2x*b3z, nz = b2x*b3y - b2y*b3x;
+        double m2 = mx*mx + my*my + mz*mz, n2 = nx*nx + ny*ny + nz*nz, b2_2 = b2x*b2x + b2y*b2y + b2z*b2z;
+        if (m2 >= 1e-20 && n2 >= 1e-20 && b2_2 >= 1e-20) {
+            double b2_len = sqrt(b2_2);
+            double phi = atan2(b2_len * ((-b1x)*nx + (-b1y)*ny + (-b1z)*nz), mx*nx + my*ny + mz*nz);
+            double u = -cos(phi);
+            acc[0] = d.c[0] + u * (d.c[1] + u * (d.c[2] + u * (d.c[3] + u * (d.c[4] + u * d.c[5]))));
+            double dv_du = d.c[1] + u * (2.0 * d.c[2] + u * (3.0 * d.c[3] + u * (4.0 * d.c[4] + 5.0 * u * d.c[5])));
+            double du_dphi = dv_du * sin(phi);
+            double fi_c = du_dphi * b2_len / m2;
+            double fl_c = -du_dphi * b2_len / n2;
+            double fix = fi_c*mx, fiy = fi_c*my, fiz = fi_c*mz;
+            double flx = fl_c*nx, fly = fl_c*ny, flz = fl_c*nz;
+            double k1 = ((-b1x)*b2x + (-b1y)*b2y + (-b1z)*b2z) / b2_2;
+            double k2 = (b3x*b2x + b3y*b2y + b3z*b2z) / b2_2;
+            double fjx = (-k1 - 1.0)*fix + k2*flx, fjy = (-k1 - 1.0)*fiy + k2*fly, fjz = (-k1 - 1.0)*fiz + k2*flz;
+            double fkx = -fix - fjx - flx, fky = -fiy - fjy - fly, fkz = -fiz - fjz - flz;
+            atomicAdd(&forces[3*d.i], fix); atomicAdd(&forces[3*d.i+1], fiy); atomicAdd(&forces[3*d.i+2], fiz);
+            atomicAdd(&forces[3*d.j], fjx); atomicAdd(&forces[3*d.j+1], fjy); atomicAdd(&forces[3*d.j+2], fjz);
+            atomicAdd(&forces[3*d.k], fkx); atomicAdd(&forces[3*d.k+1], fky); atomicAdd(&forces[3*d.k+2], fkz);
+            atomicAdd(&forces[3*d.l], flx); atomicAdd(&forces[3*d.l+1], fly); atomicAdd(&forces[3*d.l+2], flz);
+            double rlx = b2x + b3x, rly = b2y + b3y, rlz = b2z + b3z;
+            acc[1] = -0.5*(b1x*fix + b2x*fkx + rlx*flx); acc[2] = -0.5*(b1y*fiy + b2y*fky + rly*fly); acc[3] = -0.5*(b1z*fiz + b2z*fkz + rlz*flz);
+            acc[4] = -0.5*(b1x*fiy + b2x*fky + rlx*fly); acc[5] = -0.5*(b1x*fiz + b2x*fkz + rlx*flz); acc[6] = -0.5*(b1y*fiz + b2y*fkz + rly*flz);
+        }
+    }
+    double* tgts[7] = {e_dih, &vir6[0], &vir6[1], &vir6[2], &vir6[3], &vir6[4], &vir6[5]};
+    block_reduce_add_256<7>(acc, tgts);
+}
+
+__global__ void k_res_harm_impropers(const double* pos, const HarmonicImproperGpu* imps, int n_imps,
+                                     CellMat cell, double* forces, double* e_dih, double* vir6) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (idx < n_imps) {
+        HarmonicImproperGpu d = imps[idx];
+        double b1x, b1y, b1z, b2x, b2y, b2z, b3x, b3y, b3z;
+        mic_vec(cell, pos[3*d.i]-pos[3*d.j], pos[3*d.i+1]-pos[3*d.j+1], pos[3*d.i+2]-pos[3*d.j+2], b1x, b1y, b1z);
+        mic_vec(cell, pos[3*d.k]-pos[3*d.j], pos[3*d.k+1]-pos[3*d.j+1], pos[3*d.k+2]-pos[3*d.j+2], b2x, b2y, b2z);
+        mic_vec(cell, pos[3*d.l]-pos[3*d.k], pos[3*d.l+1]-pos[3*d.k+1], pos[3*d.l+2]-pos[3*d.k+2], b3x, b3y, b3z);
+        double mx = (-b1y)*b2z - (-b1z)*b2y, my = (-b1z)*b2x - (-b1x)*b2z, mz = (-b1x)*b2y - (-b1y)*b2x;
+        double nx = b2y*b3z - b2z*b3y, ny = b2z*b3x - b2x*b3z, nz = b2x*b3y - b2y*b3x;
+        double m2 = mx*mx + my*my + mz*mz, n2 = nx*nx + ny*ny + nz*nz, b2_2 = b2x*b2x + b2y*b2y + b2z*b2z;
+        if (m2 >= 1e-20 && n2 >= 1e-20 && b2_2 >= 1e-20) {
+            double b2_len = sqrt(b2_2);
+            double phi = atan2(b2_len * ((-b1x)*nx + (-b1y)*ny + (-b1z)*nz), mx*nx + my*ny + mz*nz);
+            double dxi = phi - d.xi0;
+            const double two_pi = 2.0 * kPi;
+            dxi -= two_pi * rint(dxi / two_pi);
+            acc[0] = 0.5 * d.k_xi * dxi * dxi;
+            double du_dphi = d.k_xi * dxi;
+            double fi_c = du_dphi * b2_len / m2;
+            double fl_c = -du_dphi * b2_len / n2;
+            double fix = fi_c*mx, fiy = fi_c*my, fiz = fi_c*mz;
+            double flx = fl_c*nx, fly = fl_c*ny, flz = fl_c*nz;
+            double k1 = ((-b1x)*b2x + (-b1y)*b2y + (-b1z)*b2z) / b2_2;
+            double k2 = (b3x*b2x + b3y*b2y + b3z*b2z) / b2_2;
+            double fjx = (-k1 - 1.0)*fix + k2*flx, fjy = (-k1 - 1.0)*fiy + k2*fly, fjz = (-k1 - 1.0)*fiz + k2*flz;
             double fkx = -fix - fjx - flx, fky = -fiy - fjy - fly, fkz = -fiz - fjz - flz;
             atomicAdd(&forces[3*d.i], fix); atomicAdd(&forces[3*d.i+1], fiy); atomicAdd(&forces[3*d.i+2], fiz);
             atomicAdd(&forces[3*d.j], fjx); atomicAdd(&forces[3*d.j+1], fjy); atomicAdd(&forces[3*d.j+2], fjz);
@@ -2046,13 +2281,13 @@ __global__ void k_res_scale_box(double* pos, int n, double mu_xy, double mu_z) {
 }
 
 __global__ void k_res_apply_thermo_baro(double* pos, double* vel, int n,
-                                        double v_scale, double mu_xy, double mu_z) {
+                                        double v_scale_xy, double v_scale_z, double mu_xy, double mu_z) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    if (v_scale != 1.0) {
-        vel[3*i]     *= v_scale;
-        vel[3*i + 1] *= v_scale;
-        vel[3*i + 2] *= v_scale;
+    if (v_scale_xy != 1.0 || v_scale_z != 1.0) {
+        vel[3*i]     *= v_scale_xy;
+        vel[3*i + 1] *= v_scale_xy;
+        vel[3*i + 2] *= v_scale_z;
     }
     if (mu_xy != 1.0 || mu_z != 1.0) {
         pos[3*i]     *= mu_xy;
@@ -2062,16 +2297,17 @@ __global__ void k_res_apply_thermo_baro(double* pos, double* vel, int n,
 }
 
 __global__ void k_res_apply_thermo_baro_aniso(double* pos, double* vel, int n,
-                                              double v_scale,
+                                              double w00, double w11, double w22,
+                                              double w01, double w02, double w12,
                                               double m00, double m11, double m22,
                                               double m01, double m02, double m12) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    if (v_scale != 1.0) {
-        vel[3*i]     *= v_scale;
-        vel[3*i + 1] *= v_scale;
-        vel[3*i + 2] *= v_scale;
-    }
+    // Symplectic canonical momentum map v' = v_scale * M^-T v (lower-triangular)
+    double vx = vel[3*i], vy = vel[3*i + 1], vz = vel[3*i + 2];
+    vel[3*i]     = w00 * vx;
+    vel[3*i + 1] = w01 * vx + w11 * vy;
+    vel[3*i + 2] = w02 * vx + w12 * vy + w22 * vz;
     double x = pos[3*i], y = pos[3*i + 1], z = pos[3*i + 2];
     pos[3*i]     = m00 * x + m01 * y + m02 * z;
     pos[3*i + 1] = m11 * y + m12 * z;
@@ -2080,7 +2316,7 @@ __global__ void k_res_apply_thermo_baro_aniso(double* pos, double* vel, int n,
 
 struct ResidentHandle {
     int n_atoms, n_types;
-    int n_bonds, n_angles, n_dihs, n_pairs, n_lincs;
+    int n_bonds, n_angles, n_dihs, n_rb_dihs, n_harm_imps, n_pairs, n_lincs;
     int n_lincs_stars, n_lincs_rem;
     int nx, ny, nz;
     int cx, cy, cz, rx, ry, rz, n_cols, n_cells;
@@ -2108,6 +2344,8 @@ struct ResidentHandle {
     BondGpu *d_bonds;
     AngleGpu *d_angles;
     DihedralGpu *d_dihs;
+    RbDihedralGpu *d_rb_dihs;
+    HarmonicImproperGpu *d_harm_imps;
     Pair14Gpu *d_pairs;
     LincsGpu *d_lincs;
     StarLincsGpu *d_lincs_stars;
@@ -2175,6 +2413,8 @@ void* dynamol_cuda_resident_create(
     const BondGpu* h_bonds, int n_bonds,
     const AngleGpu* h_angles, int n_angles,
     const DihedralGpu* h_dihs, int n_dihs,
+    const RbDihedralGpu* h_rb_dihs, int n_rb_dihs,
+    const HarmonicImproperGpu* h_harm_imps, int n_harm_imps,
     const Pair14Gpu* h_pairs, int n_pairs,
     const LincsGpu* h_lincs, int n_lincs,
     const double* cell_params, double rc, double beta,
@@ -2192,6 +2432,7 @@ void* dynamol_cuda_resident_create(
     h->n_atoms = n_atoms;
     h->n_types = n_types;
     h->n_bonds = n_bonds; h->n_angles = n_angles; h->n_dihs = n_dihs;
+    h->n_rb_dihs = n_rb_dihs; h->n_harm_imps = n_harm_imps;
     h->n_pairs = n_pairs; h->n_lincs = n_lincs;
     h->nx = nx; h->ny = ny; h->nz = nz;
     h->fast_mode = fast_mode;
@@ -2219,7 +2460,8 @@ void* dynamol_cuda_resident_create(
     }
     h->e_self = -kFElec * (beta / sqrt(kPi)) * q2;
 
-    double rlist = rc + 0.12;
+    double skin = std::min(0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10));
+    double rlist = rc + skin;
     double hx0 = 0.0, hy0 = 0.0, hz0 = 0.0;
     host_perp_heights(h->cell, hx0, hy0, hz0);
     if (fast_mode) {
@@ -2266,6 +2508,8 @@ void* dynamol_cuda_resident_create(
     cudaMalloc(&h->d_bonds, sizeof(BondGpu) * std::max(1, n_bonds));
     cudaMalloc(&h->d_angles, sizeof(AngleGpu) * std::max(1, n_angles));
     cudaMalloc(&h->d_dihs, sizeof(DihedralGpu) * std::max(1, n_dihs));
+    cudaMalloc(&h->d_rb_dihs, sizeof(RbDihedralGpu) * std::max(1, n_rb_dihs));
+    cudaMalloc(&h->d_harm_imps, sizeof(HarmonicImproperGpu) * std::max(1, n_harm_imps));
     cudaMalloc(&h->d_pairs, sizeof(Pair14Gpu) * std::max(1, n_pairs));
     cudaMalloc(&h->d_lincs, sizeof(LincsGpu) * std::max(1, n_lincs));
     cudaMalloc(&h->d_cell_head, sizeof(int) * h->n_cells);
@@ -2292,6 +2536,8 @@ void* dynamol_cuda_resident_create(
     if (n_bonds > 0) cudaMemcpy(h->d_bonds, h_bonds, sizeof(BondGpu) * n_bonds, cudaMemcpyHostToDevice);
     if (n_angles > 0) cudaMemcpy(h->d_angles, h_angles, sizeof(AngleGpu) * n_angles, cudaMemcpyHostToDevice);
     if (n_dihs > 0) cudaMemcpy(h->d_dihs, h_dihs, sizeof(DihedralGpu) * n_dihs, cudaMemcpyHostToDevice);
+    if (n_rb_dihs > 0) cudaMemcpy(h->d_rb_dihs, h_rb_dihs, sizeof(RbDihedralGpu) * n_rb_dihs, cudaMemcpyHostToDevice);
+    if (n_harm_imps > 0) cudaMemcpy(h->d_harm_imps, h_harm_imps, sizeof(HarmonicImproperGpu) * n_harm_imps, cudaMemcpyHostToDevice);
     if (n_pairs > 0) cudaMemcpy(h->d_pairs, h_pairs, sizeof(Pair14Gpu) * n_pairs, cudaMemcpyHostToDevice);
     if (n_lincs > 0) cudaMemcpy(h->d_lincs, h_lincs, sizeof(LincsGpu) * n_lincs, cudaMemcpyHostToDevice);
 
@@ -2554,7 +2800,7 @@ static void enqueue_fast_step(
         cudaMemsetAsync(h->d_cell_count, 0, sizeof(int) * h->n_cells, snb);
         cudaMemsetAsync(h->d_cl_orig, -1, sizeof(int32_t) * static_cast<size_t>(h->max_clusters) * 8, snb);
         k_count_cells_f32<<<ab, 256, 0, snb>>>(h->d_pos_f32, n, cell_f, h->cx, h->cy, h->cz, h->d_cell_count, h->d_atom_cell);
-        k_prefix_cols_to_clusters<<<1, 1, 0, snb>>>(h->d_cell_count, h->n_cols, h->cz, h->d_cell_cl_start, h->d_cell_cl_count, h->d_cell_write_pos, h->d_n_clusters);
+        k_prefix_cols_to_clusters<<<1, 256, 0, snb>>>(h->d_cell_count, h->n_cols, h->cz, h->d_cell_cl_start, h->d_cell_cl_count, h->d_cell_write_pos, h->d_n_clusters);
         k_scatter_clusters<<<ab, 256, 0, snb>>>(h->d_atom_cell, n, h->cz, h->d_cell_write_pos, h->d_cl_orig, h->d_cl_cell);
         k_pack_clusters_bb<<<cl_blocks, 256, 0, snb>>>(
             h->d_pos_f32, h->d_atype, h->d_cl_orig, h->d_n_clusters,
@@ -2563,9 +2809,10 @@ static void enqueue_fast_step(
         );
         double hx_cur = 0.0, hy_cur = 0.0, hz_cur = 0.0;
         host_perp_heights(h->cell, hx_cur, hy_cur, hz_cur);
-        float rl = static_cast<float>(h->rc + 0.12);
-        int rx_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (hx_cur / h->cx))));
-        int ry_cur = std::max(1, static_cast<int>(ceil((h->rc + 0.12) / (hy_cur / h->cy))));
+        double skin_cur = std::min(0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10));
+        float rl = static_cast<float>(h->rc + skin_cur);
+        int rx_cur = std::max(1, static_cast<int>(ceil((h->rc + skin_cur) / (hx_cur / h->cx))));
+        int ry_cur = std::max(1, static_cast<int>(ceil((h->rc + skin_cur) / (hy_cur / h->cy))));
         k_build_cluster_nblist<<<cl_blocks, 256, 0, snb>>>(
             h->d_n_clusters, h->d_cl_orig, h->d_cl_cell, h->d_cl_bb_min, h->d_cl_bb_max,
             h->d_cl_orig_mm, h->d_cl_pad_mask,
@@ -2579,44 +2826,34 @@ static void enqueue_fast_step(
         );
     }
     mark(1, snb);
+    cudaMemsetAsync(h->d_forces_f32, 0, sizeof(float) * 3 * n, snb);
     int nb_blocks = (h->max_clusters + kWarpsPerBlock - 1) / kWarpsPerBlock;
     float rc_f = static_cast<float>(h->rc);
     float rsw_f = static_cast<float>(h->lj_rswitch);
     float beta_f = static_cast<float>(h->beta);
     float tab_scale = static_cast<float>(kEwaldTabSize - 2) / rc_f;
     int has_ewald = 1;
-    if (calc_ener_vir && !is_triclinic) {
-        k_nb_cluster_8x8_f32<true, false><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
-            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
-            h->d_lj_table, h->d_lj_fsw_table, h->n_types, h->d_ewald_tab,
-            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            cell_f, rc_f * rc_f, rsw_f, tab_scale, has_ewald,
-            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
-        );
-    } else if (calc_ener_vir && is_triclinic) {
-        k_nb_cluster_8x8_f32<true, true><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
-            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
-            h->d_lj_table, h->d_lj_fsw_table, h->n_types, h->d_ewald_tab,
-            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            cell_f, rc_f * rc_f, rsw_f, tab_scale, has_ewald,
-            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
-        );
-    } else if (!calc_ener_vir && !is_triclinic) {
-        k_nb_cluster_8x8_f32<false, false><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
-            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
-            h->d_lj_table, h->d_lj_fsw_table, h->n_types, h->d_ewald_tab,
-            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            cell_f, rc_f * rc_f, rsw_f, tab_scale, has_ewald,
-            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
-        );
+    bool has_fsw = (rsw_f > 0.0f);
+    auto launch_nb = [&](auto c_tag, auto t_tag, auto f_tag) {
+        k_nb_cluster_8x8_f32<decltype(c_tag)::value, decltype(t_tag)::value, decltype(f_tag)::value>
+            <<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
+                h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
+                h->d_lj_table, h->d_lj_fsw_table, h->n_types, h->d_ewald_tab,
+                h->d_cj_count, h->d_cj_list, h->d_cj_excl,
+                cell_f, rc_f * rc_f, rsw_f, tab_scale, has_ewald,
+                h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
+            );
+    };
+    if (calc_ener_vir) {
+        if (!is_triclinic && !has_fsw)      launch_nb(std::true_type{}, std::false_type{}, std::false_type{});
+        else if (!is_triclinic && has_fsw)  launch_nb(std::true_type{}, std::false_type{}, std::true_type{});
+        else if (is_triclinic && !has_fsw)  launch_nb(std::true_type{}, std::true_type{},  std::false_type{});
+        else                                launch_nb(std::true_type{}, std::true_type{},  std::true_type{});
     } else {
-        k_nb_cluster_8x8_f32<false, true><<<nb_blocks, kWarpsPerBlock * 32, 0, snb>>>(
-            h->d_n_clusters, h->d_cl_orig, h->d_cl_pos, h->d_cl_atype,
-            h->d_lj_table, h->d_lj_fsw_table, h->n_types, h->d_ewald_tab,
-            h->d_cj_count, h->d_cj_list, h->d_cj_excl,
-            cell_f, rc_f * rc_f, rsw_f, tab_scale, has_ewald,
-            h->d_forces_f32, &h->d_energies[3], &h->d_energies[5], d_vir6, h->d_err
-        );
+        if (!is_triclinic && !has_fsw)      launch_nb(std::false_type{}, std::false_type{}, std::false_type{});
+        else if (!is_triclinic && has_fsw)  launch_nb(std::false_type{}, std::false_type{}, std::true_type{});
+        else if (is_triclinic && !has_fsw)  launch_nb(std::false_type{}, std::true_type{},  std::false_type{});
+        else                                launch_nb(std::false_type{}, std::true_type{},  std::true_type{});
     }
     mark(2, snb);
     mark(3, snb);
@@ -2630,6 +2867,8 @@ static void enqueue_fast_step(
         if (h->n_angles > 0) k_res_angles_f32<true><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, cell_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
         mark(6, snb);
         if (h->n_dihs > 0) k_res_dihedrals_f32<true><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_rb_dihs > 0) k_res_rb_dihedrals_f32<true><<<(h->n_rb_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_rb_dihs, h->n_rb_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_harm_imps > 0) k_res_harm_impropers_f32<true><<<(h->n_harm_imps + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_harm_imps, h->n_harm_imps, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
         mark(7, snb);
     } else {
         k_excl_f32<false><<<ab, 256, 0, snb>>>(h->d_pos_f32, n, h->d_excl_u_off, h->d_excl_u_idx, cell_f, beta_f, h->d_forces_f32, &h->d_energies[6], d_vir6, h->d_err);
@@ -2640,6 +2879,8 @@ static void enqueue_fast_step(
         if (h->n_angles > 0) k_res_angles_f32<false><<<(h->n_angles + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_angles, h->n_angles, cell_f, h->d_forces_f32, &h->d_energies[1], d_vir6);
         mark(6, snb);
         if (h->n_dihs > 0) k_res_dihedrals_f32<false><<<(h->n_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_dihs, h->n_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_rb_dihs > 0) k_res_rb_dihedrals_f32<false><<<(h->n_rb_dihs + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_rb_dihs, h->n_rb_dihs, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
+        if (h->n_harm_imps > 0) k_res_harm_impropers_f32<false><<<(h->n_harm_imps + 255) / 256, 256, 0, snb>>>(h->d_pos, h->d_harm_imps, h->n_harm_imps, cell_f, h->d_forces_f32, &h->d_energies[2], d_vir6);
         mark(7, snb);
     }
 
@@ -2838,6 +3079,8 @@ int dynamol_cuda_resident_eval_and_step(
     if (h->n_bonds > 0) k_res_bonds<<<(h->n_bonds + 255) / 256, 256>>>(h->d_pos, h->d_bonds, h->n_bonds, h->cell, h->d_forces, &h->d_energies[0], d_vir6);
     if (h->n_angles > 0) k_res_angles<<<(h->n_angles + 255) / 256, 256>>>(h->d_pos, h->d_angles, h->n_angles, h->cell, h->d_forces, &h->d_energies[1], d_vir6);
     if (h->n_dihs > 0) k_res_dihedrals<<<(h->n_dihs + 255) / 256, 256>>>(h->d_pos, h->d_dihs, h->n_dihs, h->cell, h->d_forces, &h->d_energies[2], d_vir6);
+    if (h->n_rb_dihs > 0) k_res_rb_dihedrals<<<(h->n_rb_dihs + 255) / 256, 256>>>(h->d_pos, h->d_rb_dihs, h->n_rb_dihs, h->cell, h->d_forces, &h->d_energies[2], d_vir6);
+    if (h->n_harm_imps > 0) k_res_harm_impropers<<<(h->n_harm_imps + 255) / 256, 256>>>(h->d_pos, h->d_harm_imps, h->n_harm_imps, h->cell, h->d_forces, &h->d_energies[2], d_vir6);
     if (h->beta > 0.0) {
         CellMat ecell = h->cell;
         ecell.cz *= h->ewald_zfac;
@@ -2941,7 +3184,7 @@ int dynamol_cuda_resident_get_state(void* ptr, double* h_pos_out, double* h_vel_
 }
 
 int dynamol_cuda_resident_apply_thermo_baro(
-    void* ptr, double v_scale, double mu_xy, double mu_z
+    void* ptr, double v_scale, double mu_xy, double mu_z, int scale_vel
 ) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     if (v_scale == 1.0 && mu_xy == 1.0 && mu_z == 1.0) {
@@ -2949,9 +3192,11 @@ int dynamol_cuda_resident_apply_thermo_baro(
     }
     int n = h->n_atoms;
     int ab = (n + 255) / 256;
+    double v_scale_xy = scale_vel ? (v_scale / mu_xy) : v_scale;
+    double v_scale_z  = scale_vel ? (v_scale / mu_z)  : v_scale;
     if (h->fast_mode) {
         k_res_apply_thermo_baro<<<ab, 256, 0, h->stream_nb>>>(
-            h->d_pos, h->d_vel, n, v_scale, mu_xy, mu_z
+            h->d_pos, h->d_vel, n, v_scale_xy, v_scale_z, mu_xy, mu_z
         );
         if (mu_xy != 1.0 || mu_z != 1.0) {
             h->cell.ax *= mu_xy;
@@ -2967,7 +3212,7 @@ int dynamol_cuda_resident_apply_thermo_baro(
         return static_cast<int>(cudaStreamSynchronize(h->stream_nb));
     } else {
         k_res_apply_thermo_baro<<<ab, 256>>>(
-            h->d_pos, h->d_vel, n, v_scale, mu_xy, mu_z
+            h->d_pos, h->d_vel, n, v_scale_xy, v_scale_z, mu_xy, mu_z
         );
         if (mu_xy != 1.0 || mu_z != 1.0) {
             h->cell.ax *= mu_xy;
@@ -2985,7 +3230,7 @@ int dynamol_cuda_resident_apply_thermo_baro(
 }
 
 int dynamol_cuda_resident_apply_thermo_baro_aniso(
-    void* ptr, double v_scale, const double* mat6
+    void* ptr, double v_scale, const double* mat6, int scale_vel
 ) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     double m00 = mat6[0], m11 = mat6[1], m22 = mat6[2];
@@ -2993,6 +3238,16 @@ int dynamol_cuda_resident_apply_thermo_baro_aniso(
     bool has_box = (m00 != 1.0 || m11 != 1.0 || m22 != 1.0 || m01 != 0.0 || m02 != 0.0 || m12 != 0.0);
     if (v_scale == 1.0 && !has_box) {
         return 0;
+    }
+    double w00 = v_scale, w11 = v_scale, w22 = v_scale, w01 = 0.0, w02 = 0.0, w12 = 0.0;
+    if (scale_vel && has_box) {
+        double i00 = 1.0 / m00, i11 = 1.0 / m11, i22 = 1.0 / m22;
+        w00 = v_scale * i00;
+        w11 = v_scale * i11;
+        w22 = v_scale * i22;
+        w01 = v_scale * (-m01 * i00 * i11);
+        w12 = v_scale * (-m12 * i11 * i22);
+        w02 = v_scale * ((m01 * m12 - m02 * m11) * i00 * i11 * i22);
     }
     int n = h->n_atoms;
     int ab = (n + 255) / 256;
@@ -3037,13 +3292,13 @@ int dynamol_cuda_resident_apply_thermo_baro_aniso(
     };
     if (h->fast_mode) {
         k_res_apply_thermo_baro_aniso<<<ab, 256, 0, h->stream_nb>>>(
-            h->d_pos, h->d_vel, n, v_scale, m00, m11, m22, m01, m02, m12
+            h->d_pos, h->d_vel, n, w00, w11, w22, w01, w02, w12, m00, m11, m22, m01, m02, m12
         );
         update_cell();
         return static_cast<int>(cudaStreamSynchronize(h->stream_nb));
     } else {
         k_res_apply_thermo_baro_aniso<<<ab, 256>>>(
-            h->d_pos, h->d_vel, n, v_scale, m00, m11, m22, m01, m02, m12
+            h->d_pos, h->d_vel, n, w00, w11, w22, w01, w02, w12, m00, m11, m22, m01, m02, m12
         );
         update_cell();
         return static_cast<int>(cudaDeviceSynchronize());
@@ -3114,6 +3369,7 @@ void dynamol_cuda_resident_destroy(void* ptr) {
     cudaFree(h->d_wsig); cudaFree(h->d_weps);
     cudaFree(h->d_excl_off); cudaFree(h->d_excl_idx);
     cudaFree(h->d_bonds); cudaFree(h->d_angles); cudaFree(h->d_dihs);
+    cudaFree(h->d_rb_dihs); cudaFree(h->d_harm_imps);
     cudaFree(h->d_pairs); cudaFree(h->d_lincs);
     cudaFree(h->d_cell_head); cudaFree(h->d_cell_next); cudaFree(h->d_atom_cell);
     cudaFree(h->d_energies); cudaFree(h->d_com_p); cudaFree(h->d_err);
