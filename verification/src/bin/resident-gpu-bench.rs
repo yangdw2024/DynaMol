@@ -200,6 +200,9 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
             0.2,
             fast_mode,
             nstlist,
+            0,
+            true,
+            true,
         )?;
         Ok((eng, n, n_lincs))
     };

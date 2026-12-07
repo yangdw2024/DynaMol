@@ -13,6 +13,9 @@ use dynamol_cpu::engine::{BondedKind, BondedTerm, DispCorr, FullTopology, RunCon
 use dynamol_cpu::ensemble::{KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
 use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
+#[cfg(feature = "cuda")]
+use dynamol_cpu::lincs::{BondConstraint, LincsSystem};
+#[cfg(not(feature = "cuda"))]
 use dynamol_cpu::lincs::BondConstraint;
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
@@ -723,6 +726,24 @@ fn build_resident_gpu_engine(
         None => (false, 0.0, 0.0),
     };
 
+    let remove_com_mode: u8 = if cfg.temp_ref_k.is_some() {
+        if cfg.z_walls.is_some() { 2 } else { 1 }
+    } else {
+        0
+    };
+
+    let lj_shift = match cfg.lj_modifier {
+        Modifier::PotentialShift => true,
+        Modifier::Plain => false,
+        Modifier::ForceSwitch { .. } => {
+            return Err(
+                "GPU resident engine does not support LJ ForceSwitch modifier yet; use --device cpu or PotentialShift"
+                    .to_string(),
+            );
+        }
+    };
+    let coul_shift = cfg.spme.as_ref().is_none_or(|spme| spme.shift);
+
     ResidentGpuEngine::new(
         positions,
         velocities,
@@ -751,7 +772,38 @@ fn build_resident_gpu_engine(
         wall_r_linpot,
         fast_mode,
         nstlist.max(1),
+        remove_com_mode,
+        lj_shift,
+        coul_shift,
     )
+}
+
+#[cfg(feature = "cuda")]
+fn remove_com_velocity(velocities: &mut [dynamol_core::Vec3], masses: &[f64], com_mode: u8) {
+    if com_mode == 0 || velocities.is_empty() {
+        return;
+    }
+    let mut px = 0.0f64;
+    let mut py = 0.0f64;
+    let mut pz = 0.0f64;
+    let mut m_tot = 0.0f64;
+    for (v, &m) in velocities.iter().zip(masses) {
+        px += m * v[0];
+        py += m * v[1];
+        pz += m * v[2];
+        m_tot += m;
+    }
+    if m_tot <= 0.0 {
+        return;
+    }
+    let vcx = px / m_tot;
+    let vcy = py / m_tot;
+    let vcz = if com_mode == 1 { pz / m_tot } else { 0.0 };
+    for v in velocities.iter_mut() {
+        v[0] -= vcx;
+        v[1] -= vcy;
+        v[2] -= vcz;
+    }
 }
 
 fn write_final_gro(
@@ -888,7 +940,29 @@ fn run_md_cuda(
         bath_energy_kj = cpt.bath_energy_kj;
     }
 
+    let com_mode: u8 = if cfg.temp_ref_k.is_some() {
+        if cfg.z_walls.is_some() { 2 } else { 1 }
+    } else {
+        0
+    };
+    let com_dof = match com_mode {
+        1 => 3usize,
+        2 => 2usize,
+        _ => 0usize,
+    };
     let mut active_topo = topo.clone();
+    if cfg.use_lincs && !active_topo.constraints.is_empty() && resume_from.is_none() {
+        let lincs_init = LincsSystem::new(
+            active_topo.constraints.clone(),
+            &active_topo.masses,
+            cfg.lincs_order,
+            cfg.lincs_iter,
+        )?;
+        lincs_init.constrain_velocities(cell, &positions, &mut velocities)?;
+    }
+    if resume_from.is_none() {
+        remove_com_velocity(&mut velocities, &active_topo.masses, com_mode);
+    }
     let mut avg_c6 = if cfg.disp_corr == DispCorr::EnerPres {
         active_topo.avg_c6()
     } else {
@@ -960,20 +1034,21 @@ fn run_md_cuda(
         virial: vir0,
     };
 
-    let mut last_ke_diag = [0.0f64; 3];
+    let mut ke0_diag = [0.0f64; 3];
     for (v, &m) in velocities.iter().zip(&active_topo.masses) {
-        last_ke_diag[0] += 0.5 * m * v[0] * v[0];
-        last_ke_diag[1] += 0.5 * m * v[1] * v[1];
-        last_ke_diag[2] += 0.5 * m * v[2] * v[2];
+        ke0_diag[0] += 0.5 * m * v[0] * v[0];
+        ke0_diag[1] += 0.5 * m * v[1] * v[1];
+        ke0_diag[2] += 0.5 * m * v[2] * v[2];
     }
-    let mut last_ke: f64 = last_ke_diag[0] + last_ke_diag[1] + last_ke_diag[2];
-    let mut last_virial = vir0;
+    let ke0: f64 = ke0_diag[0] + ke0_diag[1] + ke0_diag[2];
     let mut dof = (3 * active_topo.masses.len())
-        .saturating_sub(if cfg.use_lincs {
-            active_topo.constraints.len()
-        } else {
-            0
-        })
+        .saturating_sub(
+            if cfg.use_lincs {
+                active_topo.constraints.len()
+            } else {
+                0
+            } + com_dof,
+        )
         .max(1);
 
     let mut trajectory = Vec::new();
@@ -1015,9 +1090,9 @@ fn run_md_cuda(
         step_offset,
         time_ps,
         e0.total_potential() + u_dc0,
-        last_ke,
-        last_ke_diag,
-        last_virial,
+        ke0,
+        ke0_diag,
+        vir0,
         dof,
         cell,
     );
@@ -1059,65 +1134,12 @@ fn run_md_cuda(
             }
         });
 
-        // Compute V-rescale factor on host from current kinetic energy & deterministic RNG
-        let v_scale = if let Some(t_ref) = cur_temp_ref {
-            if last_ke > 0.0 {
-                let nf = dof as f64;
-                let k_bar = 0.5 * nf * KB * t_ref;
-                let c = (-dt_eff / cfg.tau_t_ps).exp();
-                let r = rng.normal();
-                let sum_sq = if dof > 1 {
-                    2.0 * rng.gamma(0.5 * (nf - 1.0))
-                } else {
-                    0.0
-                };
-                let k_new = (last_ke
-                    + (1.0 - c) * ((k_bar / nf) * (r * r + sum_sq) - last_ke)
-                    + 2.0 * r * (c * (1.0 - c) * k_bar * last_ke / nf).sqrt())
-                .max(1e-30);
-                bath_energy_kj += last_ke - k_new;
-                (k_new / last_ke).sqrt()
-            } else {
-                1.0
-            }
-        } else {
-            1.0
-        };
-
-        // Compute exact full-virial C-rescale factor on host (matches CRescale::apply)
-        let (mu_xy, mu_z) = if let Some(p_ref) = cfg.pressure_bar {
-            let t_ref = cur_temp_ref.unwrap_or(300.0);
-            let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
-            let pref = (2.0 / vol) * KJ_MOL_NM3_TO_BAR;
-            let p_xx = pref * (last_ke_diag[0] - last_virial[0][0]);
-            let p_yy = pref * (last_ke_diag[1] - last_virial[1][1]);
-            let p_zz = pref * (last_ke_diag[2] - last_virial[2][2]);
-            let (p_inst, denom, scale_z) = match cfg.barostat_mode {
-                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0, true),
-                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0, false),
-            };
-            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
-            let drift = -(cfg.compressibility_bar_inv * dt_eff / (denom * cfg.tau_p_ps))
-                * (p_ref - p_inst);
-            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * dt_eff
-                / (vol * cfg.tau_p_ps))
-                .sqrt()
-                * rng.normal()
-                / denom;
-            let mu = (drift + noise).clamp(-0.05, 0.05).exp();
-            (mu, if scale_z { mu } else { 1.0 })
-        } else {
-            (1.0, 1.0)
-        };
-
         let (es, vram_s) = if chunk > 1 {
-            eng.run_burst(chunk as usize, cfg.dt_ps, v_scale, mu_xy, mu_z)?
+            eng.run_burst(chunk as usize, cfg.dt_ps, 1.0, 1.0, 1.0)?
         } else {
-            eng.eval_and_step(true, cfg.dt_ps, v_scale, mu_xy, mu_z)?
+            eng.eval_and_step(true, cfg.dt_ps, 1.0, 1.0, 1.0)?
         };
         peak_vram = peak_vram.max(vram_s);
-        last_ke = es.kinetic_kj;
-        last_ke_diag = es.ke_diag;
         let vol_prev = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
         let (u_dc_s, vir_dc_s) = dispersion_correction(
             active_topo.masses.len(),
@@ -1127,20 +1149,97 @@ fn run_md_cuda(
             cfg.lj_modifier,
             cfg.disp_corr,
         );
-        last_virial = es.virial;
-        last_virial[0][0] += vir_dc_s;
-        last_virial[1][1] += vir_dc_s;
-        last_virial[2][2] += vir_dc_s;
+        let mut cur_virial = es.virial;
+        cur_virial[0][0] += vir_dc_s;
+        cur_virial[1][1] += vir_dc_s;
+        cur_virial[2][2] += vir_dc_s;
+
+        // Instantaneous V-rescale factor from end-of-step kinetic energy & deterministic RNG
+        let v_scale = if let Some(t_ref) = cur_temp_ref {
+            if es.kinetic_kj > 0.0 {
+                let nf = dof as f64;
+                let k_bar = 0.5 * nf * KB * t_ref;
+                let c = (-dt_eff / cfg.tau_t_ps).exp();
+                let r = rng.normal();
+                let sum_sq = if dof > 1 {
+                    2.0 * rng.gamma(0.5 * (nf - 1.0))
+                } else {
+                    0.0
+                };
+                let k_new = (es.kinetic_kj
+                    + (1.0 - c) * ((k_bar / nf) * (r * r + sum_sq) - es.kinetic_kj)
+                    + 2.0 * r * (c * (1.0 - c) * k_bar * es.kinetic_kj / nf).sqrt())
+                .max(1e-30);
+                bath_energy_kj += es.kinetic_kj - k_new;
+                (k_new / es.kinetic_kj).sqrt()
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let v2 = v_scale * v_scale;
+        let ke_scaled = es.kinetic_kj * v2;
+        let ke_diag_scaled = [
+            es.ke_diag[0] * v2,
+            es.ke_diag[1] * v2,
+            es.ke_diag[2] * v2,
+        ];
+
+        // Instantaneous full-virial C-rescale factor from scaled kinetic tensor + instantaneous virial
+        let (mu_xy, mu_z) = if let Some(p_ref) = cfg.pressure_bar {
+            let t_ref = cur_temp_ref.unwrap_or(300.0);
+            let pref = (2.0 / vol_prev) * KJ_MOL_NM3_TO_BAR;
+            let p_xx = pref * (ke_diag_scaled[0] - cur_virial[0][0]);
+            let p_yy = pref * (ke_diag_scaled[1] - cur_virial[1][1]);
+            let p_zz = pref * (ke_diag_scaled[2] - cur_virial[2][2]);
+            let (p_inst, denom, scale_z) = match cfg.barostat_mode {
+                BarostatMode::Isotropic => ((p_xx + p_yy + p_zz) / 3.0, 3.0, true),
+                BarostatMode::SemiIsotropicXyOnly => (0.5 * (p_xx + p_yy), 2.0, false),
+            };
+            let kbt_bar_nm3 = KB * t_ref * KJ_MOL_NM3_TO_BAR;
+            let drift = -(cfg.compressibility_bar_inv * dt_eff / (denom * cfg.tau_p_ps))
+                * (p_ref - p_inst);
+            let noise = (2.0 * kbt_bar_nm3 * cfg.compressibility_bar_inv * dt_eff
+                / (vol_prev * cfg.tau_p_ps))
+                .sqrt()
+                * rng.normal()
+                / denom;
+            let mu = (drift + noise).clamp(-0.05, 0.05).exp();
+            (mu, if scale_z { mu } else { 1.0 })
+        } else {
+            (1.0, 1.0)
+        };
+
+        if (v_scale - 1.0).abs() > 0.0 || (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
+            eng.apply_thermo_baro(v_scale, mu_xy, mu_z)?;
+        }
+
+        time_ps += dt_eff;
+        let abs_step = step_offset + s_end;
+        let should_log = cfg.stride > 0 && (s_end.is_multiple_of(cfg.stride) || s_end == cfg.steps);
+        if should_log {
+            push_record(
+                &mut trajectory,
+                abs_step,
+                time_ps,
+                es.total_potential() + u_dc_s,
+                ke_scaled,
+                ke_diag_scaled,
+                cur_virial,
+                dof,
+                cell,
+            );
+        }
+
         if (mu_xy - 1.0).abs() > 0.0 || (mu_z - 1.0).abs() > 0.0 {
             cell.diagonal[0] *= mu_xy;
             cell.diagonal[1] *= mu_xy;
             cell.diagonal[2] *= mu_z;
             cell.tilt[0] *= mu_xy;
             cell.tilt[1] *= mu_xy;
-            cell.tilt[2] *= mu_z;
+            cell.tilt[2] *= mu_xy;
         }
-        time_ps += dt_eff;
-        let abs_step = step_offset + s_end;
 
         // Live mid-loop GPU M4 solvent evaporation + GPU hot-rebuild
         if let Some((ref mut dyn_state, evap_cfg, evap_every)) = evaporation
@@ -1168,19 +1267,14 @@ fn run_md_cuda(
                 positions = dyn_state.positions.clone();
                 velocities = dyn_state.velocities.clone();
                 dof = (3 * active_topo.masses.len())
-                    .saturating_sub(if cfg.use_lincs {
-                        active_topo.constraints.len()
-                    } else {
-                        0
-                    })
+                    .saturating_sub(
+                        if cfg.use_lincs {
+                            active_topo.constraints.len()
+                        } else {
+                            0
+                        } + com_dof,
+                    )
                     .max(1);
-                last_ke_diag = [0.0; 3];
-                for (v, &m) in velocities.iter().zip(&active_topo.masses) {
-                    last_ke_diag[0] += 0.5 * m * v[0] * v[0];
-                    last_ke_diag[1] += 0.5 * m * v[1] * v[1];
-                    last_ke_diag[2] += 0.5 * m * v[2] * v[2];
-                }
-                last_ke = last_ke_diag[0] + last_ke_diag[1] + last_ke_diag[2];
                 cur_topo_version = ev.to_version;
                 evaporation_events.push(ev);
                 // Hot-rebuild GPU resident engine on surviving topology
@@ -1197,29 +1291,16 @@ fn run_md_cuda(
             }
         }
 
-        if cfg.stride > 0 && (s_end.is_multiple_of(cfg.stride) || s_end == cfg.steps) {
-            push_record(
-                &mut trajectory,
-                abs_step,
+        if should_log && record_frames {
+            let (fr_pos, _, fr_cell) = eng.get_state()?;
+            cell = fr_cell;
+            sampled_frames.push(SampledFrame {
+                topology_version: cur_topo_version,
+                step: abs_step,
                 time_ps,
-                es.total_potential() + u_dc_s,
-                last_ke,
-                last_ke_diag,
-                last_virial,
-                dof,
                 cell,
-            );
-            if record_frames {
-                let (fr_pos, _, fr_cell) = eng.get_state()?;
-                cell = fr_cell;
-                sampled_frames.push(SampledFrame {
-                    topology_version: cur_topo_version,
-                    step: abs_step,
-                    time_ps,
-                    cell,
-                    positions: fr_pos,
-                });
-            }
+                positions: fr_pos,
+            });
         }
         s = s_end + 1;
     }

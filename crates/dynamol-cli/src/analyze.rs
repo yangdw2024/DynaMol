@@ -11,8 +11,8 @@
 //! - Per-component unwrapped COM Mean Square Displacement MSD(t) & Einstein self-diffusion D
 //! - Origin / DoubaoPlot / Matplotlib ready CSV export via `--csv-dir`
 
-use dynamol_cpu::spme::SpmeParams;
-use dynamol_io::traj::read_trajectory;
+use dynamol_cpu::spme::{SpmeParams, erfc_f64};
+use dynamol_io::traj::read_trajectory_strided;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
@@ -21,16 +21,6 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 const K_FELEC: f64 = 138.935457644382;
-
-fn erfc_approx(x: f64) -> f64 {
-    let ax = x.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * ax);
-    let poly = t
-        * (0.254829592
-            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    let res = poly * (-ax * ax).exp();
-    if x >= 0.0 { res } else { 2.0 - res }
-}
 
 struct MolSpan {
     template: String,
@@ -402,7 +392,7 @@ fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol analyze <traj.dmtj> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--top <system.top>] [--csv-dir <dir>]"
+            "usage: dynamol analyze <traj.dmtj|traj.xtc> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--frame-stride 1] [--max-frames N] [--top <system.top>] [--csv-dir <dir>]"
                 .into(),
         );
     }
@@ -415,6 +405,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut ie_cutoff = 1.0f64;
     let mut fvr_spacing = 0.10f64;
     let mut fvr_probe_nm = 0.0f64;
+    let mut frame_stride = 1usize;
+    let mut max_frames: Option<usize> = None;
     let mut top_path: Option<PathBuf> = None;
     let mut csv_dir: Option<PathBuf> = None;
     let mut i = 1;
@@ -457,6 +449,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 fvr_probe_nm = next(i)?.parse().map_err(|_| "bad --fvr-probe-nm")?;
                 i += 2;
             }
+            "--frame-stride" => {
+                frame_stride = next(i)?.parse().map_err(|_| "bad --frame-stride")?;
+                i += 2;
+            }
+            "--max-frames" => {
+                max_frames = Some(next(i)?.parse().map_err(|_| "bad --max-frames")?);
+                i += 2;
+            }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
                 i += 2;
@@ -469,7 +469,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let frames = read_trajectory(&path)?;
+    let frames = read_trajectory_strided(&path, frame_stride, max_frames)?;
     if frames.is_empty() {
         return Err("trajectory contains zero frames".into());
     }
@@ -587,7 +587,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     .beta()
     .unwrap_or(3.12341327);
-    let ie_coul_shift = erfc_approx(ie_beta * ie_cutoff) / ie_cutoff;
+    let ie_coul_shift = erfc_f64(ie_beta * ie_cutoff) / ie_cutoff;
 
     let mut z_counts = vec![0.0f64; z_bins];
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
@@ -620,6 +620,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let dz = last_lz / (z_bins as f64);
 
     for f in &frames {
+        if f.cell.tilt.iter().any(|&v| v.abs() > 1e-6) {
+            return Err(format!(
+                "dynamol analyze currently requires orthogonal cells (non-zero triclinic tilt {:?} at step {})",
+                f.cell.tilt, f.step
+            ));
+        }
         let [lx, ly, lz] = f.cell.diagonal;
         let vol = lx * ly * lz;
         let n = f.positions.len();
@@ -698,7 +704,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
                 let qq = K_FELEC * atom_charges[a] * atom_charges[b];
                 let e_coul = if qq != 0.0 {
-                    qq * (erfc_approx(ie_beta * r) / r - ie_coul_shift)
+                    qq * (erfc_f64(ie_beta * r) / r - ie_coul_shift)
                 } else {
                     0.0
                 };

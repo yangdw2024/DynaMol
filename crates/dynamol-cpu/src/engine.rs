@@ -483,6 +483,14 @@ pub fn run_md(
 ) -> Result<RunSummary, String> {
     let mut active_topo = topo.clone();
     let (mut step, mut time_ps, mut rng, init_bath) = if let Some(cpt) = resume_cpt {
+        if cpt.positions.len() != positions.len() || cpt.velocities.len() != velocities.len() {
+            return Err(format!(
+                "checkpoint atom count mismatch: expected {}, got pos={} vel={}",
+                positions.len(),
+                cpt.positions.len(),
+                cpt.velocities.len()
+            ));
+        }
         cell = cpt.cell;
         positions = cpt.positions.clone();
         velocities = cpt.velocities.clone();
@@ -491,6 +499,42 @@ pub fn run_md(
         (0u64, 0.0f64, RngState::from_seed(cfg.rng_seed), 0.0f64)
     };
     let mut topo_ver = evap_runtime.as_ref().map_or(0, |(ds, _, _)| ds.topology_version);
+
+    let com_mode: u8 = if cfg.temp_ref_k.is_some() {
+        if cfg.z_walls.is_some() { 2 } else { 1 }
+    } else {
+        0
+    };
+    let com_dof = match com_mode {
+        1 => 3usize,
+        2 => 2usize,
+        _ => 0usize,
+    };
+    let remove_com = |vels: &mut [Vec3], masses: &[f64]| {
+        if com_mode == 0 || vels.is_empty() {
+            return;
+        }
+        let mut px = 0.0;
+        let mut py = 0.0;
+        let mut pz = 0.0;
+        let mut m_tot = 0.0;
+        for (v, &m) in vels.iter().zip(masses) {
+            px += m * v[0];
+            py += m * v[1];
+            pz += m * v[2];
+            m_tot += m;
+        }
+        if m_tot > 0.0 {
+            let vcx = px / m_tot;
+            let vcy = py / m_tot;
+            let vcz = if com_mode == 1 { pz / m_tot } else { 0.0 };
+            for v in vels.iter_mut() {
+                v[0] -= vcx;
+                v[1] -= vcy;
+                v[2] -= vcz;
+            }
+        }
+    };
 
     let mut lincs = LincsSystem::new(
         if cfg.use_lincs {
@@ -502,7 +546,15 @@ pub fn run_md(
         cfg.lincs_order,
         cfg.lincs_iter,
     )?;
-    let mut dof = (3 * positions.len()).saturating_sub(lincs.dof_removed()).max(1);
+    if resume_cpt.is_none() {
+        if cfg.use_lincs {
+            lincs.constrain_velocities(cell, &positions, &mut velocities)?;
+        }
+        remove_com(&mut velocities, &active_topo.masses);
+    }
+    let mut dof = (3 * positions.len())
+        .saturating_sub(lincs.dof_removed() + com_dof)
+        .max(1);
 
     let mut thermo = match cfg.temp_ref_k {
         Some(t_ref) => {
@@ -556,7 +608,7 @@ pub fn run_md(
         });
     } else {
         for s in 1..=cfg.steps {
-            let (e_kin, vir_constr) = leapfrog_step(
+            let (mut e_kin, vir_constr) = leapfrog_step(
                 cell,
                 &mut positions,
                 &mut velocities,
@@ -570,6 +622,11 @@ pub fn run_md(
 
             if let Some(ref mut vr) = thermo {
                 vr.apply(&mut velocities, &active_topo.masses, cfg.dt_ps, &mut rng);
+                e_kin = ke_of(&velocities, &active_topo.masses);
+            }
+            if com_mode > 0 && s.is_multiple_of(10) {
+                remove_com(&mut velocities, &active_topo.masses);
+                e_kin = ke_of(&velocities, &active_topo.masses);
             }
             let p_tensor =
                 CRescale::pressure_tensor_bar(cell, &velocities, &active_topo.masses, total_vir);
@@ -612,7 +669,7 @@ pub fn run_md(
                         cfg.lincs_iter,
                     )?;
                     dof = (3 * positions.len())
-                        .saturating_sub(lincs.dof_removed())
+                        .saturating_sub(lincs.dof_removed() + com_dof)
                         .max(1);
                     if let Some(ref mut vr) = thermo {
                         vr.dof = dof;

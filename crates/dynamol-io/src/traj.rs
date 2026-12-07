@@ -118,13 +118,29 @@ impl TrajWriter {
 }
 
 pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
+    read_trajectory_strided(path, 1, None)
+}
+
+pub fn read_trajectory_strided(
+    path: &Path,
+    stride: usize,
+    max_frames: Option<usize>,
+) -> Result<Vec<TrajFrame>, String> {
+    if stride == 0 {
+        return Err("frame stride must be >= 1".into());
+    }
     let f = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut r = BufReader::new(f);
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic)
         .map_err(|e| format!("truncated magic: {e}"))?;
+    let magic_be = i32::from_be_bytes(magic);
+    if magic_be == crate::xtc::XTC_MAGIC_1995 || magic_be == crate::xtc::XTC_MAGIC_2023 {
+        drop(r);
+        return crate::xtc::read_xtc_strided(path, stride, max_frames);
+    }
     if &magic != MAGIC {
-        return Err("invalid DMTJ trajectory magic".into());
+        return Err("invalid trajectory magic (expected DMTJ or GROMACS XTC 1995/2023)".into());
     }
     let mut u32_buf = [0u8; 4];
     r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
@@ -135,7 +151,11 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
 
     let mut frames = Vec::new();
     let mut u64_buf = [0u8; 8];
+    let mut frame_idx = 0usize;
     loop {
+        if max_frames.is_some_and(|m| frames.len() >= m) {
+            break;
+        }
         match r.read_exact(&mut u64_buf) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -158,7 +178,12 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
         };
         r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
         let n = u32::from_le_bytes(u32_buf) as usize;
-        let mut positions = Vec::with_capacity(n);
+        let keep = frame_idx.is_multiple_of(stride);
+        let mut positions = if keep {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
         if ver == FORMAT_V2_QUANT16 {
             let mut min_c = [0.0f64; 3];
             let mut span = [0.0f64; 3];
@@ -174,10 +199,14 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
                 let mut p = [0.0f64; 3];
                 for a in 0..3 {
                     r.read_exact(&mut u16_buf).map_err(|e| e.to_string())?;
-                    let q = u16::from_le_bytes(u16_buf) as f64;
-                    p[a] = min_c[a] + (q / 65535.0) * span[a];
+                    if keep {
+                        let q = u16::from_le_bytes(u16_buf) as f64;
+                        p[a] = min_c[a] + (q / 65535.0) * span[a];
+                    }
                 }
-                positions.push(p);
+                if keep {
+                    positions.push(p);
+                }
             }
         } else {
             let mut f32_buf = [0u8; 4];
@@ -185,18 +214,25 @@ pub fn read_trajectory(path: &Path) -> Result<Vec<TrajFrame>, String> {
                 let mut p = [0.0f64; 3];
                 for coord in &mut p {
                     r.read_exact(&mut f32_buf).map_err(|e| e.to_string())?;
-                    *coord = f32::from_le_bytes(f32_buf) as f64;
+                    if keep {
+                        *coord = f32::from_le_bytes(f32_buf) as f64;
+                    }
                 }
-                positions.push(p);
+                if keep {
+                    positions.push(p);
+                }
             }
         }
-        frames.push(TrajFrame {
-            topology_version,
-            step,
-            time_ps,
-            cell,
-            positions,
-        });
+        if keep {
+            frames.push(TrajFrame {
+                topology_version,
+                step,
+                time_ps,
+                cell,
+                positions,
+            });
+        }
+        frame_idx += 1;
     }
     Ok(frames)
 }

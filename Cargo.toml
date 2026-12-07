@@ -11,6 +11,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
+license = "MIT"
+description = "Clean-room Rust + CUDA classical molecular dynamics engine for OPV thin-film equilibration and evaporation"
+repository = "https://github.com/yangdw2026/DynaMol"
+keywords = ["molecular-dynamics", "cuda", "chemistry", "opv", "simulation"]
+categories = ["science", "simulation"]
 publish = false

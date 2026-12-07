@@ -98,7 +98,17 @@ unsafe extern "C" {
         wall_r_linpot: f64,
         fast_mode: i32,
         nstlist: i32,
+        remove_com_mode: i32,
+        lj_shift: i32,
+        coul_shift: i32,
     ) -> *mut c_void;
+
+    fn dynamol_cuda_resident_apply_thermo_baro(
+        ptr: *mut c_void,
+        v_scale: f64,
+        mu_xy: f64,
+        mu_z: f64,
+    ) -> i32;
 
     fn dynamol_cuda_resident_eval_and_step(
         ptr: *mut c_void,
@@ -183,12 +193,43 @@ impl ResidentGpuEngine {
         wall_r_linpot: f64,
         fast_mode: bool,
         nstlist: usize,
+        remove_com_mode: u8,
+        lj_shift: bool,
+        coul_shift: bool,
     ) -> Result<Self, String> {
         let n = positions.len();
+        if n == 0 {
+            return Err("ResidentGpuEngine requires at least 1 atom".into());
+        }
+        if velocities.len() != n
+            || masses.len() != n
+            || charges.len() != n
+            || atom_types.len() != n
+            || wall_sig.len() != n
+            || wall_eps.len() != n
+            || excl_off.len() != n + 1
+        {
+            return Err("ResidentGpuEngine per-atom slice length mismatch".into());
+        }
+        if type_sig.is_empty() || type_sig.len() != type_eps.len() {
+            return Err("ResidentGpuEngine atom type parameter length mismatch".into());
+        }
+        if cell.diagonal.iter().any(|&d| !d.is_finite() || d <= 0.0) {
+            return Err("ResidentGpuEngine requires positive finite box lengths".into());
+        }
+        if cell.tilt.iter().any(|&t| !t.is_finite() || t.abs() > 1e-12) {
+            return Err(format!(
+                "ResidentGpuEngine requires orthogonal box (non-zero triclinic tilt {:?}); use --device cpu for triclinic cells",
+                cell.tilt
+            ));
+        }
         let mut pos_flat = Vec::with_capacity(n * 3);
         let mut vel_flat = Vec::with_capacity(n * 3);
         let mut inv_m = Vec::with_capacity(n);
         for i in 0..n {
+            if !masses[i].is_finite() || masses[i] <= 0.0 {
+                return Err(format!("ResidentGpuEngine invalid mass at atom {i}"));
+            }
             pos_flat.extend_from_slice(&positions[i]);
             vel_flat.extend_from_slice(&velocities[i]);
             inv_m.push(1.0 / masses[i]);
@@ -240,6 +281,9 @@ impl ResidentGpuEngine {
                 wall_r_linpot,
                 i32::from(fast_mode),
                 nstlist as i32,
+                i32::from(remove_com_mode),
+                i32::from(lj_shift),
+                i32::from(coul_shift),
             )
         };
         if ptr.is_null() {
@@ -409,6 +453,16 @@ impl ResidentGpuEngine {
             vel_flat.as_chunks::<3>().0.to_vec(),
             cell,
         ))
+    }
+
+    pub fn apply_thermo_baro(&mut self, v_scale: f64, mu_xy: f64, mu_z: f64) -> Result<(), String> {
+        let st = unsafe {
+            dynamol_cuda_resident_apply_thermo_baro(self.ptr, v_scale, mu_xy, mu_z)
+        };
+        if st != 0 {
+            return Err(format!("CUDA apply_thermo_baro failed with status {st}"));
+        }
+        Ok(())
     }
 
     pub fn minimize_step(&mut self, step_nm: f64, max_disp_nm: f64) -> Result<(), String> {

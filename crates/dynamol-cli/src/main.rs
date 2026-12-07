@@ -22,8 +22,8 @@ CORE SUBCOMMANDS:
   run             Run full-force-field MD on CPU (f64) or CUDA (--device cuda --fast|--deterministic)
   resume          Resume MD bit-exactly from a checksummed atomic checkpoint (--checkpoint-in)
   workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
-  analyze         Compute OPV observables (rho(z), selective pi-pi RDF, MSD/D, P2 orientation, interface/bulk)
-  export          Export topology-versioned .dmtj trajectories to .gro / .pdb for MolNova / VMD
+  analyze         Compute OPV observables from .dmtj or .xtc (IE, FVR, rho(z), selective pi-pi RDF, MSD/D, P2)
+  export          Export .dmtj or GROMACS .xtc trajectories to .gro / .pdb for MolNova / VMD
   inspect         Validate and summarize GROMACS .gro + .top/.itp molecular topologies
 
 DIAGNOSTIC & BENCHMARK SUBCOMMANDS:

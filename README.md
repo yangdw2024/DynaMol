@@ -2,7 +2,7 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.5 52+ ns/day Dense-Bulk GPU, `DispCorr=EnerPres` & Multi-Isomer OPV Screening)
+## Core Capabilities (v1.0.0 — Pure-Rust XTC Interop, 200 ps GPU NPT & Dense-Bulk OPV Suite)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
   - Triclinic PBC, multi-type LJ (Lorentz–Berthelot; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned energy & virial), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`LJ-14` & `Coulomb-14`).
@@ -13,10 +13,10 @@
   - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
 - **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
   - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
-  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` zero-atomic full-list 8×8 2D-column Z-sorted spatial cluster tiling + L1-cached 2048-pt Ewald table + register-only heavy-atom star GPU LINCS + high-priority modulo-free `CUFFT_R2C/C2R` SPME + `nstcouple` pipelined bursts, or `--deterministic` pure `f64`) with `DispCorr = EnerPres`, `3dc`, dual 9-3 Z-walls, GPU steepest-descent minimization, exact full-virial GPU V-rescale & 3D isotropic / 2D semi-isotropic C-rescale, linear temperature annealing, and live mid-loop M4 evaporation + hot-rebuild (verified on real `PM6:HDO:BT1` with `DispCorr=EnerPres` against `gmx_d` to `1.03e-6 kJ/mol` f64 / `8.98e-4` fast Force RMSD, reaching **`52.42 ns/day @ 2 fs` end-to-end / `61.5 ns/day` pure GPU** on dense 83,930-atom dry bulk within **`1.31 GiB`** VRAM).
+  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` zero-atomic full-list 8×8 2D-column Z-sorted spatial cluster tiling + L1-cached 2048-pt Ewald table + register-only heavy-atom star GPU LINCS with constraint virial & symplectic `b_old` projection + linear COM drift removal + high-priority modulo-free `CUFFT_R2C/C2R` SPME + `nstcouple` pipelined bursts, or `--deterministic` pure `f64`) with `DispCorr = EnerPres`, `3dc`, dual 9-3 Z-walls, GPU steepest-descent minimization, instantaneous full-virial GPU V-rescale & 3D isotropic / 2D semi-isotropic C-rescale, linear temperature annealing, and live mid-loop M4 evaporation + hot-rebuild (verified on `PM6:HDO:BT1` with `DispCorr=EnerPres` against `gmx_d` to `1.03e-6 kJ/mol` f64 / `8.98e-4` fast Force RMSD, **`52.42 ns/day @ 2 fs`** on dense 83,930-atom dry bulk within **`1.31 GiB`** VRAM, and **`350+ ns/day`** with `<T> = 300.11 K` / `<P> = -2.47 ± 4.18 bar` / `3.01e-17 nm/ps` COM drift / `3.21e-5 nm` LINCS residual over 100,000-step 200 ps NPT).
 - **Workflow Orchestrator, Compressed Trajectories & Scientific Export (`dynamol-io`, `dynamol-cli`)**:
   - `dynamol workflow <plan.json> [--resume]`: declarative multi-stage MD pipelines (`minimize → NVT → isotropic/semi-isotropic NPT → M4 evaporation → multi-segment thermal annealing`) with per-stage atomic checkpoints, crash resume, runnable JSON templates in `examples/`, and JSON/Markdown reports.
-  - Topology-versioned `.dmtj` v1 & quantized v2 compressed trajectories (`--traj-compressed`, 50% smaller, 4× finer than XTC), `dynamol export` (multi-version `.gro` / `.pdb` for MolNova / VMD), `dynamol analyze --top --rdf-atom-types ca,cc,cd [--rdf-residues ...] --ie-cutoff 1.0 --fvr-spacing 0.10 --csv-dir` (O(N) spatial cell list: per-template $\rho_i(z)$, selective intermolecular aromatic/residue $\pi$-$\pi$ RDF, inter-template nonbonded Interaction Energy `E_LJ/E_Coul/E_total`, 3D Bondi Free Volume Fraction `FVR`, unwrapped COM MSD/$D$, Herman's $P_2$, and interface vs. bulk time series), plus automated 300-DPI multi-panel & multi-isomer screening plotters (`verification/plot_opv_morphology.py`, `verification/plot_opv_screening.py`).
+  - Topology-versioned `.dmtj` v1 & quantized v2 compressed trajectories (`--traj-compressed`, 50% smaller, 4× finer than XTC), **pure-Rust GROMACS `.xtc` native trajectory reader** (`dynamol-io::xtc`, XDR + 1995/2023 compressed & seek-strided decoding verified to `0.0 nm` diff vs `gmx_d`), `dynamol export` (multi-version `.gro` / `.pdb` for MolNova / VMD from `.dmtj` or `.xtc`), `dynamol analyze --top --rdf-atom-types ca,cc,cd [--rdf-residues ...] --ie-cutoff 1.0 --fvr-spacing 0.10 --frame-stride 10 --csv-dir` (O(N) spatial cell list: per-template $\rho_i(z)$, selective intermolecular aromatic/residue $\pi$-$\pi$ RDF, inter-template nonbonded Interaction Energy `E_LJ/E_Coul/E_total`, 3D Bondi Free Volume Fraction `FVR`, unwrapped COM MSD/$D$, Herman's $P_2$, and interface vs. bulk time series), plus automated 300-DPI multi-panel & multi-isomer screening plotters (`verification/plot_opv_morphology.py`, `verification/plot_opv_screening.py`).
 
 ## Quickstart
 
@@ -50,11 +50,13 @@ cargo run --release -p dynamol-cli --features cuda -- run \
 # Run a declarative multi-stage OPV workflow (see examples/workflow_binary_opv.json & examples/workflow_ternary_opv.json)
 cargo run --release -p dynamol-cli --features cuda -- workflow examples/workflow_binary_opv.json --resume
 
-# Export multi-version binary trajectory to .gro / .pdb for MolNova or VMD
+# Export multi-version binary trajectory (.dmtj or .xtc) to .gro / .pdb for MolNova or VMD
 cargo run --release -p dynamol-cli -- export evap.dmtj --out vis_film --format pdb --gro frame.gro --top system.top
+cargo run --release -p dynamol-cli -- export trajectory.xtc --out vis_xtc --format gro --gro frame.gro --top system.top --frame-stride 10 --max-frames 50
 
-# Analyze binary trajectory (selective aromatic pi-pi RDF, MSD/D, P2, interface/bulk) & export Origin / DoubaoPlot CSV tables
+# Analyze binary trajectory (.dmtj or native GROMACS .xtc) & export Origin / DoubaoPlot CSV tables
 cargo run --release -p dynamol-cli -- analyze evap.dmtj --top system.top --rdf-atom-types ca,cc,cd --z-bins 20 --rdf-rmax 1.2 --rdf-bins 60 --csv-dir origin_csv
+cargo run --release -p dynamol-cli -- analyze trajectory.xtc --top system.top --frame-stride 10 --ie-cutoff 1.0 --fvr-spacing 0.10 --csv-dir origin_csv
 
 # Render 300-DPI 2x2 publication comparison figure (Binary vs. Ternary)
 python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv ter_csv --out opv_comparison.png
@@ -62,12 +64,21 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 
 ## Scientific Governance & Verification
 
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Physics specification: [PHYSICS_SPEC.md](PHYSICS_SPEC.md)
 - Acceptance criteria: [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md)
-- Failure ledger (`OPEN = 0`): [FAILURE_LEDGER.md](FAILURE_LEDGER.md)
+- Failure ledger (`OPEN = 0`): [docs/FAILURE_LEDGER.md](docs/FAILURE_LEDGER.md)
+- v1.6 Physics Audit Report: [docs/2026-12-07_v1_6_Physics_Audit_Report.md](docs/2026-12-07_v1_6_Physics_Audit_Report.md)
+- v1.6 / v1.0.0 Release Readiness Report: [docs/2026-12-07_DynaMol_v1_6_Release_Readiness_Report.md](docs/2026-12-07_DynaMol_v1_6_Release_Readiness_Report.md)
 - v1.0 Release Report: [docs/2026-12-06_DynaMol_v1_Release_Report.md](docs/2026-12-06_DynaMol_v1_Release_Report.md)
 - v1.4 Binary vs. Ternary OPV Report: [docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md](docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md)
 - v1.5 Dense-Bulk Acceleration, `DispCorr` & 5-Isomer Screening Report: [docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md](docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md)
+
+## Known Scope (v1.0.0)
+
+- **Orthogonal Cell Enforcement on GPU & `analyze`**: `ResidentGpuEngine::new` and `dynamol analyze` fail closed if non-orthogonal triclinic tilt terms (`cell.tilt != 0`) are supplied; full triclinic CUDA tiling and triclinic `analyze` MIC are targeted for `v2.0`.
+- **LJ Modifier Scope on GPU**: `--lj-modifier plain` and `shift` (`PotentialShift`) are supported on CUDA; `ForceSwitch` fails closed on GPU and runs on the CPU `f64` reference engine (`--device cpu`).
+- **M4 Post-Evaporation Template Tracking in `analyze`**: Dynamic per-version topology remapping inside `dynamol analyze` for post-evaporation segments is scoped for `v2.0`.
 
 ## License
 

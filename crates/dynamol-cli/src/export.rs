@@ -1,7 +1,7 @@
-//! Trajectory exporter (`dynamol export`) converting multi-version binary `.dmtj`
+//! Trajectory exporter (`dynamol export`) converting `.dmtj` or GROMACS `.xtc`
 //! trajectories into standard `.gro` or `.pdb` multi-frame files for MolNova / VMD.
 
-use dynamol_io::traj::{TrajFrame, read_trajectory};
+use dynamol_io::traj::{TrajFrame, read_trajectory_strided};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -190,7 +190,7 @@ fn write_pdb_frames(
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol export <traj.dmtj> --out <prefix> --format gro|pdb [--top <system.top>] [--gro <frame.gro>]"
+            "usage: dynamol export <traj.dmtj|traj.xtc> --out <prefix> --format gro|pdb [--top <system.top>] [--gro <frame.gro>] [--frame-stride 1] [--max-frames N]"
                 .into(),
         );
     }
@@ -199,6 +199,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut format = String::from("gro");
     let mut top_path: Option<PathBuf> = None;
     let mut gro_path: Option<PathBuf> = None;
+    let mut frame_stride = 1usize;
+    let mut max_frames: Option<usize> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -212,6 +214,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--format" => { format = next(i)?.to_ascii_lowercase(); i += 2; }
             "--top" => { top_path = Some(PathBuf::from(next(i)?)); i += 2; }
             "--gro" => { gro_path = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--frame-stride" => {
+                frame_stride = next(i)?.parse().map_err(|_| "bad --frame-stride")?;
+                i += 2;
+            }
+            "--max-frames" => {
+                max_frames = Some(next(i)?.parse().map_err(|_| "bad --max-frames")?);
+                i += 2;
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -220,7 +230,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("unsupported --format {format} (expected gro or pdb)"));
     }
     let prefix = out_prefix.ok_or("missing --out <prefix>")?;
-    let frames = read_trajectory(&traj_path)?;
+    let frames = read_trajectory_strided(&traj_path, frame_stride, max_frames)?;
     if frames.is_empty() {
         return Err("trajectory contains zero frames".into());
     }
