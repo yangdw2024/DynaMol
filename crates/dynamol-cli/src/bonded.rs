@@ -99,6 +99,15 @@ fn potential(term: &Term) -> Option<(&'static str, Potential)> {
                 k: p[1],
             },
         ),
+        ("angles", Some(5)) => (
+            "U-B",
+            Potential::UreyBradley {
+                radians: p[0].to_radians(),
+                k_theta: p[1],
+                r13_nm: p[2],
+                k_ub: p[3],
+            },
+        ),
         ("dihedrals", Some(function @ (1 | 4 | 9))) => (
             if function == 4 {
                 "Per.-Imp.-Dih."

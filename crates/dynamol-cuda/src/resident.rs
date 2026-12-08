@@ -8,6 +8,18 @@ use std::ffi::c_void;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct UbAngleGpu {
+    pub i: i32,
+    pub j: i32,
+    pub k: i32,
+    pub theta0: f64,
+    pub k_theta: f64,
+    pub r13_0: f64,
+    pub k_ub: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct RbDihedralGpu {
     pub i: i32,
     pub j: i32,
@@ -111,6 +123,8 @@ unsafe extern "C" {
         n_bonds: i32,
         h_angles: *const AngleGpu,
         n_angles: i32,
+        h_ub_angles: *const UbAngleGpu,
+        n_ub_angles: i32,
         h_dihs: *const DihedralGpu,
         n_dihs: i32,
         h_rb_dihs: *const RbDihedralGpu,
@@ -242,6 +256,7 @@ impl ResidentGpuEngine {
         excl_idx: &[i32],
         bonds: &[BondGpu],
         angles: &[AngleGpu],
+        ub_angles: &[UbAngleGpu],
         dihedrals: &[DihedralGpu],
         rb_dihedrals: &[RbDihedralGpu],
         harm_impropers: &[HarmonicImproperGpu],
@@ -372,6 +387,21 @@ impl ResidentGpuEngine {
                 ));
             }
         }
+        for (idx, lc) in lincs.iter().enumerate() {
+            if lc.i < 0
+                || lc.j < 0
+                || lc.i as usize >= n
+                || lc.j as usize >= n
+                || lc.i == lc.j
+            {
+                return Err(format!("ResidentGpuEngine invalid LINCS indices at {idx}"));
+            }
+            if settle_seen[lc.i as usize] || settle_seen[lc.j as usize] {
+                return Err(format!(
+                    "ResidentGpuEngine LINCS constraint {idx} shares an atom with a SETTLE unit"
+                ));
+            }
+        }
         let c = [
             cell.diagonal[0],
             cell.diagonal[1],
@@ -400,6 +430,8 @@ impl ResidentGpuEngine {
                 bonds.len() as i32,
                 if angles.is_empty() { std::ptr::null() } else { angles.as_ptr() },
                 angles.len() as i32,
+                if ub_angles.is_empty() { std::ptr::null() } else { ub_angles.as_ptr() },
+                ub_angles.len() as i32,
                 if dihedrals.is_empty() { std::ptr::null() } else { dihedrals.as_ptr() },
                 dihedrals.len() as i32,
                 if rb_dihedrals.is_empty() { std::ptr::null() } else { rb_dihedrals.as_ptr() },

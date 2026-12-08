@@ -235,7 +235,7 @@ impl Term {
             });
         }
         let arity = match kind {
-            "bonds" | "pairs" => 2,
+            "bonds" | "pairs" | "constraints" => 2,
             "angles" => 3,
             "dihedrals" => 4,
             "settles" => 1,
@@ -248,15 +248,17 @@ impl Term {
             .split_first()
             .ok_or_else(|| format!("missing function in {kind}"))?;
         let function: u32 = integer(f, "function")?;
-        let valid = if kind == "dihedrals" {
-            matches!(function, 1 | 2 | 3 | 4 | 9)
-        } else {
-            function == 1
+        let valid = match kind {
+            "dihedrals" => matches!(function, 1 | 2 | 3 | 4 | 9),
+            "angles" => matches!(function, 1 | 5),
+            _ => function == 1,
         };
         if !valid {
             return Err(format!("unsupported {kind} function {function}"));
         }
         let required = match (kind, function) {
+            ("constraints", 1) => 1,
+            ("angles", 5) => 4,
             ("bonds" | "pairs" | "angles" | "settles", _) => 2,
             ("dihedrals", 2) => 2,
             ("dihedrals", 3) => 6,
@@ -272,7 +274,11 @@ impl Term {
         for (i, value) in values.iter().enumerate() {
             let param = if kind == "dihedrals" && matches!(function, 1 | 4 | 9) && i == 2 {
                 f64::from(integer::<u32>(value, "dihedral multiplicity")?)
-            } else if kind == "pairs" || kind == "settles" {
+            } else if kind == "pairs"
+                || kind == "settles"
+                || kind == "constraints"
+                || (kind == "angles" && function == 5 && i == 2)
+            {
                 nonnegative(value, "interaction parameter")?
             } else {
                 number(value, "interaction parameter")?
@@ -280,6 +286,15 @@ impl Term {
             params.push(param);
         }
         let atoms = indices(refs, natoms)?;
+        if kind == "constraints" && params[0] <= 0.0 {
+            return Err(format!(
+                "invalid constraint length b0={} (must be positive)",
+                params[0]
+            ));
+        }
+        if kind == "angles" && function == 5 && params[2] == 0.0 && params[3] != 0.0 {
+            return Err("invalid Urey-Bradley r13=0 with nonzero k_ub".into());
+        }
         if kind == "settles" {
             if atoms[0] + 2 > natoms {
                 return Err(format!(
@@ -358,7 +373,14 @@ impl Parser {
             "moleculetype" if !self.atom_types.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
             }
-            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" | "settles"
+            "atoms"
+            | "bonds"
+            | "angles"
+            | "dihedrals"
+            | "pairs"
+            | "exclusions"
+            | "settles"
+            | "constraints"
                 if self.current_molecule.is_some() => {}
             "system" if !self.templates.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
@@ -408,7 +430,14 @@ impl Parser {
                 }
                 self.current_molecule = Some((*name).into());
             }
-            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" | "settles" => {
+            "atoms"
+            | "bonds"
+            | "angles"
+            | "dihedrals"
+            | "pairs"
+            | "exclusions"
+            | "settles"
+            | "constraints" => {
                 let name = self
                     .current_molecule
                     .as_ref()
@@ -687,8 +716,8 @@ mod tests {
             ),
             (
                 base.clone(),
-                MOL.replace("[pairs]", "[constraints]"),
-                "[constraints]",
+                MOL.replace("[pairs]", "[unsupported_section]"),
+                "[unsupported_section]",
             ),
             (
                 base.clone(),
@@ -731,5 +760,29 @@ mod tests {
         let bad_tri = valid_sol.replace("0.09572 0.15139", "0.09572 0.20000");
         let err = Inputs::new(&top, &bad_tri).parse().unwrap_err();
         assert!(err.contains("0 < dHH < 2*dOH"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parses_urey_bradley_angles_and_constraints_funct1() {
+        let header = "[defaults]\n1 2 yes 0.5 0.8333\n[atomtypes]\nCA 6 12.011 0.0 A 0.355 0.29288\n";
+        let mol = "[moleculetype]\nCHARMM 3\n[atoms]\n1 CA 1 RES C1 1 0.0 12.011\n2 CA 1 RES C2 1 0.0 12.011\n3 CA 1 RES C3 1 0.0 12.011\n[angles]\n1 2 3 5 120.0 334.72 0.241 29288.0\n[constraints]\n1 2 1 0.139\n";
+        let top = format!("{header}#include \"mol.itp\"\n[system]\nUB\n[molecules]\nCHARMM 1\n");
+        let parsed = Inputs::new(&top, mol).parse().unwrap();
+        let ch = &parsed.templates["CHARMM"];
+        let ang: Vec<_> = ch.terms.iter().filter(|t| t.kind == "angles").collect();
+        assert_eq!(ang.len(), 1);
+        assert_eq!(ang[0].function, Some(5));
+        assert_eq!(ang[0].params.len(), 4);
+        let con: Vec<_> = ch.terms.iter().filter(|t| t.kind == "constraints").collect();
+        assert_eq!(con.len(), 1);
+        assert_eq!(con[0].function, Some(1));
+        assert!((con[0].params[0] - 0.139).abs() < 1e-12);
+
+        let bad_con = mol.replace("1 2 1 0.139", "1 2 1 0.0");
+        assert!(Inputs::new(&top, &bad_con).parse().unwrap_err().contains("positive"));
+        let bad_con_fn = mol.replace("1 2 1 0.139", "1 2 2 0.139");
+        assert!(Inputs::new(&top, &bad_con_fn).parse().unwrap_err().contains("unsupported constraints function 2"));
+        let bad_ub = mol.replace("120.0 334.72 0.241 29288.0", "120.0 334.72");
+        assert!(Inputs::new(&top, &bad_ub).parse().unwrap_err().contains("angles/5 requires 4"));
     }
 }

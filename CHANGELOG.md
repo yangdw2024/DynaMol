@@ -2,6 +2,27 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.5.0] - 2026-12-07
+
+Backward-compatible minor feature & performance release adding CHARMM Urey–Bradley angles (`[ angles ] funct = 5`), general bond-length constraints (`[ constraints ] funct = 1`) with automatic LINCS activation and exclusion generation, GPU nonbonded/neighbor-list/LINCS kernel acceleration pushing 83,930-atom dense dry-bulk throughput to **60.8–63.0 ns/day**, and an organic/TIP3P water planar bilayer interfacial tension & density-profile benchmark against WSL `GROMACS 2026.3 double`.
+
+### Added
+- **CHARMM Urey–Bradley Angles (`[ angles ] funct = 5`)** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added 4-parameter Urey–Bradley parsing (`theta0_deg, k_theta, r13_nm, k_ub`), analytical CPU `f64` potential/gradient/virial (`Potential::UreyBradley`) verified against coordinate finite differences and affine box strain, `UbAngleGpu` + CUDA `f64`/`--fast` kernels (`k_res_ub_angles` & `k_res_ub_angles_f32`), and `dynamol bonded-point` diagnostic support.
+- **General Bond-Length Constraints (`[ constraints ] funct = 1`)** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `[ constraints ]` parsing (`funct = 1`), `nrexcl` exclusion graph integration (`normalize.rs`), automatic exclusion of overlapping harmonic `[ bonds ]` entries, fail-closed checks for duplicates and `[ constraints ]`–`[ settles ]` overlap, automatic LINCS activation & DOF accounting even without `--lincs`, M4 evaporation remapping (`FullTopology::rebuild_from_kept_indices`), and `32`-iteration CUDA LINCS projection for coupled constraints.
+  - Verified on a 24-molecule skewed triclinic propane fixture (Urey–Bradley + `[ constraints ] funct = 1`) against WSL `GROMACS 2026.3 double`: single-point `|dU_cpu| = |dU_gpu64| = 1.70e-7 kJ/mol`, `max|dF_gpu64_vs_cpu| = 3.20e-12`, `rel_U_fast = 2.29e-9`, conservative UB virial `max|dVir| = 2.99e-5` vs `gmx_d`, exact overlapping-bond exclusion (`0.00e+00 kJ/mol`), and auto-LINCS NVE geometry residual `3.46e-7 nm` (CPU) / `6.64e-13 nm` (GPU `f64`) / `2.53e-15 nm` (GPU `--fast`).
+- **Organic / TIP3P Water Bilayer Interface Telemetry & Verification** (`dynamol-cpu`, `dynamol-cli`, `verification/verify_v1_5_0_features.py`):
+  - Exposed diagonal pressure tensor `pressure_diag_bar: [P_xx, P_yy, P_zz]` in `StepRecord` and `dynamol run` trajectory JSON output for planar interfacial tension calculation $\gamma = 0.05 \langle L_z (P_{zz} - \frac{1}{2}(P_{xx}+P_{yy}))\rangle$.
+  - Verified on a 3,474-atom pentane (UB + `[ constraints ] funct = 1`) / TIP3P water (SETTLE) two-phase planar bilayer (`10 ps` NPT equilibration + `40 ps` NVT @ `300 K`): `dynamol analyze rho_z.csv` yields liquid peak densities `max_PENT = 0.595 g/cm³` & `max_TIP3P = 1.020 g/cm³` (`13` pure organic bins, `15` pure water bins), and interfacial tension `47.53 mN/m` (`T = 300.3 K`) vs WSL `gmx_d` `#Surf*SurfTen` `45.91 mN/m` (`T = 299.8 K`).
+
+### Changed
+- **GPU 8×8 Nonbonded, Neighbor-List & LINCS Kernel Throughput Optimization** (`dynamol-cuda`):
+  - Upgraded `k_build_cluster_nblist` to warp-per-cluster shared AABB / warp-ballot compaction, added isotropic `0.35 * rlist` Z-column clustering (`choose_axis`), converted `d_ewald_tab` to single 128-bit `float4` loads, unrolled `k_res_lincs_star` (`m < 4`) to eliminate its `384`-byte local stack frame, and added `fast_star_only_vel` (`k_res_lincs_star<false, true>`) skipping redundant intermediate `k_res_finalize_vel_ke_t<false>` passes.
+  - Raised 83,930-atom dense `PM6:HDO:BT1` (`r_cut = 1.2 nm`, `64³` SPME, `LINCS`, `DispCorr = EnerPres`) steady-state throughput from `52.42–57.34 ns/day` to **`61.97–62.26 ns/day @ 2 fs`** (`rel_U = 1.79e-7`, peak VRAM `1,385.6 MiB < 1.5 GiB`, zero missed pairs).
+- **Windows CUDA Build Compatibility** (`crates/dynamol-cuda/build.rs`):
+  - Added `-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH` on Windows to support newer MSVC toolchains (14.52+) under CUDA 13.3 `nvcc`.
+
 ## [1.4.0] - 2026-12-07
 
 Backward-compatible minor feature release adding a GPU displacement-triggered Verlet neighbor-list safety guard, GPU-native M4 solvent evaporation absorption-zone probing, and analytical 3-body rigid water constraints (`[ settles ]` / SETTLE) with exact constraint virial across CPU `f64` and CUDA `f64`/`--fast`.

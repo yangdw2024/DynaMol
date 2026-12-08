@@ -28,7 +28,11 @@ fn main() {
         "all-warnings",
     ]);
     if windows {
-        compiler.args(["-Xcompiler", "/WX,/MD,/utf-8,/Zc:preprocessor"]);
+        compiler.args([
+            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+            "-Xcompiler",
+            "/WX,/MD,/utf-8,/Zc:preprocessor",
+        ]);
     } else {
         compiler.args(["-Xcompiler", "-Wall,-Wextra,-Werror,-fPIC"]);
     }

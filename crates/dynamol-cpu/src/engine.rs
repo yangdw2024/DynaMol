@@ -45,6 +45,7 @@ pub struct FullTopology {
     pub coul_14_scales: HashMap<(usize, usize), f64>,
     pub bonded: Vec<BondedTerm>,
     pub constraints: Vec<BondConstraint>,
+    pub explicit_constraints: Vec<BondConstraint>,
     pub settles: Vec<SettleConstraint>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
@@ -58,6 +59,16 @@ pub enum DispCorr {
 }
 
 impl FullTopology {
+    /// Return active LINCS constraints: explicit `[ constraints ]` are always enforced,
+    /// while H-bond constraints inferred from `[ bonds ]` are included when `use_lincs` is set.
+    pub fn active_constraints(&self, use_lincs: bool) -> Vec<BondConstraint> {
+        let mut out = self.explicit_constraints.clone();
+        if use_lincs {
+            out.extend_from_slice(&self.constraints);
+        }
+        out
+    }
+
     /// GROMACS-aligned average LJ dispersion coefficient `<C6>` (kJ/mol * nm^6) over all
     /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` using Lorentz-Berthelot rules.
     pub fn avg_c6(&self) -> f64 {
@@ -187,6 +198,17 @@ impl FullTopology {
             }
         }
 
+        let mut explicit_constraints = Vec::new();
+        for c in &self.explicit_constraints {
+            if let (Some(ni), Some(nj)) = (old_to_new[c.i], old_to_new[c.j]) {
+                explicit_constraints.push(BondConstraint {
+                    i: ni,
+                    j: nj,
+                    length: c.length,
+                });
+            }
+        }
+
         let mut settles = Vec::new();
         for s in &self.settles {
             if let (Some(now), Some(nh1), Some(nh2)) =
@@ -213,6 +235,7 @@ impl FullTopology {
             coul_14_scales,
             bonded,
             constraints,
+            explicit_constraints,
             settles,
             wall_params,
             comb_rule: self.comb_rule,
@@ -355,6 +378,7 @@ pub struct StepRecord {
     pub total_kj: f64,
     pub temperature_k: f64,
     pub pressure_bar: f64,
+    pub pressure_diag_bar: [f64; 3],
     pub box_diag: [f64; 3],
 }
 
@@ -588,18 +612,14 @@ pub fn run_md(
     };
 
     let mut lincs = LincsSystem::new(
-        if cfg.use_lincs {
-            active_topo.constraints.clone()
-        } else {
-            Vec::new()
-        },
+        active_topo.active_constraints(cfg.use_lincs),
         &active_topo.masses,
         cfg.lincs_order,
         cfg.lincs_iter,
     )?;
     let mut settle = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
     if resume_cpt.is_none() {
-        if cfg.use_lincs {
+        if !lincs.constraints.is_empty() {
             lincs.constrain_velocities(cell, &positions, &mut velocities)?;
         }
         if !settle.is_empty() {
@@ -659,6 +679,7 @@ pub fn run_md(
             total_kj: pot0 + ke0,
             temperature_k: 2.0 * ke0 / ((dof as f64) * KB),
             pressure_bar: p_iso,
+            pressure_diag_bar: [p_t[0][0], p_t[1][1], p_t[2][2]],
             box_diag: cell.diagonal,
         });
     } else {
@@ -730,11 +751,7 @@ pub fn run_md(
                     velocities = dyn_state.velocities.clone();
                     topo_ver = ev.to_version;
                     lincs = LincsSystem::new(
-                        if cfg.use_lincs {
-                            active_topo.constraints.clone()
-                        } else {
-                            Vec::new()
-                        },
+                        active_topo.active_constraints(cfg.use_lincs),
                         &active_topo.masses,
                         cfg.lincs_order,
                         cfg.lincs_iter,
@@ -763,6 +780,7 @@ pub fn run_md(
                     total_kj: pot + e_kin,
                     temperature_k: 2.0 * e_kin / ((dof as f64) * KB),
                     pressure_bar: p_iso,
+                    pressure_diag_bar: [p_tensor[0][0], p_tensor[1][1], p_tensor[2][2]],
                     box_diag: cell.diagonal,
                 });
                 sampled_frames.push(SampledFrame {

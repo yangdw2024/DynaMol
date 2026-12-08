@@ -49,7 +49,7 @@ pub fn resolve(top: &Topology) -> Result<BTreeMap<String, Molecule>, String> {
         let mut pairs = Vec::new();
         for term in &template.terms {
             match term.kind.as_str() {
-                "bonds" => {
+                "bonds" | "constraints" => {
                     let (i, j) = (term.atoms[0] - 1, term.atoms[1] - 1);
                     graph[i].insert(j);
                     graph[j].insert(i);
@@ -266,5 +266,17 @@ mod tests {
         let mut top = topology(3);
         top.atom_types.get_mut("X").unwrap().epsilon = f64::MAX;
         assert!(resolve(&top).unwrap_err().contains("test.top:1"));
+    }
+
+    #[test]
+    fn constraints_funct1_generate_nrexcl_exclusions() {
+        let mut top = topology(2);
+        let m = top.templates.get_mut("M").unwrap();
+        // Convert bond 1-2 to [ constraints ] funct=1 while keeping other bonds
+        m.terms[0].kind = "constraints".into();
+        m.terms[0].function = Some(1);
+        m.terms[0].params = vec![0.15];
+        let result = resolve(&top).unwrap();
+        assert_eq!(result["M"].exclusions[0], vec![0, 1, 2, 4]);
     }
 }

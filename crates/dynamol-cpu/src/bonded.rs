@@ -11,6 +11,13 @@ pub enum Potential {
         radians: f64,
         k: f64,
     },
+    /// GROMACS `[ angles ] funct = 5`: V(theta, r13) = 0.5*k_theta*(theta-theta0)^2 + 0.5*k_ub*(r13-r13_0)^2
+    UreyBradley {
+        radians: f64,
+        k_theta: f64,
+        r13_nm: f64,
+        k_ub: f64,
+    },
     Periodic {
         phase_radians: f64,
         k: f64,
@@ -51,6 +58,15 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
     let (arity, params_ok) = match potential {
         Potential::Bond { length_nm, k } => (2, length_nm.is_finite() && k.is_finite()),
         Potential::Angle { radians, k } => (3, radians.is_finite() && k.is_finite()),
+        Potential::UreyBradley {
+            radians,
+            k_theta,
+            r13_nm,
+            k_ub,
+        } => (
+            3,
+            radians.is_finite() && k_theta.is_finite() && r13_nm.is_finite() && k_ub.is_finite(),
+        ),
         Potential::Periodic {
             phase_radians, k, ..
         } => (4, phase_radians.is_finite() && k.is_finite()),
@@ -79,6 +95,9 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
         | Potential::ImproperHarmonic { k, .. }
             if k == 0.0 =>
         {
+            return Ok(out);
+        }
+        Potential::UreyBradley { k_theta, k_ub, .. } if k_theta == 0.0 && k_ub == 0.0 => {
             return Ok(out);
         }
         Potential::Periodic {
@@ -137,6 +156,48 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
             let du = scale(add(scale(u, c / u2), scale(v, -1.0)), g);
             let dv = scale(add(scale(v, c / v2), scale(u, -1.0)), g);
             (0.5 * k * delta * delta, vec![scale(du, -1.0), dv])
+        }
+        Potential::UreyBradley {
+            radians,
+            k_theta,
+            r13_nm,
+            k_ub,
+        } => {
+            let mut e = 0.0;
+            let mut g0 = [0.0; 3];
+            let mut g1 = [0.0; 3];
+            if k_theta != 0.0 {
+                let u = scale(links[0], -1.0);
+                let v = links[1];
+                let u2 = dot(u, u);
+                let v2 = dot(v, v);
+                let normal = cross(u, v);
+                let s = dot(normal, normal).sqrt();
+                if s == 0.0 {
+                    return Err("collinear Urey-Bradley angle".into());
+                }
+                let c = dot(u, v);
+                let delta = s.atan2(c) - radians;
+                let g = k_theta * delta / s;
+                let du = scale(add(scale(u, c / u2), scale(v, -1.0)), g);
+                let dv = scale(add(scale(v, c / v2), scale(u, -1.0)), g);
+                e += 0.5 * k_theta * delta * delta;
+                g0 = scale(du, -1.0);
+                g1 = dv;
+            }
+            if k_ub != 0.0 {
+                let r_ik = add(links[0], links[1]);
+                let r13 = dot(r_ik, r_ik).sqrt();
+                if r13 == 0.0 {
+                    return Err("zero Urey-Bradley 1-3 distance".into());
+                }
+                let d13 = r13 - r13_nm;
+                let g_ub = scale(r_ik, k_ub * d13 / r13);
+                e += 0.5 * k_ub * d13 * d13;
+                g0 = add(g0, g_ub);
+                g1 = add(g1, g_ub);
+            }
+            (e, vec![g0, g1])
         }
         Potential::Periodic { .. }
         | Potential::ImproperHarmonic { .. }
@@ -330,6 +391,15 @@ mod tests {
                 Potential::Angle {
                     radians: 105.0_f64.to_radians(),
                     k: 110.0,
+                },
+            ),
+            (
+                3,
+                Potential::UreyBradley {
+                    radians: 109.5_f64.to_radians(),
+                    k_theta: 320.0,
+                    r13_nm: 0.242,
+                    k_ub: 29288.0,
                 },
             ),
             (

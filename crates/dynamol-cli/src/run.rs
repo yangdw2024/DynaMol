@@ -27,6 +27,7 @@ use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{
     HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine, SettleGpu,
+    UbAngleGpu,
 };
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
@@ -74,6 +75,7 @@ fn build_full_topology(
     let mut coul_14_scales = HashMap::<(usize, usize), f64>::new();
     let mut bonded = Vec::<BondedTerm>::new();
     let mut constraints = Vec::<BondConstraint>::new();
+    let mut explicit_constraints = Vec::<BondConstraint>::new();
     let mut settles = Vec::<SettleConstraint>::new();
     let mut wall_params = Vec::with_capacity(n);
 
@@ -141,12 +143,62 @@ fn build_full_topology(
                 row.sort_unstable();
                 row.dedup();
             }
+            // Pre-scan explicit [ constraints ] and [ settles ] so overlapping harmonic [ bonds ] are excluded
+            let mut explicit_pairs = HashSet::<(usize, usize)>::new();
+            let mut mol_settle_atoms = HashSet::<usize>::new();
+            for term in &tmpl.terms {
+                match (term.kind.as_str(), term.function) {
+                    ("constraints", Some(1)) if term.atoms.len() == 2 && !term.params.is_empty() => {
+                        let i = offset + term.atoms[0] - 1;
+                        let j = offset + term.atoms[1] - 1;
+                        let key = if i < j { (i, j) } else { (j, i) };
+                        if !explicit_pairs.insert(key) {
+                            return Err(format!(
+                                "duplicate [ constraints ] entry for atoms ({}, {}) in {}",
+                                term.atoms[0], term.atoms[1], block.name
+                            ));
+                        }
+                        explicit_constraints.push(BondConstraint {
+                            i,
+                            j,
+                            length: term.params[0],
+                        });
+                    }
+                    ("settles", Some(1)) if term.atoms.len() == 1 && term.params.len() >= 2 => {
+                        let ow = offset + term.atoms[0] - 1;
+                        mol_settle_atoms.insert(ow);
+                        mol_settle_atoms.insert(ow + 1);
+                        mol_settle_atoms.insert(ow + 2);
+                        settles.push(SettleConstraint {
+                            ow,
+                            hw1: ow + 1,
+                            hw2: ow + 2,
+                            d_oh: term.params[0],
+                            d_hh: term.params[1],
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            for &(a, b) in &explicit_pairs {
+                if mol_settle_atoms.contains(&a) || mol_settle_atoms.contains(&b) {
+                    return Err(format!(
+                        "[ constraints ] cannot overlap [ settles ] atoms in {}",
+                        block.name
+                    ));
+                }
+            }
+
             // Bonded terms & H-bond constraints
             for term in &tmpl.terms {
                 match (term.kind.as_str(), term.function) {
                     ("bonds", Some(1)) if term.atoms.len() == 2 && term.params.len() >= 2 => {
                         let i = offset + term.atoms[0] - 1;
                         let j = offset + term.atoms[1] - 1;
+                        let key = if i < j { (i, j) } else { (j, i) };
+                        if explicit_pairs.contains(&key) {
+                            continue;
+                        }
                         bonded.push(BondedTerm {
                             atoms: vec![i, j],
                             kind: BondedKind::Bond,
@@ -156,8 +208,10 @@ fn build_full_topology(
                             },
                         });
                         // H-bond constraint candidate (mass < 1.5 amu)
-                        if tmpl.atoms[term.atoms[0] - 1].mass < 1.5
-                            || tmpl.atoms[term.atoms[1] - 1].mass < 1.5
+                        if (tmpl.atoms[term.atoms[0] - 1].mass < 1.5
+                            || tmpl.atoms[term.atoms[1] - 1].mass < 1.5)
+                            && !mol_settle_atoms.contains(&i)
+                            && !mol_settle_atoms.contains(&j)
                         {
                             constraints.push(BondConstraint {
                                 i,
@@ -177,6 +231,22 @@ fn build_full_topology(
                             potential: BondedPot::Angle {
                                 radians: term.params[0].to_radians(),
                                 k: term.params[1],
+                            },
+                        });
+                    }
+                    ("angles", Some(5)) if term.atoms.len() == 3 && term.params.len() >= 4 => {
+                        bonded.push(BondedTerm {
+                            atoms: vec![
+                                offset + term.atoms[0] - 1,
+                                offset + term.atoms[1] - 1,
+                                offset + term.atoms[2] - 1,
+                            ],
+                            kind: BondedKind::Angle,
+                            potential: BondedPot::UreyBradley {
+                                radians: term.params[0].to_radians(),
+                                k_theta: term.params[1],
+                                r13_nm: term.params[2],
+                                k_ub: term.params[3],
                             },
                         });
                     }
@@ -248,16 +318,6 @@ fn build_full_topology(
                             },
                         });
                     }
-                    ("settles", Some(1)) if term.atoms.len() == 1 && term.params.len() >= 2 => {
-                        let ow = offset + term.atoms[0] - 1;
-                        settles.push(SettleConstraint {
-                            ow,
-                            hw1: ow + 1,
-                            hw2: ow + 2,
-                            d_oh: term.params[0],
-                            d_hh: term.params[1],
-                        });
-                    }
                     _ => {}
                 }
             }
@@ -287,6 +347,7 @@ fn build_full_topology(
         coul_14_scales,
         bonded,
         constraints,
+        explicit_constraints,
         settles,
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
@@ -792,6 +853,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "total_kj": t.total_kj,
             "temperature_k": t.temperature_k,
             "pressure_bar": t.pressure_bar,
+            "pressure_diag_bar": t.pressure_diag_bar,
             "box_diag": t.box_diag,
         })).collect::<Vec<_>>(),
     });
@@ -844,6 +906,7 @@ fn build_resident_gpu_engine(
 
     let mut bonds = Vec::new();
     let mut angles = Vec::new();
+    let mut ub_angles = Vec::new();
     let mut dihedrals = Vec::new();
     let mut rb_dihedrals = Vec::new();
     let mut harm_impropers = Vec::new();
@@ -861,6 +924,20 @@ fn build_resident_gpu_engine(
                 k: term.atoms[2] as i32,
                 theta0: radians,
                 k_theta: k,
+            }),
+            BondedPot::UreyBradley {
+                radians,
+                k_theta,
+                r13_nm,
+                k_ub,
+            } => ub_angles.push(UbAngleGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                theta0: radians,
+                k_theta,
+                r13_0: r13_nm,
+                k_ub,
             }),
             BondedPot::Periodic {
                 phase_radians,
@@ -912,18 +989,15 @@ fn build_resident_gpu_engine(
         });
     }
 
-    let lincs: Vec<LincsGpu> = if cfg.use_lincs {
-        topo.constraints
-            .iter()
-            .map(|c| LincsGpu {
-                i: c.i as i32,
-                j: c.j as i32,
-                length: c.length,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let lincs: Vec<LincsGpu> = topo
+        .active_constraints(cfg.use_lincs)
+        .into_iter()
+        .map(|c| LincsGpu {
+            i: c.i as i32,
+            j: c.j as i32,
+            length: c.length,
+        })
+        .collect();
 
     let settles: Vec<SettleGpu> = topo
         .settles
@@ -969,6 +1043,7 @@ fn build_resident_gpu_engine(
         &excl_idx,
         &bonds,
         &angles,
+        &ub_angles,
         &dihedrals,
         &rb_dihedrals,
         &harm_impropers,
@@ -1185,9 +1260,10 @@ fn run_md_cuda(
         _ => 0usize,
     };
     let mut active_topo = topo.clone();
-    if cfg.use_lincs && !active_topo.constraints.is_empty() && resume_from.is_none() {
+    let init_lincs = active_topo.active_constraints(cfg.use_lincs);
+    if !init_lincs.is_empty() && resume_from.is_none() {
         let lincs_init = LincsSystem::new(
-            active_topo.constraints.clone(),
+            init_lincs,
             &active_topo.masses,
             cfg.lincs_order,
             cfg.lincs_iter,
@@ -1288,11 +1364,8 @@ fn run_md_cuda(
     let ke0: f64 = ke0_diag[0] + ke0_diag[1] + ke0_diag[2];
     let mut dof = (3 * active_topo.masses.len())
         .saturating_sub(
-            if cfg.use_lincs {
-                active_topo.constraints.len()
-            } else {
-                0
-            } + 3 * active_topo.settles.len()
+            active_topo.active_constraints(cfg.use_lincs).len()
+                + 3 * active_topo.settles.len()
                 + com_dof,
         )
         .max(1);
@@ -1327,6 +1400,7 @@ fn run_md_cuda(
             total_kj: pe + ke,
             temperature_k: temp_k,
             pressure_bar: p_bar,
+            pressure_diag_bar: [p_xx, p_yy, p_zz],
             box_diag: c.diagonal,
         });
     };
@@ -1556,11 +1630,8 @@ fn run_md_cuda(
                     velocities = dyn_state.velocities.clone();
                     dof = (3 * active_topo.masses.len())
                         .saturating_sub(
-                            if cfg.use_lincs {
-                                active_topo.constraints.len()
-                            } else {
-                                0
-                            } + 3 * active_topo.settles.len()
+                            active_topo.active_constraints(cfg.use_lincs).len()
+                                + 3 * active_topo.settles.len()
                                 + com_dof,
                         )
                         .max(1);
