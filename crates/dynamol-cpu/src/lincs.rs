@@ -37,15 +37,18 @@ impl LincsSystem {
         }
         let mut inv_masses = Vec::with_capacity(masses.len());
         for (idx, &m) in masses.iter().enumerate() {
-            if !m.is_finite() || m <= 0.0 {
+            if !m.is_finite() || m < 0.0 {
                 return Err(format!("invalid mass for atom {idx}: {m}"));
             }
-            inv_masses.push(1.0 / m);
+            inv_masses.push(if m > 0.0 { 1.0 / m } else { 0.0 });
         }
         let mut s_diag = Vec::with_capacity(constraints.len());
         for (k, c) in constraints.iter().enumerate() {
             if c.i >= masses.len() || c.j >= masses.len() || c.i == c.j {
                 return Err(format!("invalid constraint {k}: ({}, {})", c.i, c.j));
+            }
+            if inv_masses[c.i] <= 0.0 || inv_masses[c.j] <= 0.0 {
+                return Err(format!("constraint {k} cannot act on massless atom ({}, {})", c.i, c.j));
             }
             if !c.length.is_finite() || c.length <= 0.0 {
                 return Err(format!("invalid constraint {k} length: {}", c.length));
@@ -293,6 +296,11 @@ pub fn leapfrog_step_with_settle(
     let old_pos = positions.to_vec();
     let old_vel = vel_half.to_vec();
     for i in 0..n {
+        if masses[i] <= 0.0 {
+            vel_half[i] = [0.0; 3];
+            positions[i] = old_pos[i];
+            continue;
+        }
         let inv_m = 1.0 / masses[i];
         for a in 0..3 {
             vel_half[i][a] += (dt * inv_m) * forces[i][a];
@@ -311,6 +319,10 @@ pub fn leapfrog_step_with_settle(
     let inv_dt = 1.0 / dt;
     let mut e_kin = 0.0;
     for i in 0..n {
+        if masses[i] <= 0.0 {
+            vel_half[i] = [0.0; 3];
+            continue;
+        }
         for a in 0..3 {
             vel_half[i][a] = (positions[i][a] - old_pos[i][a]) * inv_dt;
             let v_full = 0.5 * (old_vel[i][a] + vel_half[i][a]);

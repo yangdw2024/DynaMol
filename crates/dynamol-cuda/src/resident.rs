@@ -67,6 +67,20 @@ pub struct SettleGpu {
     pub d_hh: f64,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct VSite3Gpu {
+    pub vsite: i32,
+    pub i: i32,
+    pub j: i32,
+    pub k: i32,
+    pub kind: i32,
+    pub _pad: i32,
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResidentEnergies {
     pub bond: f64,
@@ -137,6 +151,8 @@ unsafe extern "C" {
         n_lincs: i32,
         h_settles: *const SettleGpu,
         n_settles: i32,
+        h_vsites: *const VSite3Gpu,
+        n_vsites: i32,
         cell_params: *const f64,
         rc: f64,
         beta: f64,
@@ -263,6 +279,7 @@ impl ResidentGpuEngine {
         pairs_14: &[Pair14Gpu],
         lincs: &[LincsGpu],
         settles: &[SettleGpu],
+        vsites: &[VSite3Gpu],
         cell: Cell,
         rc: f64,
         beta: f64,
@@ -339,12 +356,58 @@ impl ResidentGpuEngine {
         let mut vel_flat = Vec::with_capacity(n * 3);
         let mut inv_m = Vec::with_capacity(n);
         for i in 0..n {
-            if !masses[i].is_finite() || masses[i] <= 0.0 {
+            if !masses[i].is_finite() || masses[i] < 0.0 {
                 return Err(format!("ResidentGpuEngine invalid mass at atom {i}"));
             }
             pos_flat.extend_from_slice(&positions[i]);
             vel_flat.extend_from_slice(&velocities[i]);
-            inv_m.push(1.0 / masses[i]);
+            inv_m.push(if masses[i] > 0.0 { 1.0 / masses[i] } else { 0.0 });
+        }
+        let mut vsite_seen = vec![false; n];
+        for (idx, v) in vsites.iter().enumerate() {
+            if v.vsite < 0
+                || v.i < 0
+                || v.j < 0
+                || v.k < 0
+                || v.vsite as usize >= n
+                || v.i as usize >= n
+                || v.j as usize >= n
+                || v.k as usize >= n
+                || v.vsite == v.i
+                || v.vsite == v.j
+                || v.vsite == v.k
+                || v.i == v.j
+                || v.i == v.k
+                || v.j == v.k
+            {
+                return Err(format!("ResidentGpuEngine invalid VSite3 indices at {idx}"));
+            }
+            if vsite_seen[v.vsite as usize] {
+                return Err(format!("ResidentGpuEngine duplicate VSite3 target {}", v.vsite));
+            }
+            if !matches!(v.kind, 1 | 2 | 4) {
+                return Err(format!("ResidentGpuEngine unsupported VSite3 kind {}", v.kind));
+            }
+            if !v.a.is_finite() || !v.b.is_finite() || !v.c.is_finite() || (v.kind == 2 && v.b <= 0.0) {
+                return Err(format!("ResidentGpuEngine invalid VSite3 params at {idx}"));
+            }
+            if masses[v.vsite as usize] != 0.0 {
+                return Err(format!("ResidentGpuEngine VSite3 target {} must have zero mass", v.vsite));
+            }
+            vsite_seen[v.vsite as usize] = true;
+        }
+        for (idx, v) in vsites.iter().enumerate() {
+            if vsite_seen[v.i as usize] || vsite_seen[v.j as usize] || vsite_seen[v.k as usize] {
+                return Err(format!("ResidentGpuEngine VSite3 {idx} constructing atom is a virtual site"));
+            }
+            if masses[v.i as usize] <= 0.0 || masses[v.j as usize] <= 0.0 || masses[v.k as usize] <= 0.0 {
+                return Err(format!("ResidentGpuEngine VSite3 {idx} constructing atom has zero mass"));
+            }
+        }
+        for (i, &m) in masses.iter().enumerate() {
+            if m == 0.0 && !vsite_seen[i] {
+                return Err(format!("ResidentGpuEngine zero mass on non-vsite atom {i}"));
+            }
         }
         let mut settle_seen = vec![false; n];
         for (idx, s) in settles.iter().enumerate() {
@@ -357,6 +420,15 @@ impl ResidentGpuEngine {
                 || s.hw1 == s.hw2
             {
                 return Err(format!("ResidentGpuEngine invalid SETTLE indices at {idx}"));
+            }
+            if vsite_seen[s.ow as usize]
+                || vsite_seen[s.hw1 as usize]
+                || vsite_seen[s.hw2 as usize]
+                || masses[s.ow as usize] <= 0.0
+                || masses[s.hw1 as usize] <= 0.0
+                || masses[s.hw2 as usize] <= 0.0
+            {
+                return Err(format!("ResidentGpuEngine SETTLE unit {idx} acts on virtual/zero-mass atom"));
             }
             if settle_seen[s.ow as usize]
                 || settle_seen[s.hw1 as usize]
@@ -395,6 +467,13 @@ impl ResidentGpuEngine {
                 || lc.i == lc.j
             {
                 return Err(format!("ResidentGpuEngine invalid LINCS indices at {idx}"));
+            }
+            if vsite_seen[lc.i as usize]
+                || vsite_seen[lc.j as usize]
+                || masses[lc.i as usize] <= 0.0
+                || masses[lc.j as usize] <= 0.0
+            {
+                return Err(format!("ResidentGpuEngine LINCS constraint {idx} acts on virtual/zero-mass atom"));
             }
             if settle_seen[lc.i as usize] || settle_seen[lc.j as usize] {
                 return Err(format!(
@@ -444,6 +523,8 @@ impl ResidentGpuEngine {
                 lincs.len() as i32,
                 if settles.is_empty() { std::ptr::null() } else { settles.as_ptr() },
                 settles.len() as i32,
+                if vsites.is_empty() { std::ptr::null() } else { vsites.as_ptr() },
+                vsites.len() as i32,
                 c.as_ptr(),
                 rc,
                 beta,

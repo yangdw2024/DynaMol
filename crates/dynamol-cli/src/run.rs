@@ -23,11 +23,14 @@ use dynamol_cpu::settle::{SettleConstraint, SettleSystem};
 use dynamol_cpu::settle::SettleConstraint;
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
+use dynamol_cpu::vsite::VSiteSystem;
+use dynamol_cpu::vsite::{VSite3Kind, VirtualSite3};
+#[cfg(feature = "cuda")]
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{
     HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine, SettleGpu,
-    UbAngleGpu,
+    UbAngleGpu, VSite3Gpu,
 };
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
@@ -77,6 +80,7 @@ fn build_full_topology(
     let mut constraints = Vec::<BondConstraint>::new();
     let mut explicit_constraints = Vec::<BondConstraint>::new();
     let mut settles = Vec::<SettleConstraint>::new();
+    let mut vsites = Vec::<VirtualSite3>::new();
     let mut wall_params = Vec::with_capacity(n);
 
     let fudge_qq = model.top.defaults.fudge_qq;
@@ -133,19 +137,16 @@ fn build_full_topology(
                         epsilon: p.epsilon_kj_mol,
                     },
                 });
-                coul_14_scales.insert((a, b), fudge_qq);
-                if excl_set.insert((a, b)) {
-                    exclusions[a].push(b);
-                    exclusions[b].push(a);
-                }
+                *coul_14_scales.entry((a, b)).or_insert(0.0) += fudge_qq;
             }
             for row in &mut exclusions[offset..(offset + n_m)] {
                 row.sort_unstable();
                 row.dedup();
             }
-            // Pre-scan explicit [ constraints ] and [ settles ] so overlapping harmonic [ bonds ] are excluded
+            // Pre-scan explicit [ constraints ], [ settles ], and [ virtual_sites3 ]
             let mut explicit_pairs = HashSet::<(usize, usize)>::new();
             let mut mol_settle_atoms = HashSet::<usize>::new();
+            let mut mol_vsite_atoms = HashSet::<usize>::new();
             for term in &tmpl.terms {
                 match (term.kind.as_str(), term.function) {
                     ("constraints", Some(1)) if term.atoms.len() == 2 && !term.params.is_empty() => {
@@ -177,6 +178,49 @@ fn build_full_topology(
                             d_hh: term.params[1],
                         });
                     }
+                    ("virtual_sites3", Some(1)) if term.atoms.len() == 4 && term.params.len() >= 2 => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite3 {
+                            vsite,
+                            i: offset + term.atoms[1] - 1,
+                            j: offset + term.atoms[2] - 1,
+                            k: offset + term.atoms[3] - 1,
+                            kind: VSite3Kind::Linear {
+                                a: term.params[0],
+                                b: term.params[1],
+                            },
+                        });
+                    }
+                    ("virtual_sites3", Some(2)) if term.atoms.len() == 4 && term.params.len() >= 2 => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite3 {
+                            vsite,
+                            i: offset + term.atoms[1] - 1,
+                            j: offset + term.atoms[2] - 1,
+                            k: offset + term.atoms[3] - 1,
+                            kind: VSite3Kind::FixedDist {
+                                a: term.params[0],
+                                d: term.params[1],
+                            },
+                        });
+                    }
+                    ("virtual_sites3", Some(4)) if term.atoms.len() == 4 && term.params.len() >= 3 => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite3 {
+                            vsite,
+                            i: offset + term.atoms[1] - 1,
+                            j: offset + term.atoms[2] - 1,
+                            k: offset + term.atoms[3] - 1,
+                            kind: VSite3Kind::OutOfPlane {
+                                a: term.params[0],
+                                b: term.params[1],
+                                c: term.params[2],
+                            },
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -184,6 +228,20 @@ fn build_full_topology(
                 if mol_settle_atoms.contains(&a) || mol_settle_atoms.contains(&b) {
                     return Err(format!(
                         "[ constraints ] cannot overlap [ settles ] atoms in {}",
+                        block.name
+                    ));
+                }
+                if mol_vsite_atoms.contains(&a) || mol_vsite_atoms.contains(&b) {
+                    return Err(format!(
+                        "[ constraints ] cannot act on [ virtual_sites3 ] atom in {}",
+                        block.name
+                    ));
+                }
+            }
+            for &va in &mol_vsite_atoms {
+                if mol_settle_atoms.contains(&va) {
+                    return Err(format!(
+                        "[ virtual_sites3 ] target cannot overlap [ settles ] atoms in {}",
                         block.name
                     ));
                 }
@@ -207,11 +265,13 @@ fn build_full_topology(
                                 k: term.params[1],
                             },
                         });
-                        // H-bond constraint candidate (mass < 1.5 amu)
+                        // H-bond constraint candidate (mass < 1.5 amu, excluding SETTLE and vsite atoms)
                         if (tmpl.atoms[term.atoms[0] - 1].mass < 1.5
                             || tmpl.atoms[term.atoms[1] - 1].mass < 1.5)
                             && !mol_settle_atoms.contains(&i)
                             && !mol_settle_atoms.contains(&j)
+                            && !mol_vsite_atoms.contains(&i)
+                            && !mol_vsite_atoms.contains(&j)
                         {
                             constraints.push(BondConstraint {
                                 i,
@@ -349,6 +409,7 @@ fn build_full_topology(
         constraints,
         explicit_constraints,
         settles,
+        vsites,
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
     })
@@ -474,6 +535,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--tau-t" => { tau_t_ps = next(i)?.parse().map_err(|_| "bad --tau-t")?; i += 2; }
             "--pressure" => { pressure_bar = Some(next(i)?.parse().map_err(|_| "bad --pressure")?); i += 2; }
             "--semiisotropic" => { baro_mode = BarostatMode::SemiIsotropicXyOnly; i += 1; }
+            "--semiisotropic-z" => { baro_mode = BarostatMode::SemiIsotropicZOnly; i += 1; }
             "--anisotropic" => { baro_mode = BarostatMode::Anisotropic; i += 1; }
             "--barostat-scale-vel" => { barostat_scale_vel = true; i += 1; }
             "--no-barostat-scale-vel" => { barostat_scale_vel = false; i += 1; }
@@ -973,13 +1035,18 @@ fn build_resident_gpu_engine(
     }
 
     let mut pairs_14 = Vec::with_capacity(topo.lj_pairs.len());
+    let mut seen_coul_14 = HashSet::<(usize, usize)>::new();
     for p in &topo.lj_pairs {
         let (a, b) = if p.atoms[0] < p.atoms[1] {
             (p.atoms[0], p.atoms[1])
         } else {
             (p.atoms[1], p.atoms[0])
         };
-        let fudge_qq = topo.coul_14_scales.get(&(a, b)).copied().unwrap_or(0.0);
+        let fudge_qq = if seen_coul_14.insert((a, b)) {
+            topo.coul_14_scales.get(&(a, b)).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
         pairs_14.push(Pair14Gpu {
             i: a as i32,
             j: b as i32,
@@ -1008,6 +1075,29 @@ fn build_resident_gpu_engine(
             hw2: s.hw2 as i32,
             d_oh: s.d_oh,
             d_hh: s.d_hh,
+        })
+        .collect();
+
+    let vsites: Vec<VSite3Gpu> = topo
+        .vsites
+        .iter()
+        .map(|v| {
+            let (kind, a, b, c) = match v.kind {
+                VSite3Kind::Linear { a, b } => (1, a, b, 0.0),
+                VSite3Kind::FixedDist { a, d } => (2, a, d, 0.0),
+                VSite3Kind::OutOfPlane { a, b, c } => (4, a, b, c),
+            };
+            VSite3Gpu {
+                vsite: v.vsite as i32,
+                i: v.i as i32,
+                j: v.j as i32,
+                k: v.k as i32,
+                kind,
+                _pad: 0,
+                a,
+                b,
+                c,
+            }
         })
         .collect();
 
@@ -1050,6 +1140,7 @@ fn build_resident_gpu_engine(
         &pairs_14,
         &lincs,
         &settles,
+        &vsites,
         cell,
         cfg.lj_cutoff_nm,
         beta,
@@ -1090,10 +1181,12 @@ fn remove_com_velocity(velocities: &mut [dynamol_core::Vec3], masses: &[f64], co
     let vcx = px / m_tot;
     let vcy = py / m_tot;
     let vcz = if com_mode == 1 { pz / m_tot } else { 0.0 };
-    for v in velocities.iter_mut() {
-        v[0] -= vcx;
-        v[1] -= vcy;
-        v[2] -= vcz;
+    for (v, &m) in velocities.iter_mut().zip(masses) {
+        if m > 0.0 {
+            v[0] -= vcx;
+            v[1] -= vcy;
+            v[2] -= vcz;
+        }
     }
 }
 
@@ -1163,7 +1256,17 @@ fn write_final_gro(
         }
     }
     let d = cell.diagonal;
-    writeln!(w, "{:10.5}{:10.5}{:10.5}", d[0], d[1], d[2]).map_err(|e| e.to_string())?;
+    let t = cell.tilt;
+    if t.iter().all(|&x| x == 0.0) {
+        writeln!(w, "{:10.5}{:10.5}{:10.5}", d[0], d[1], d[2]).map_err(|e| e.to_string())?;
+    } else {
+        writeln!(
+            w,
+            "{:10.5}{:10.5}{:10.5}{:10.5}{:10.5}{:10.5}{:10.5}{:10.5}{:10.5}",
+            d[0], d[1], d[2], 0.0, 0.0, t[0], 0.0, t[1], t[2]
+        )
+        .map_err(|e| e.to_string())?;
+    }
     w.flush().map_err(|e| e.to_string())
 }
 
@@ -1260,6 +1363,10 @@ fn run_md_cuda(
         _ => 0usize,
     };
     let mut active_topo = topo.clone();
+    if !active_topo.vsites.is_empty() && resume_from.is_none() {
+        let vsite_init = VSiteSystem::new(active_topo.vsites.clone(), &active_topo.masses)?;
+        vsite_init.construct_positions(cell, &mut positions)?;
+    }
     let init_lincs = active_topo.active_constraints(cfg.use_lincs);
     if !init_lincs.is_empty() && resume_from.is_none() {
         let lincs_init = LincsSystem::new(
@@ -1275,6 +1382,11 @@ fn run_md_cuda(
         settle_init.constrain_velocities(cell, &positions, &mut velocities)?;
     }
     if resume_from.is_none() {
+        for (v, &m) in velocities.iter_mut().zip(&active_topo.masses) {
+            if m <= 0.0 {
+                *v = [0.0; 3];
+            }
+        }
         remove_com_velocity(&mut velocities, &active_topo.masses, com_mode);
     }
     let mut avg_c6 = if cfg.disp_corr == DispCorr::EnerPres {
@@ -1362,7 +1474,8 @@ fn run_md_cuda(
         ke0_diag[2] += 0.5 * m * v[2] * v[2];
     }
     let ke0: f64 = ke0_diag[0] + ke0_diag[1] + ke0_diag[2];
-    let mut dof = (3 * active_topo.masses.len())
+    let massive_atoms = active_topo.masses.iter().filter(|&&m| m > 0.0).count();
+    let mut dof = (3 * massive_atoms)
         .saturating_sub(
             active_topo.active_constraints(cfg.use_lincs).len()
                 + 3 * active_topo.settles.len()
@@ -1628,7 +1741,8 @@ fn run_md_cuda(
                     }
                     positions = dyn_state.positions.clone();
                     velocities = dyn_state.velocities.clone();
-                    dof = (3 * active_topo.masses.len())
+                    let massive_now = active_topo.masses.iter().filter(|&&m| m > 0.0).count();
+                    dof = (3 * massive_now)
                         .saturating_sub(
                             active_topo.active_constraints(cfg.use_lincs).len()
                                 + 3 * active_topo.settles.len()

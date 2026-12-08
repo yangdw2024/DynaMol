@@ -8,6 +8,7 @@ pub mod molecular;
 pub mod nve;
 pub mod settle;
 pub mod spme;
+pub mod vsite;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 use std::collections::HashMap;
 

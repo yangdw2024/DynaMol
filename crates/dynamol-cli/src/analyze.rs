@@ -246,7 +246,13 @@ fn infer_evaporated_blocks(
 /// Standard Bondi van der Waals radius (nm) inferred from atomic mass (amu),
 /// falling back to `0.5 * 2^(1/6) * sigma` for non-standard masses.
 fn bondi_radius_nm(mass: f64, sigma_nm: f64) -> f64 {
-    if mass < 2.0 {
+    if mass <= 0.0 {
+        if sigma_nm > 0.0 {
+            0.5 * 1.122462048309373 * sigma_nm
+        } else {
+            0.0 // Massless virtual site without LJ radius
+        }
+    } else if mass < 2.0 {
         0.120 // H
     } else if (11.5..13.0).contains(&mass) {
         0.170 // C

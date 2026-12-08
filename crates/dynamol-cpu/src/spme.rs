@@ -421,7 +421,8 @@ pub fn evaluate_spme(
             let d = mic_displacement(cell, std::array::from_fn(|k| positions[i][k] - positions[j][k]));
             let r2: f64 = d.iter().map(|x| x * x).sum();
             let is_excl = excluded.contains(&(i, j));
-            if !is_excl && r2 >= rc2 {
+            let scale_14 = scaled_14.get(&(i, j)).copied();
+            if !is_excl && scale_14.is_none() && r2 >= rc2 {
                 continue;
             }
             if r2 == 0.0 {
@@ -431,21 +432,21 @@ pub fn evaluate_spme(
             let br = beta * r;
             let gauss = two_beta_sqrt_pi * (-br * br).exp();
             let qq = F_ELEC * qi * qj;
-            let (u_pair, f_over_r) = if is_excl {
-                let scale = scaled_14.get(&(i, j)).copied().unwrap_or(0.0);
-                let u_14 = qq * scale / r;
-                let u_ex = -qq * erf_f64(br) / r;
-                energy_coul_14 += u_14;
-                energy_excl += u_ex;
-                let num = scale - erf_f64(br);
-                (u_14 + u_ex, qq * (num / r + gauss) / r2)
-            } else {
+            let mut f_over_r = 0.0;
+            if is_excl {
+                energy_excl += -qq * erf_f64(br) / r;
+                f_over_r += qq * (-erf_f64(br) / r + gauss) / r2;
+            } else if r2 < rc2 {
                 let erfc_br = erfc_f64(br);
-                let u = qq * (erfc_br / r - shift_val);
-                energy_direct += u;
-                (u, qq * (erfc_br / r + gauss) / r2)
-            };
-            let _ = u_pair;
+                energy_direct += qq * (erfc_br / r - shift_val);
+                f_over_r += qq * (erfc_br / r + gauss) / r2;
+            }
+            if let Some(scale) = scale_14
+                && scale != 0.0
+            {
+                energy_coul_14 += qq * scale / r;
+                f_over_r += qq * scale / (r * r2);
+            }
             for a in 0..3 {
                 let fa = f_over_r * d[a];
                 forces[i][a] += fa;

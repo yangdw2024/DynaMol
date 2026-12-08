@@ -12,6 +12,7 @@ use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step_with_settle};
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
+use crate::vsite::{VSiteSystem, VirtualSite3};
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
@@ -47,6 +48,7 @@ pub struct FullTopology {
     pub constraints: Vec<BondConstraint>,
     pub explicit_constraints: Vec<BondConstraint>,
     pub settles: Vec<SettleConstraint>,
+    pub vsites: Vec<VirtualSite3>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
 }
@@ -70,7 +72,7 @@ impl FullTopology {
     }
 
     /// GROMACS-aligned average LJ dispersion coefficient `<C6>` (kJ/mol * nm^6) over all
-    /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` using Lorentz-Berthelot rules.
+    /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` for `comb_rule` 2 or 3.
     pub fn avg_c6(&self) -> f64 {
         let n = self.atom_type_ids.len();
         if n < 2 || self.atom_types.is_empty() {
@@ -224,6 +226,24 @@ impl FullTopology {
             }
         }
 
+        let mut vsites = Vec::new();
+        for v in &self.vsites {
+            if let (Some(nv), Some(ni), Some(nj), Some(nk)) = (
+                old_to_new[v.vsite],
+                old_to_new[v.i],
+                old_to_new[v.j],
+                old_to_new[v.k],
+            ) {
+                vsites.push(VirtualSite3 {
+                    vsite: nv,
+                    i: ni,
+                    j: nj,
+                    k: nk,
+                    kind: v.kind,
+                });
+            }
+        }
+
         Self {
             atom_types: self.atom_types.clone(),
             atom_type_ids,
@@ -237,6 +257,7 @@ impl FullTopology {
             constraints,
             explicit_constraints,
             settles,
+            vsites,
             wall_params,
             comb_rule: self.comb_rule,
         }
@@ -424,13 +445,27 @@ pub fn evaluate_full(
     cfg: &RunConfig,
 ) -> Result<EvalResult, String> {
     let n = positions.len();
+    let vsite_sys = if topo.vsites.is_empty() {
+        None
+    } else {
+        Some(VSiteSystem::new(topo.vsites.clone(), &topo.masses)?)
+    };
+    let mut reconstructed_pos;
+    let eval_pos: &[Vec3] = if let Some(ref vs) = vsite_sys {
+        reconstructed_pos = positions.to_vec();
+        vs.construct_positions(cell, &mut reconstructed_pos)?;
+        &reconstructed_pos
+    } else {
+        positions
+    };
+
     let mut energies = EnergyBreakdown::default();
     let mut forces = vec![[0.0; 3]; n];
     let mut virial = [[0.0; 3]; 3];
 
     // 1. Bonded interactions (bonds/1, angles/1, dihedrals/9 proper, dihedrals/4 improper)
     for term in &topo.bonded {
-        let local_xyz: Vec<Vec3> = term.atoms.iter().map(|&idx| positions[idx]).collect();
+        let local_xyz: Vec<Vec3> = term.atoms.iter().map(|&idx| eval_pos[idx]).collect();
         let sp = bonded::evaluate(cell, &local_xyz, term.potential)?;
         match term.kind {
             BondedKind::Bond => energies.bond += sp.energy,
@@ -448,7 +483,7 @@ pub fn evaluate_full(
 
     // 2. Multi-type LJ + exclusions + LJ-14
     let nb_in = NbInput {
-        positions,
+        positions: eval_pos,
         types: &topo.atom_types,
         atom_types: &topo.atom_type_ids,
         exclusions: &topo.exclusions,
@@ -476,7 +511,7 @@ pub fn evaluate_full(
         ewald_cell.diagonal[2] *= cfg.ewald_zfac;
         let spme_out = evaluate_spme(
             ewald_cell,
-            positions,
+            eval_pos,
             &topo.charges,
             &topo.excl_set,
             &topo.coul_14_scales,
@@ -497,7 +532,7 @@ pub fn evaluate_full(
 
     // 4. M3B 3dc Yeh-Berkowitz dipole correction
     if cfg.enable_3dc {
-        let dc = evaluate_3dc(cell, positions, &topo.charges, cfg.ewald_zfac)?;
+        let dc = evaluate_3dc(cell, eval_pos, &topo.charges, cfg.ewald_zfac)?;
         energies.slab_3dc = dc.energy;
         for (dst, src) in forces.iter_mut().zip(&dc.forces) {
             for a in 0..3 {
@@ -509,7 +544,7 @@ pub fn evaluate_full(
 
     // 5. M3B dual 9-3 Z-walls
     if let Some(w_cfg) = cfg.z_walls {
-        let w = evaluate_z_walls_93(cell, positions, &topo.wall_params, w_cfg)?;
+        let w = evaluate_z_walls_93(cell, eval_pos, &topo.wall_params, w_cfg)?;
         energies.z_walls = w.energy;
         for (dst, src) in forces.iter_mut().zip(&w.forces) {
             for a in 0..3 {
@@ -517,6 +552,11 @@ pub fn evaluate_full(
             }
         }
         add_virial(&mut virial, &w.virial);
+    }
+
+    // 5b. Redistribute virtual site forces & transfer virial onto constructing atoms
+    if let Some(ref vs) = vsite_sys {
+        vs.redistribute_forces(cell, eval_pos, &mut forces, &mut virial)?;
     }
 
     // 6. Analytical isotropic long-range LJ dispersion correction (DispCorr = EnerPres)
@@ -603,10 +643,12 @@ pub fn run_md(
             let vcx = px / m_tot;
             let vcy = py / m_tot;
             let vcz = if com_mode == 1 { pz / m_tot } else { 0.0 };
-            for v in vels.iter_mut() {
-                v[0] -= vcx;
-                v[1] -= vcy;
-                v[2] -= vcz;
+            for (v, &m) in vels.iter_mut().zip(masses) {
+                if m > 0.0 {
+                    v[0] -= vcx;
+                    v[1] -= vcy;
+                    v[2] -= vcz;
+                }
             }
         }
     };
@@ -618,6 +660,13 @@ pub fn run_md(
         cfg.lincs_iter,
     )?;
     let mut settle = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
+    let mut vsites = VSiteSystem::new(active_topo.vsites.clone(), &active_topo.masses)?;
+    if !vsites.is_empty() {
+        vsites.construct_positions(cell, &mut positions)?;
+        for s in &vsites.sites {
+            velocities[s.vsite] = [0.0; 3];
+        }
+    }
     if resume_cpt.is_none() {
         if !lincs.constraints.is_empty() {
             lincs.constrain_velocities(cell, &positions, &mut velocities)?;
@@ -627,7 +676,8 @@ pub fn run_md(
         }
         remove_com(&mut velocities, &active_topo.masses);
     }
-    let mut dof = (3 * positions.len())
+    let massive_atoms = active_topo.masses.iter().filter(|&&m| m > 0.0).count();
+    let mut dof = (3 * massive_atoms)
         .saturating_sub(lincs.dof_removed() + settle.dof_removed() + com_dof)
         .max(1);
 
@@ -694,6 +744,9 @@ pub fn run_md(
                 &settle,
                 cfg.dt_ps,
             )?;
+            if !vsites.is_empty() {
+                vsites.construct_positions(cell, &mut positions)?;
+            }
             let mut total_vir = cur_eval.virial;
             add_virial(&mut total_vir, &vir_constr);
 
@@ -721,6 +774,9 @@ pub fn run_md(
                     cfg.dt_ps,
                     &mut rng,
                 );
+                if !vsites.is_empty() {
+                    vsites.construct_positions(cell, &mut positions)?;
+                }
                 if cfg.barostat_scale_vel {
                     e_kin = ke_of(&velocities, &active_topo.masses);
                 }
@@ -757,7 +813,9 @@ pub fn run_md(
                         cfg.lincs_iter,
                     )?;
                     settle = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
-                    dof = (3 * positions.len())
+                    vsites = VSiteSystem::new(active_topo.vsites.clone(), &active_topo.masses)?;
+                    let massive_now = active_topo.masses.iter().filter(|&&m| m > 0.0).count();
+                    dof = (3 * massive_now)
                         .saturating_sub(lincs.dof_removed() + settle.dof_removed() + com_dof)
                         .max(1);
                     if let Some(ref mut vr) = thermo {

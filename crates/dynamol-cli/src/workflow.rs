@@ -81,6 +81,8 @@ struct StageSpec {
     #[serde(default = "default_true")]
     semiisotropic: bool,
     #[serde(default)]
+    semiisotropic_z: bool,
+    #[serde(default)]
     anisotropic: bool,
     #[serde(default = "default_tau_p")]
     tau_p_ps: f64,
@@ -334,6 +336,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     cmd.push(st.tau_p_ps.to_string());
                     if st.anisotropic {
                         cmd.push("--anisotropic".into());
+                    } else if st.semiisotropic_z {
+                        cmd.push("--semiisotropic-z".into());
                     } else if st.semiisotropic {
                         cmd.push("--semiisotropic".into());
                     }

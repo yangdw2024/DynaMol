@@ -154,6 +154,8 @@ pub enum BarostatMode {
     Isotropic,
     /// Couple XY isotropically, keep Z fixed (standard for 2D slab/thin-film with vacuum).
     SemiIsotropicXyOnly,
+    /// Fix XY area (`m00 = m11 = 1`), couple Z (`P_zz`) only (NPzT for planar interfaces & membranes).
+    SemiIsotropicZOnly,
     /// Full 3x3 upper-triangular anisotropic cell coupling for triclinic molecular crystals.
     Anisotropic,
 }
@@ -229,6 +231,26 @@ impl CRescale {
                     / 2.0;
                 let s = (drift + noise).clamp(-0.05, 0.05).exp();
                 [s, s, 1.0, 0.0, 0.0, 0.0]
+            }
+            BarostatMode::SemiIsotropicZOnly => {
+                if !vol.is_finite()
+                    || vol <= 0.0
+                    || !self.tau_p_ps.is_finite()
+                    || self.tau_p_ps <= 0.0
+                    || !self.compressibility_bar_inv.is_finite()
+                    || self.compressibility_bar_inv < 0.0
+                {
+                    return [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+                }
+                let p_zz = pressure_bar[2][2];
+                let drift = -(self.compressibility_bar_inv * dt / self.tau_p_ps)
+                    * (self.p_ref_bar - p_zz);
+                let noise = (2.0 * kbt_bar_nm3 * self.compressibility_bar_inv * dt
+                    / (vol * self.tau_p_ps))
+                    .sqrt()
+                    * rng.normal();
+                let s = (drift + noise).clamp(-0.05, 0.05).exp();
+                [1.0, 1.0, s, 0.0, 0.0, 0.0]
             }
             BarostatMode::Anisotropic => {
                 if !vol.is_finite()
@@ -663,6 +685,59 @@ mod tests {
                 assert!((r_rec - pos0[idx][i]).abs() < 1e-14);
                 assert!((v_rec - vel0[idx][i]).abs() < 1e-14);
             }
+        }
+    }
+
+    #[test]
+    fn semiisotropic_z_npzt_fixes_xy_and_couples_pzz_symplectically() {
+        let mut cell = Cell {
+            diagonal: [3.0, 2.8, 5.0],
+            tilt: [0.3, -0.2, 0.25],
+        };
+        let orig_cell = cell;
+        let mut pos = vec![[0.5, 1.1, 2.0], [1.8, 0.4, 3.2]];
+        let mut vel = vec![[0.3, -0.7, 0.5], [-0.4, 0.2, 0.9]];
+        let pos0 = pos.clone();
+        let vel0 = vel.clone();
+        let br = CRescale {
+            mode: BarostatMode::SemiIsotropicZOnly,
+            p_ref_bar: 1.0,
+            tau_p_ps: 1.0,
+            compressibility_bar_inv: 4.5e-5,
+            temp_ref_k: 0.0, // deterministic drift check
+        };
+        let p_tensor = [
+            [800.0, 0.0, 0.0],
+            [0.0, -400.0, 0.0],
+            [0.0, 0.0, 501.0],
+        ];
+        let mut rng = RngState::from_seed(77);
+        let mat = br.compute_matrix(cell, p_tensor, 0.01, &mut rng);
+        assert_eq!(mat[0], 1.0);
+        assert_eq!(mat[1], 1.0);
+        assert_eq!(mat[3], 0.0);
+        assert_eq!(mat[4], 0.0);
+        assert_eq!(mat[5], 0.0);
+        let expected_s = (4.5e-5_f64 * 0.01 * (501.0 - 1.0)).exp();
+        assert!((mat[2] - expected_s).abs() < 1e-14);
+
+        let mut rng2 = RngState::from_seed(77);
+        br.apply_with_velocities(&mut cell, &mut pos, Some(&mut vel), p_tensor, 0.01, &mut rng2);
+        // XY dimensions and all tilt parameters must remain invariant; only cz scales
+        assert_eq!(cell.diagonal[0], orig_cell.diagonal[0]);
+        assert_eq!(cell.diagonal[1], orig_cell.diagonal[1]);
+        assert_eq!(cell.tilt, orig_cell.tilt);
+        assert!((cell.diagonal[2] - orig_cell.diagonal[2] * expected_s).abs() < 1e-14);
+        for idx in 0..pos.len() {
+            assert_eq!(pos[idx][0], pos0[idx][0]);
+            assert_eq!(pos[idx][1], pos0[idx][1]);
+            assert!((pos[idx][2] - pos0[idx][2] * expected_s).abs() < 1e-14);
+            assert_eq!(vel[idx][0], vel0[idx][0]);
+            assert_eq!(vel[idx][1], vel0[idx][1]);
+            assert!((vel[idx][2] - vel0[idx][2] / expected_s).abs() < 1e-14);
+            let dot0: f64 = (0..3).map(|k| pos0[idx][k] * vel0[idx][k]).sum();
+            let dot1: f64 = (0..3).map(|k| pos[idx][k] * vel[idx][k]).sum();
+            assert!((dot1 - dot0).abs() < 1e-14);
         }
     }
 }

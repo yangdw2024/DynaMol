@@ -148,7 +148,7 @@ impl AtomType {
             [bond, v] => (Some((*bond).to_owned()), Some(integer(v, "atomic number")?)),
             _ => return Err("unsupported atom type field count".into()),
         };
-        if *ptype != "A" {
+        if !matches!(*ptype, "A" | "D" | "V") {
             return Err(format!("unsupported particle type {ptype}"));
         }
         // A negative sigma has a distinct GROMACS meaning. This subset only
@@ -237,7 +237,7 @@ impl Term {
         let arity = match kind {
             "bonds" | "pairs" | "constraints" => 2,
             "angles" => 3,
-            "dihedrals" => 4,
+            "dihedrals" | "virtual_sites3" => 4,
             "settles" => 1,
             _ => return Err(format!("unsupported term {kind}")),
         };
@@ -251,6 +251,7 @@ impl Term {
         let valid = match kind {
             "dihedrals" => matches!(function, 1 | 2 | 3 | 4 | 9),
             "angles" => matches!(function, 1 | 5),
+            "virtual_sites3" => matches!(function, 1 | 2 | 4),
             _ => function == 1,
         };
         if !valid {
@@ -259,6 +260,8 @@ impl Term {
         let required = match (kind, function) {
             ("constraints", 1) => 1,
             ("angles", 5) => 4,
+            ("virtual_sites3", 1 | 2) => 2,
+            ("virtual_sites3", 4) => 3,
             ("bonds" | "pairs" | "angles" | "settles", _) => 2,
             ("dihedrals", 2) => 2,
             ("dihedrals", 3) => 6,
@@ -294,6 +297,12 @@ impl Term {
         }
         if kind == "angles" && function == 5 && params[2] == 0.0 && params[3] != 0.0 {
             return Err("invalid Urey-Bradley r13=0 with nonzero k_ub".into());
+        }
+        if kind == "virtual_sites3" && function == 2 && params[1] <= 0.0 {
+            return Err(format!(
+                "invalid virtual_sites3/2 distance d={} (must be positive)",
+                params[1]
+            ));
         }
         if kind == "settles" {
             if atoms[0] + 2 > natoms {
@@ -381,6 +390,7 @@ impl Parser {
             | "exclusions"
             | "settles"
             | "constraints"
+            | "virtual_sites3"
                 if self.current_molecule.is_some() => {}
             "system" if !self.templates.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
@@ -437,7 +447,8 @@ impl Parser {
             | "pairs"
             | "exclusions"
             | "settles"
-            | "constraints" => {
+            | "constraints"
+            | "virtual_sites3" => {
                 let name = self
                     .current_molecule
                     .as_ref()
@@ -488,13 +499,24 @@ impl Parser {
                     .atom_count
                     .checked_add(size)
                     .ok_or("total atom count overflow")?;
-                if count != 0
-                    && let Some(atom) = mol.atoms.iter().find(|a| a.mass <= 0.0)
-                {
-                    return Err(format!(
-                        "nonpositive mass of instantiated {name} atom {} ({}:{})",
-                        atom.nr, atom.source.file, atom.source.line
-                    ));
+                if count != 0 {
+                    for atom in &mol.atoms {
+                        let is_vsite = mol.terms.iter().any(|t| {
+                            t.kind == "virtual_sites3" && t.atoms.first() == Some(&atom.nr)
+                        });
+                        if atom.mass < 0.0 || (atom.mass == 0.0 && !is_vsite) {
+                            return Err(format!(
+                                "nonpositive mass of instantiated {name} atom {} ({}:{})",
+                                atom.nr, atom.source.file, atom.source.line
+                            ));
+                        }
+                        if is_vsite && atom.mass != 0.0 {
+                            return Err(format!(
+                                "virtual_sites3 target of instantiated {name} atom {} must have zero mass ({}:{})",
+                                atom.nr, atom.source.file, atom.source.line
+                            ));
+                        }
+                    }
                 }
                 self.blocks.push(Block {
                     name: (*name).into(),
@@ -784,5 +806,20 @@ mod tests {
         assert!(Inputs::new(&top, &bad_con_fn).parse().unwrap_err().contains("unsupported constraints function 2"));
         let bad_ub = mol.replace("120.0 334.72 0.241 29288.0", "120.0 334.72");
         assert!(Inputs::new(&top, &bad_ub).parse().unwrap_err().contains("angles/5 requires 4"));
+    }
+
+    #[test]
+    fn parses_virtual_sites3_and_massless_dummy_atomtype() {
+        let header = "[defaults]\n1 2 yes 0.5 0.8333\n[atomtypes]\nOW 8 15.9994 0.0 A 0.31589 0.774908\nHW 1 1.008 0.0 A 0.0 0.0\nMW 0 0.0 0.0 D 0.0 0.0\n";
+        let tip4p = "[moleculetype]\nSOL 2\n[atoms]\n1 OW 1 SOL OW 1 0.0 15.9994\n2 HW 1 SOL HW1 1 0.5564 1.008\n3 HW 1 SOL HW2 1 0.5564 1.008\n4 MW 1 SOL MW 1 -1.1128 0.0\n[settles]\n1 1 0.09572 0.15139\n[virtual_sites3]\n4 1 2 3 1 0.13194 0.13194\n[exclusions]\n1 2 3 4\n2 1 3 4\n3 1 2 4\n4 1 2 3\n";
+        let top = format!("{header}#include \"mol.itp\"\n[system]\nTIP4P\n[molecules]\nSOL 2\n");
+        let parsed = Inputs::new(&top, tip4p).parse().unwrap();
+        let sol = &parsed.templates["SOL"];
+        let vs: Vec<_> = sol.terms.iter().filter(|t| t.kind == "virtual_sites3").collect();
+        assert_eq!(vs.len(), 1);
+        assert_eq!(vs[0].function, Some(1));
+        assert_eq!(vs[0].atoms, vec![4, 1, 2, 3]);
+        assert_eq!(parsed.atom_types["MW"].particle_type, "D");
+        assert_eq!(sol.atoms[3].mass, 0.0);
     }
 }

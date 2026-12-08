@@ -2,6 +2,28 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.6.0] - 2026-12-08
+
+Backward-compatible minor feature release completing exact `DispCorr = EnerPres` exclusion-pair accounting for `nrexcl < 3` and virtual-site topologies, adding Z-only semi-isotropic **NPzT** barostatting (`--semiisotropic-z` / `"semiisotropic_z": true`), adding `[ virtual_sites3 ]` (`funct = 1, 2, 4`) across CPU and CUDA (`f64` + `--fast`), preserving 9-component triclinic boxes in `--gro-out`, and introducing a zero-hardcoding one-click PLY Binary/Ternary OPV workflow and Chapter 4 auto-plotting pipeline (`verification/run_ply_opv_pipeline.py`).
+
+### Added
+- **NPzT Z-Only Semi-Isotropic Barostat (`--semiisotropic-z`)** (`dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `BarostatMode::SemiIsotropicZOnly` (`ensemble.rs`) implementing 1D Bernetti–Bussi C-rescale along `z` (`[1.0, 1.0, s, 0.0, 0.0, 0.0]`) with fixed XY cross-sectional area (`d_xy = 0.0`), exposed via CLI `--semiisotropic-z` (`run.rs`) and `dynamol workflow` `"semiisotropic_z": true` (`workflow.rs`).
+  - Verified on both orthogonal and skewed triclinic two-phase slabs across CPU `f64`, CUDA `f64`, CUDA `--fast`, and `dynamol workflow`: exact `dXY = 0.00e+00 nm` invariance with `P_zz` relaxation (`cz: 3.60000 -> 4.29221 nm` ortho, `4.28771 nm` triclinic), matching WSL `GROMACS 2026.3 double` `semiisotropic` (`compressibility = 0.0 5e-4`).
+- **3-Body Virtual Sites (`[ virtual_sites3 ] funct = 1, 2, 4`) & TIP4P Support** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Parsed `"D" | "V"` dummy atom types and `[ virtual_sites3 ]` (`funct = 1` linear / TIP4P, `funct = 2` fixed-distance, `funct = 4` out-of-plane) in `top.rs`, enforcing zero mass on virtual-site targets and positive mass on physical/constructing atoms.
+  - Added `VSiteSystem` (`vsite.rs`) with triclinic MIC reconstruction, chain-rule force redistribution, and exact symmetrized virial transfer (`-0.5 * (-dv (x) Fv + rij (x) dfj + rik (x) dfk)`), plus `VSite3Gpu`, `k_res_construct_vsites3`, `k_res_vsite_redistribute_f64`, and `k_res_vsite_redistribute_f32` (`resident.rs`, `resident_m3.cu`) with zero-mass guards in leapfrog/steep/velocity/COM/evaporation kernels and `3 * massive_atoms` DOF accounting.
+  - Verified against WSL `gmx_d`: skewed triclinic `funct = 2, 4` dimer (`|dU_cpu| = 2.81e-8`, `|dU_cuda_f64| = 2.78e-8 kJ/mol`, `max|dVir| = 1.07e-5 kJ/mol`, residual force on virtual sites `0.0`); 216-water TIP4P/2005 (`funct = 1`) single-point (`|dU(cuda_f64 vs gmx_d)| = 7.94e-6 kJ/mol`, `rel = 2.99e-9`, `|dU(cuda_f64 vs cpu_f64)| = 4.37e-11`, `0.0` dummy force), equilibrated 500-step NVE (`dE_tot = +1.447 kJ/mol`), and 298 K NPzT liquid density (`1.0180 g/cm³`).
+- **One-Click PLY Binary/Ternary OPV Workflow & Chapter 4 Auto-Plotting (`verification/run_ply_opv_pipeline.py`) & v1.6.0 Verification (`verification/verify_v1_6_0_features.py`)**:
+  - Added isolated, read-only source SHA-256 verified pipeline executing `dynamol workflow` (native `.xtc`), `gmx_d check` validation, `dynamol analyze --csv-dir`, `plot_opv_morphology.py` (300-DPI 2x2), extended 300-DPI 6-panel Chapter 4 comparison, and Origin summary CSVs; verified on `p4PM6:ClFFCl` (`69,110` atoms, `71.46 ns/day`) and `PM6:HDO:BT1` (`83,930` atoms, `6` XTC frames each passed `gmx_d check`).
+  - Confirmed zero throughput regression on 83,930-atom `PM6:HDO:BT1` (`r_cut = 1.2 nm`, `64^3` SPME, `LINCS`, `DispCorr = EnerPres`, 10k steps): **`62.90 ns/day`** (`2.747 ms/step`), `1,385.6 MiB` VRAM, `0` displacement rebuilds, `rel_U = 1.81e-7`.
+
+### Fixed
+- **`DispCorr = EnerPres` `nrexcl < 3` Exclusion & 1-4 Decoupling** (`run.rs`, `spme.rs`):
+  - Stopped inserting `[ pairs ]` into `excl_set`/`exclusions` in `build_full_topology`, decoupled `scaled_14` from `is_excl` in `evaluate_spme`, accumulated repeated `[ pairs ]` `fudge_qq` consistently on CPU and GPU, and verified `DispCorr` and total energy alignment on small dense boxes (`N < 300`, including `nrexcl = 2` + `[ pairs ]`, `Force-switch`, and TIP4P `MW` in `[ exclusions ]`) to `dDC = 4.51e-13 – 1.53e-10 kJ/mol` and `dU = 7.11e-9 – 1.47e-8 kJ/mol`.
+- **Triclinic `--gro-out` Box Serialization & Audit Hardening** (`run.rs`, `analyze.rs`, `top.rs`, `vsite.rs`, `engine.rs`, `resident.rs`, `resident_m3.cu`):
+  - Fixed `write_final_gro` to preserve 9-component triclinic box vectors on `--gro-out`; returned `0.0` Bondi radius for massless zero-sigma virtual sites in FVR analysis; restored Urey–Bradley `r13 = 0` check; skipped zero-mass virtual sites in CPU COM velocity subtraction; moved exclusion filtering before overlap checks in `k_nonbonded_sr_f64`; and surfaced device errors synchronously after virtual-site reconstruction.
+
 ## [1.5.0] - 2026-12-07
 
 Backward-compatible minor feature & performance release adding CHARMM Urey–Bradley angles (`[ angles ] funct = 5`), general bond-length constraints (`[ constraints ] funct = 1`) with automatic LINCS activation and exclusion generation, GPU nonbonded/neighbor-list/LINCS kernel acceleration pushing 83,930-atom dense dry-bulk throughput to **60.8–63.0 ns/day**, and an organic/TIP3P water planar bilayer interfacial tension & density-profile benchmark against WSL `GROMACS 2026.3 double`.
