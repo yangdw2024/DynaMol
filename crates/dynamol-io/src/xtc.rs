@@ -450,6 +450,7 @@ struct BitWriter {
 }
 
 impl BitWriter {
+    #[allow(dead_code)]
     fn new() -> Self {
         Self {
             buf: Vec::new(),
@@ -458,6 +459,19 @@ impl BitWriter {
         }
     }
 
+    #[allow(dead_code)]
+    fn finish(mut self) -> Vec<u8> {
+        self.flush_bits();
+        self.buf
+    }
+
+    fn reset(&mut self) {
+        self.buf.clear();
+        self.cur = 0;
+        self.bits = 0;
+    }
+
+    #[inline]
     fn send_bits(&mut self, mut nbits: u32, val: u32) {
         while nbits >= 8 {
             nbits -= 8;
@@ -476,6 +490,7 @@ impl BitWriter {
         }
     }
 
+    #[inline]
     fn send_ints(&mut self, mut nbits: u32, sizes: [u32; 3], nums: [i32; 3]) {
         let mut val: u128 = ((nums[0] as u128) * (sizes[1] as u128) + (nums[1] as u128))
             * (sizes[2] as u128)
@@ -490,18 +505,22 @@ impl BitWriter {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn flush_bits(&mut self) {
         if self.bits > 0 {
             self.buf.push(((self.cur << (8 - self.bits)) & 0xFF) as u8);
+            self.bits = 0;
         }
-        self.buf
     }
 }
 
 /// Pure-Rust GROMACS `.xtc` (XDR / 1995 compressed 3DFCOORD) trajectory writer.
+/// Uses reusable scratch buffers and single whole-frame serialization to prevent partial frames.
 pub struct XtcWriter {
     w: BufWriter<File>,
     precision: f32,
+    qcoords: Vec<[i32; 3]>,
+    bw: BitWriter,
+    frame_buf: Vec<u8>,
 }
 
 impl XtcWriter {
@@ -517,8 +536,15 @@ impl XtcWriter {
         }
         let f = File::create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
         Ok(Self {
-            w: BufWriter::new(f),
+            w: BufWriter::with_capacity(256 * 1024, f),
             precision,
+            qcoords: Vec::new(),
+            bw: BitWriter {
+                buf: Vec::new(),
+                cur: 0,
+                bits: 0,
+            },
+            frame_buf: Vec::new(),
         })
     }
 
@@ -528,18 +554,12 @@ impl XtcWriter {
             i32::try_from(natoms).map_err(|_| "XTC atom count exceeds i32::MAX".to_string())?;
         let step_i = (frame.step.min(i32::MAX as u64)) as i32;
 
-        self.w
-            .write_all(&XTC_MAGIC_1995.to_be_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&natoms_i.to_be_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&step_i.to_be_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&(frame.time_ps as f32).to_be_bytes())
-            .map_err(|e| e.to_string())?;
+        self.frame_buf.clear();
+        self.frame_buf.extend_from_slice(&XTC_MAGIC_1995.to_be_bytes());
+        self.frame_buf.extend_from_slice(&natoms_i.to_be_bytes());
+        self.frame_buf.extend_from_slice(&step_i.to_be_bytes());
+        self.frame_buf
+            .extend_from_slice(&(frame.time_ps as f32).to_be_bytes());
 
         // Row-major GROMACS box vectors: v1=(ax,0,0), v2=(bx,by,0), v3=(cx,cy,cz)
         let box_mat = [
@@ -554,29 +574,25 @@ impl XtcWriter {
             frame.cell.diagonal[2] as f32,
         ];
         for v in box_mat {
-            self.w
-                .write_all(&v.to_be_bytes())
-                .map_err(|e| e.to_string())?;
+            self.frame_buf.extend_from_slice(&v.to_be_bytes());
         }
 
         // Coordinate size header (lsize == natoms)
-        self.w
-            .write_all(&natoms_i.to_be_bytes())
-            .map_err(|e| e.to_string())?;
+        self.frame_buf.extend_from_slice(&natoms_i.to_be_bytes());
 
         if natoms <= 9 {
             for p in &frame.positions {
                 for &coord in p {
-                    self.w
-                        .write_all(&(coord as f32).to_be_bytes())
-                        .map_err(|e| e.to_string())?;
+                    self.frame_buf
+                        .extend_from_slice(&(coord as f32).to_be_bytes());
                 }
             }
-            return Ok(());
+            return self.w.write_all(&self.frame_buf).map_err(|e| e.to_string());
         }
 
         let prec_f64 = self.precision as f64;
-        let mut qcoords = Vec::with_capacity(natoms);
+        self.qcoords.clear();
+        self.qcoords.reserve(natoms.saturating_sub(self.qcoords.capacity()));
         let mut minint = [i32::MAX; 3];
         let mut maxint = [i32::MIN; 3];
         for p in &frame.positions {
@@ -601,7 +617,7 @@ impl XtcWriter {
                     maxint[d] = iv;
                 }
             }
-            qcoords.push(c);
+            self.qcoords.push(c);
         }
 
         let mut sizeint = [0u32; 3];
@@ -629,50 +645,47 @@ impl XtcWriter {
 
         // Pick a balanced initial smallidx (~256 integer span = 0.256 nm at prec=1000)
         let init_smallidx = 24usize.clamp(FIRSTIDX, MAGICINTS.len() - 1);
-        let payload = encode_compressed_coords(
-            &qcoords,
+        encode_compressed_coords_into(
+            &self.qcoords,
             minint,
             sizeint,
             large_box,
             bitsize,
             bitsizeint,
             init_smallidx,
+            &mut self.bw,
         );
-        let nbytes = u32::try_from(payload.len())
+        let nbytes = u32::try_from(self.bw.buf.len())
             .map_err(|_| "XTC compressed frame exceeds u32::MAX bytes".to_string())?;
         let pad = ((4 - (nbytes % 4)) % 4) as usize;
 
-        self.w
-            .write_all(&self.precision.to_be_bytes())
-            .map_err(|e| e.to_string())?;
+        self.frame_buf
+            .extend_from_slice(&self.precision.to_be_bytes());
         for v in minint {
-            self.w
-                .write_all(&v.to_be_bytes())
-                .map_err(|e| e.to_string())?;
+            self.frame_buf.extend_from_slice(&v.to_be_bytes());
         }
         for v in maxint {
-            self.w
-                .write_all(&v.to_be_bytes())
-                .map_err(|e| e.to_string())?;
+            self.frame_buf.extend_from_slice(&v.to_be_bytes());
         }
-        self.w
-            .write_all(&(init_smallidx as i32).to_be_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&nbytes.to_be_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w.write_all(&payload).map_err(|e| e.to_string())?;
+        self.frame_buf
+            .extend_from_slice(&(init_smallidx as i32).to_be_bytes());
+        self.frame_buf.extend_from_slice(&nbytes.to_be_bytes());
+        self.frame_buf.extend_from_slice(&self.bw.buf);
         if pad > 0 {
             let zeros = [0u8; 4];
-            self.w
-                .write_all(&zeros[..pad])
-                .map_err(|e| e.to_string())?;
+            self.frame_buf.extend_from_slice(&zeros[..pad]);
         }
-        Ok(())
+        self.w.write_all(&self.frame_buf).map_err(|e| e.to_string())
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
         self.w.flush().map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for XtcWriter {
+    fn drop(&mut self) {
+        let _ = self.w.flush();
     }
 }
 
@@ -687,7 +700,8 @@ fn delta_fits(a: [i32; 3], b: [i32; 3], limit: i32) -> bool {
     true
 }
 
-fn encode_compressed_coords(
+#[allow(clippy::too_many_arguments)]
+fn encode_compressed_coords_into(
     coords: &[[i32; 3]],
     minint: [i32; 3],
     sizeint: [u32; 3],
@@ -695,9 +709,10 @@ fn encode_compressed_coords(
     bitsize: u32,
     bitsizeint: [u32; 3],
     init_smallidx: usize,
-) -> Vec<u8> {
+    bw: &mut BitWriter,
+) {
     let natoms = coords.len();
-    let mut bw = BitWriter::new();
+    bw.reset();
     let mut idx = init_smallidx.clamp(FIRSTIDX, MAGICINTS.len() - 1);
     let mut smallnum = (MAGICINTS[idx] / 2) as i32;
     let mut smaller = if idx > FIRSTIDX {
@@ -815,7 +830,7 @@ fn encode_compressed_coords(
         i += n_follow + 1;
     }
 
-    bw.finish()
+    bw.flush_bits();
 }
 
 #[cfg(test)]

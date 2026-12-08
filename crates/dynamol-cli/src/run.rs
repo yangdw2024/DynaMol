@@ -6,9 +6,11 @@ use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::bonded::Potential as BondedPot;
 #[cfg(feature = "cuda")]
 use dynamol_cpu::engine::{
-    EnergyBreakdown, EvalResult, RunSummary, SampledFrame, StepRecord, dispersion_correction,
+    EnergyBreakdown, EvalResult, RunSummary, StepRecord, dispersion_correction,
 };
-use dynamol_cpu::engine::{BondedKind, BondedTerm, DispCorr, FullTopology, RunConfig, run_md};
+use dynamol_cpu::engine::{
+    BondedKind, BondedTerm, DispCorr, FullTopology, PositionRestraint, RunConfig, run_md,
+};
 #[cfg(feature = "cuda")]
 use dynamol_cpu::ensemble::{CRescale, KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
@@ -24,13 +26,13 @@ use dynamol_cpu::settle::SettleConstraint;
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
 use dynamol_cpu::vsite::VSiteSystem;
-use dynamol_cpu::vsite::{VSite3Kind, VirtualSite3};
+use dynamol_cpu::vsite::{VSiteKind, VirtualSite};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{
-    HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine, SettleGpu,
-    UbAngleGpu, VSite3Gpu,
+    HarmonicImproperGpu, LincsGpu, Pair14Gpu, PosResGpu, RbDihedralGpu, ResidentGpuEngine,
+    SettleGpu, UbAngleGpu, VSiteGpu,
 };
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
@@ -53,6 +55,7 @@ struct GpuRunStats {
 fn build_full_topology(
     model: &dynamol_io::Model,
     wall_type_name: Option<&str>,
+    ref_positions: &[[f64; 3]],
 ) -> Result<FullTopology, String> {
     let n = model.gro.atoms.len();
     let mut type_index = BTreeMap::<String, usize>::new();
@@ -80,7 +83,8 @@ fn build_full_topology(
     let mut constraints = Vec::<BondConstraint>::new();
     let mut explicit_constraints = Vec::<BondConstraint>::new();
     let mut settles = Vec::<SettleConstraint>::new();
-    let mut vsites = Vec::<VirtualSite3>::new();
+    let mut vsites = Vec::<VirtualSite>::new();
+    let mut posres = Vec::<PositionRestraint>::new();
     let mut wall_params = Vec::with_capacity(n);
 
     let fudge_qq = model.top.defaults.fudge_qq;
@@ -178,15 +182,39 @@ fn build_full_topology(
                             d_hh: term.params[1],
                         });
                     }
+                    ("virtual_sites2", Some(1)) if term.atoms.len() == 3 && !term.params.is_empty() => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite {
+                            vsite,
+                            kind: VSiteKind::TwoLinear {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                a: term.params[0],
+                            },
+                        });
+                    }
+                    ("virtual_sites2", Some(2)) if term.atoms.len() == 3 && !term.params.is_empty() => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite {
+                            vsite,
+                            kind: VSiteKind::TwoFixedDist {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                d: term.params[0],
+                            },
+                        });
+                    }
                     ("virtual_sites3", Some(1)) if term.atoms.len() == 4 && term.params.len() >= 2 => {
                         let vsite = offset + term.atoms[0] - 1;
                         mol_vsite_atoms.insert(vsite);
-                        vsites.push(VirtualSite3 {
+                        vsites.push(VirtualSite {
                             vsite,
-                            i: offset + term.atoms[1] - 1,
-                            j: offset + term.atoms[2] - 1,
-                            k: offset + term.atoms[3] - 1,
-                            kind: VSite3Kind::Linear {
+                            kind: VSiteKind::ThreeLinear {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                k: offset + term.atoms[3] - 1,
                                 a: term.params[0],
                                 b: term.params[1],
                             },
@@ -195,12 +223,12 @@ fn build_full_topology(
                     ("virtual_sites3", Some(2)) if term.atoms.len() == 4 && term.params.len() >= 2 => {
                         let vsite = offset + term.atoms[0] - 1;
                         mol_vsite_atoms.insert(vsite);
-                        vsites.push(VirtualSite3 {
+                        vsites.push(VirtualSite {
                             vsite,
-                            i: offset + term.atoms[1] - 1,
-                            j: offset + term.atoms[2] - 1,
-                            k: offset + term.atoms[3] - 1,
-                            kind: VSite3Kind::FixedDist {
+                            kind: VSiteKind::ThreeFixedDist {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                k: offset + term.atoms[3] - 1,
                                 a: term.params[0],
                                 d: term.params[1],
                             },
@@ -209,16 +237,40 @@ fn build_full_topology(
                     ("virtual_sites3", Some(4)) if term.atoms.len() == 4 && term.params.len() >= 3 => {
                         let vsite = offset + term.atoms[0] - 1;
                         mol_vsite_atoms.insert(vsite);
-                        vsites.push(VirtualSite3 {
+                        vsites.push(VirtualSite {
                             vsite,
-                            i: offset + term.atoms[1] - 1,
-                            j: offset + term.atoms[2] - 1,
-                            k: offset + term.atoms[3] - 1,
-                            kind: VSite3Kind::OutOfPlane {
+                            kind: VSiteKind::ThreeOutOfPlane {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                k: offset + term.atoms[3] - 1,
                                 a: term.params[0],
                                 b: term.params[1],
                                 c: term.params[2],
                             },
+                        });
+                    }
+                    ("virtual_sites4", Some(2)) if term.atoms.len() == 5 && term.params.len() >= 3 => {
+                        let vsite = offset + term.atoms[0] - 1;
+                        mol_vsite_atoms.insert(vsite);
+                        vsites.push(VirtualSite {
+                            vsite,
+                            kind: VSiteKind::FourFixedDistNormal {
+                                i: offset + term.atoms[1] - 1,
+                                j: offset + term.atoms[2] - 1,
+                                k: offset + term.atoms[3] - 1,
+                                l: offset + term.atoms[4] - 1,
+                                a: term.params[0],
+                                b: term.params[1],
+                                c: term.params[2],
+                            },
+                        });
+                    }
+                    ("position_restraints", Some(1)) if term.atoms.len() == 1 && term.params.len() >= 3 => {
+                        let atom = offset + term.atoms[0] - 1;
+                        posres.push(PositionRestraint {
+                            atom,
+                            ref_pos: ref_positions[atom],
+                            fc: [term.params[0], term.params[1], term.params[2]],
                         });
                     }
                     _ => {}
@@ -233,7 +285,7 @@ fn build_full_topology(
                 }
                 if mol_vsite_atoms.contains(&a) || mol_vsite_atoms.contains(&b) {
                     return Err(format!(
-                        "[ constraints ] cannot act on [ virtual_sites3 ] atom in {}",
+                        "[ constraints ] cannot act on [ virtual_sites* ] atom in {}",
                         block.name
                     ));
                 }
@@ -241,7 +293,7 @@ fn build_full_topology(
             for &va in &mol_vsite_atoms {
                 if mol_settle_atoms.contains(&va) {
                     return Err(format!(
-                        "[ virtual_sites3 ] target cannot overlap [ settles ] atoms in {}",
+                        "[ virtual_sites* ] target cannot overlap [ settles ] atoms in {}",
                         block.name
                     ));
                 }
@@ -410,6 +462,7 @@ fn build_full_topology(
         explicit_constraints,
         settles,
         vsites,
+        posres,
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
     })
@@ -417,6 +470,7 @@ fn build_full_topology(
 
 pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut gro: Option<PathBuf> = None;
+    let mut ref_gro: Option<PathBuf> = None;
     let mut top: Option<PathBuf> = None;
     let mut cpt_in: Option<PathBuf> = None;
     let mut cpt_out: Option<PathBuf> = None;
@@ -473,6 +527,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         };
         match flag {
             "--gro" => { gro = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--ref-gro" => { ref_gro = Some(PathBuf::from(next(i)?)); i += 2; }
             "--top" => { top = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-in" => { cpt_in = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-out" => { cpt_out = Some(PathBuf::from(next(i)?)); i += 2; }
@@ -586,8 +641,22 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     };
 
     let model = dynamol_io::load(&gro_path, &top_path)?;
-    let topo = build_full_topology(&model, wall_type.as_deref())?;
     let positions: Vec<[f64; 3]> = model.gro.atoms.iter().map(|a| a.position).collect();
+    let ref_positions: Vec<[f64; 3]> = if let Some(ref rg) = ref_gro {
+        let rgro = dynamol_io::gro::read_gro(rg)?;
+        if rgro.atoms.len() != model.gro.atoms.len() {
+            return Err(format!(
+                "--ref-gro {} atom count ({}) mismatches --gro ({})",
+                rg.display(),
+                rgro.atoms.len(),
+                model.gro.atoms.len()
+            ));
+        }
+        rgro.atoms.iter().map(|a| a.position).collect()
+    } else {
+        positions.clone()
+    };
+    let topo = build_full_topology(&model, wall_type.as_deref(), &ref_positions)?;
     let velocities: Vec<[f64; 3]> = model
         .gro
         .atoms
@@ -676,7 +745,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     });
 
     let t0 = Instant::now();
-    let (summary, gpu_stats): (dynamol_cpu::engine::RunSummary, GpuRunStats) = match device.as_str() {
+    let (summary, gpu_stats, traj_streamed): (dynamol_cpu::engine::RunSummary, GpuRunStats, bool) = match device.as_str() {
         "cpu" => {
             let s = match (&mut dyn_state_opt, &evap_cfg_opt) {
                 (Some(ds), Some(ecfg)) => run_md(
@@ -700,7 +769,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     None,
                 )?,
             };
-            (s, GpuRunStats::default())
+            (s, GpuRunStats::default(), false)
         }
         "cuda" => {
             #[cfg(feature = "cuda")]
@@ -709,7 +778,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     (Some(ds), Some(ecfg)) => Some((ds, ecfg, evap_every)),
                     _ => None,
                 };
-                run_md_cuda(
+                let (s, gs) = run_md_cuda(
                     model.gro.cell,
                     positions,
                     velocities,
@@ -725,8 +794,9 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     minimize_steps,
                     minimize_step_nm,
                     print_forces,
-                    traj_out.is_some(),
-                )?
+                    traj_out.as_deref().map(|p| (p, traj_compressed)),
+                )?;
+                (s, gs, traj_out.is_some())
             }
             #[cfg(not(feature = "cuda"))]
             {
@@ -747,29 +817,47 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     };
 
     if let Some(ref tpath) = traj_out {
-        let is_xtc = tpath
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("xtc"));
-        if is_xtc {
-            let mut by_ver: BTreeMap<u64, Vec<&dynamol_cpu::engine::SampledFrame>> = BTreeMap::new();
-            for fr in &summary.sampled_frames {
-                by_ver.entry(fr.topology_version).or_default().push(fr);
-            }
-            let multi_ver = by_ver.len() > 1;
-            for (ver, vframes) in &by_ver {
-                let out_path = if multi_ver {
-                    let stem = tpath
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("traj");
-                    tpath.with_file_name(format!("{stem}_v{ver}.xtc"))
+        if !traj_streamed {
+            let is_xtc = tpath
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("xtc"));
+            if is_xtc {
+                let mut by_ver: BTreeMap<u64, Vec<&dynamol_cpu::engine::SampledFrame>> = BTreeMap::new();
+                for fr in &summary.sampled_frames {
+                    by_ver.entry(fr.topology_version).or_default().push(fr);
+                }
+                let multi_ver = by_ver.len() > 1;
+                for (ver, vframes) in &by_ver {
+                    let out_path = if multi_ver {
+                        let stem = tpath
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("traj");
+                        tpath.with_file_name(format!("{stem}_v{ver}.xtc"))
+                    } else {
+                        tpath.clone()
+                    };
+                    let mut xw = XtcWriter::create(&out_path)?;
+                    for fr in vframes {
+                        xw.write_frame(&TrajFrame {
+                            topology_version: fr.topology_version,
+                            step: fr.step,
+                            time_ps: fr.time_ps,
+                            cell: fr.cell,
+                            positions: fr.positions.clone(),
+                        })?;
+                    }
+                    xw.flush()?;
+                }
+            } else {
+                let mut tw = if traj_compressed {
+                    TrajWriter::create_compressed(tpath)?
                 } else {
-                    tpath.clone()
+                    TrajWriter::create(tpath)?
                 };
-                let mut xw = XtcWriter::create(&out_path)?;
-                for fr in vframes {
-                    xw.write_frame(&TrajFrame {
+                for fr in &summary.sampled_frames {
+                    tw.write_frame(&TrajFrame {
                         topology_version: fr.topology_version,
                         step: fr.step,
                         time_ps: fr.time_ps,
@@ -777,24 +865,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                         positions: fr.positions.clone(),
                     })?;
                 }
-                xw.flush()?;
+                tw.flush()?;
             }
-        } else {
-            let mut tw = if traj_compressed {
-                TrajWriter::create_compressed(tpath)?
-            } else {
-                TrajWriter::create(tpath)?
-            };
-            for fr in &summary.sampled_frames {
-                tw.write_frame(&TrajFrame {
-                    topology_version: fr.topology_version,
-                    step: fr.step,
-                    time_ps: fr.time_ps,
-                    cell: fr.cell,
-                    positions: fr.positions.clone(),
-                })?;
-            }
-            tw.flush()?;
         }
         if !summary.evaporation_events.is_empty() {
             let mut cur_blocks: Vec<(String, usize)> = model
@@ -904,6 +976,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "coul_14": e.coul_14,
             "slab_3dc": e.slab_3dc,
             "z_walls": e.z_walls,
+            "posres": e.posres,
             "total_potential": e.total_potential(),
         },
         "initial_virial_kj_mol": summary.initial_eval.virial,
@@ -1078,22 +1151,25 @@ fn build_resident_gpu_engine(
         })
         .collect();
 
-    let vsites: Vec<VSite3Gpu> = topo
+    let vsites: Vec<VSiteGpu> = topo
         .vsites
         .iter()
         .map(|v| {
-            let (kind, a, b, c) = match v.kind {
-                VSite3Kind::Linear { a, b } => (1, a, b, 0.0),
-                VSite3Kind::FixedDist { a, d } => (2, a, d, 0.0),
-                VSite3Kind::OutOfPlane { a, b, c } => (4, a, b, c),
+            let (kind, i, j, k, l, a, b, c) = match v.kind {
+                VSiteKind::TwoLinear { i, j, a } => (21, i as i32, j as i32, -1, -1, a, 0.0, 0.0),
+                VSiteKind::TwoFixedDist { i, j, d } => (22, i as i32, j as i32, -1, -1, d, 0.0, 0.0),
+                VSiteKind::ThreeLinear { i, j, k, a, b } => (31, i as i32, j as i32, k as i32, -1, a, b, 0.0),
+                VSiteKind::ThreeFixedDist { i, j, k, a, d } => (32, i as i32, j as i32, k as i32, -1, a, d, 0.0),
+                VSiteKind::ThreeOutOfPlane { i, j, k, a, b, c } => (34, i as i32, j as i32, k as i32, -1, a, b, c),
+                VSiteKind::FourFixedDistNormal { i, j, k, l, a, b, c } => (42, i as i32, j as i32, k as i32, l as i32, a, b, c),
             };
-            VSite3Gpu {
+            VSiteGpu {
                 vsite: v.vsite as i32,
-                i: v.i as i32,
-                j: v.j as i32,
-                k: v.k as i32,
+                i,
+                j,
+                k,
+                l,
                 kind,
-                _pad: 0,
                 a,
                 b,
                 c,
@@ -1106,7 +1182,7 @@ fn build_resident_gpu_engine(
         None => (false, 0.0, 0.0),
     };
 
-    let remove_com_mode: u8 = if cfg.temp_ref_k.is_some() {
+    let remove_com_mode: u8 = if cfg.temp_ref_k.is_some() && topo.posres.is_empty() {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -1119,7 +1195,7 @@ fn build_resident_gpu_engine(
     };
     let coul_shift = cfg.spme.as_ref().is_none_or(|spme| spme.shift);
 
-    ResidentGpuEngine::new(
+    let mut eng = ResidentGpuEngine::new(
         positions,
         velocities,
         &topo.masses,
@@ -1157,7 +1233,21 @@ fn build_resident_gpu_engine(
         coul_shift,
         topo.comb_rule,
         lj_rswitch,
-    )
+    )?;
+    if !topo.posres.is_empty() {
+        let posres_gpu: Vec<PosResGpu> = topo
+            .posres
+            .iter()
+            .map(|pr| PosResGpu {
+                atom: pr.atom as i32,
+                _pad: 0,
+                ref_pos: pr.ref_pos,
+                fc: pr.fc,
+            })
+            .collect();
+        eng.set_position_restraints(&posres_gpu)?;
+    }
+    Ok(eng)
 }
 
 #[cfg(feature = "cuda")]
@@ -1315,6 +1405,169 @@ fn sync_gpu_evap_watch(
 }
 
 #[cfg(feature = "cuda")]
+struct AsyncTrajMsg {
+    topology_version: u64,
+    step: u64,
+    time_ps: f64,
+    cell: dynamol_core::Cell,
+    positions: Vec<dynamol_core::Vec3>,
+}
+
+#[cfg(feature = "cuda")]
+struct AsyncTrajWriter {
+    tx: Option<std::sync::mpsc::SyncSender<AsyncTrajMsg>>,
+    rx_free: std::sync::mpsc::Receiver<Vec<dynamol_core::Vec3>>,
+    handle: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+#[cfg(feature = "cuda")]
+impl AsyncTrajWriter {
+    fn spawn(path: &Path, compressed: bool) -> Result<Self, String> {
+        let base_path = path.to_path_buf();
+        let is_xtc = base_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xtc"));
+        let mut init_xtc = if is_xtc {
+            Some(XtcWriter::create(&base_path)?)
+        } else {
+            None
+        };
+        let mut init_dmtj = if !is_xtc {
+            Some(if compressed {
+                TrajWriter::create_compressed(&base_path)?
+            } else {
+                TrajWriter::create(&base_path)?
+            })
+        } else {
+            None
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AsyncTrajMsg>(3);
+        let (tx_free, rx_free) = std::sync::mpsc::sync_channel::<Vec<dynamol_core::Vec3>>(4);
+        let handle = std::thread::Builder::new()
+            .name("dynamol-traj-io".into())
+            .spawn(move || -> Result<(), String> {
+                let mut cur_xtc_ver: Option<u64> = None;
+                let mut split_mode = false;
+                while let Ok(msg) = rx.recv() {
+                    let frame = TrajFrame {
+                        topology_version: msg.topology_version,
+                        step: msg.step,
+                        time_ps: msg.time_ps,
+                        cell: msg.cell,
+                        positions: msg.positions,
+                    };
+                    if is_xtc {
+                        if let Some(prev_ver) = cur_xtc_ver
+                            && prev_ver != frame.topology_version
+                        {
+                            if let Some(mut old_w) = init_xtc.take() {
+                                old_w.flush()?;
+                            }
+                            let stem = base_path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("traj");
+                            if !split_mode {
+                                split_mode = true;
+                                let renamed = base_path.with_file_name(format!("{stem}_v{prev_ver}.xtc"));
+                                fs::rename(&base_path, &renamed).map_err(|e| {
+                                    format!("rename {} -> {}: {e}", base_path.display(), renamed.display())
+                                })?;
+                            }
+                            let new_path = base_path.with_file_name(format!("{stem}_v{}.xtc", frame.topology_version));
+                            init_xtc = Some(XtcWriter::create(&new_path)?);
+                        }
+                        cur_xtc_ver = Some(frame.topology_version);
+                        if let Some(ref mut xw) = init_xtc {
+                            xw.write_frame(&frame)?;
+                        }
+                    } else if let Some(ref mut tw) = init_dmtj {
+                        tw.write_frame(&frame)?;
+                    }
+                    let _ = tx_free.try_send(frame.positions);
+                }
+                if let Some(ref mut xw) = init_xtc {
+                    xw.flush()?;
+                }
+                if let Some(ref mut tw) = init_dmtj {
+                    tw.flush()?;
+                }
+                Ok(())
+            })
+            .map_err(|e| format!("spawn trajectory writer thread: {e}"))?;
+        Ok(Self {
+            tx: Some(tx),
+            rx_free,
+            handle: Some(handle),
+        })
+    }
+
+    fn acquire_buf(&self, n_atoms: usize) -> Vec<dynamol_core::Vec3> {
+        let mut buf = self
+            .rx_free
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(n_atoms));
+        buf.resize(n_atoms, [0.0; 3]);
+        buf
+    }
+
+    fn send_frame(
+        &mut self,
+        topology_version: u64,
+        step: u64,
+        time_ps: f64,
+        cell: dynamol_core::Cell,
+        positions: Vec<dynamol_core::Vec3>,
+    ) -> Result<(), String> {
+        let Some(ref tx) = self.tx else {
+            return Err("async trajectory writer already closed".into());
+        };
+        if tx
+            .send(AsyncTrajMsg {
+                topology_version,
+                step,
+                time_ps,
+                cell,
+                positions,
+            })
+            .is_err()
+        {
+            if let Some(h) = self.handle.take() {
+                match h.join() {
+                    Ok(Err(e)) => return Err(e),
+                    Ok(Ok(())) => return Err("trajectory writer thread exited unexpectedly".into()),
+                    Err(_) => return Err("trajectory writer thread panicked".into()),
+                }
+            }
+            return Err("trajectory writer channel closed".into());
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.tx.take();
+        if let Some(h) = self.handle.take() {
+            return match h.join() {
+                Ok(res) => res,
+                Err(_) => Err("trajectory writer thread panicked".into()),
+            };
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl Drop for AsyncTrajWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
 #[allow(clippy::too_many_arguments)]
 fn run_md_cuda(
     mut cell: dynamol_core::Cell,
@@ -1332,7 +1585,7 @@ fn run_md_cuda(
     minimize_steps: u64,
     minimize_step_nm: f64,
     read_initial_forces: bool,
-    record_frames: bool,
+    traj_sink: Option<(&Path, bool)>,
 ) -> Result<(RunSummary, GpuRunStats), String> {
     let mut step_offset = 0u64;
     let mut time_ps = 0.0f64;
@@ -1352,7 +1605,7 @@ fn run_md_cuda(
         bath_energy_kj = cpt.bath_energy_kj;
     }
 
-    let com_mode: u8 = if cfg.temp_ref_k.is_some() {
+    let com_mode: u8 = if cfg.temp_ref_k.is_some() && topo.posres.is_empty() {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -1462,6 +1715,7 @@ fn run_md_cuda(
             coul_14: 0.0,
             slab_3dc: e0.slab_3dc,
             z_walls: e0.z_walls,
+            posres: e0.posres,
         },
         forces: initial_forces,
         virial: vir0,
@@ -1484,7 +1738,7 @@ fn run_md_cuda(
         .max(1);
 
     let mut trajectory = Vec::new();
-    let mut sampled_frames = Vec::new();
+    let sampled_frames = Vec::new();
     let mut evaporation_events = Vec::new();
     let mut cur_topo_version = evaporation
         .as_ref()
@@ -1529,18 +1783,24 @@ fn run_md_cuda(
         dof,
         cell,
     );
-    if record_frames {
-        sampled_frames.push(SampledFrame {
-            topology_version: cur_topo_version,
-            step: step_offset,
-            time_ps,
-            cell,
-            positions: positions.clone(),
-        });
+    let mut async_writer = match traj_sink {
+        Some((p, comp)) => {
+            eng.prepare_async_traj()?;
+            Some(AsyncTrajWriter::spawn(p, comp)?)
+        }
+        None => None,
+    };
+    if let Some(ref mut aw) = async_writer {
+        let mut buf0 = aw.acquire_buf(positions.len());
+        buf0.copy_from_slice(&positions);
+        aw.send_frame(cur_topo_version, step_offset, time_ps, cell, buf0)?;
     }
+    let mut next_io_slot = 0usize;
+    let mut pending_io: Option<(usize, u64, f64, u64, usize)> = None;
 
     let burst_stride = if fast_mode { nstcouple.max(1) as u64 } else { 1 };
     let mut s = 1u64;
+    let mut loop_err: Option<String> = None;
     while s <= cfg.steps {
         // Compute safe burst chunk length (never crossing stride, evap_every, or cfg.steps)
         let mut chunk = burst_stride.min(cfg.steps - s + 1);
@@ -1567,10 +1827,17 @@ fn run_md_cuda(
             }
         });
 
-        let (es, vram_s) = if chunk > 1 {
-            eng.run_burst(chunk as usize, cfg.dt_ps, 1.0, 1.0, 1.0)?
+        let step_res = if chunk > 1 {
+            eng.run_burst(chunk as usize, cfg.dt_ps, 1.0, 1.0, 1.0)
         } else {
-            eng.eval_and_step(true, cfg.dt_ps, 1.0, 1.0, 1.0)?
+            eng.eval_and_step(true, cfg.dt_ps, 1.0, 1.0, 1.0)
+        };
+        let (es, vram_s) = match step_res {
+            Ok(v) => v,
+            Err(e) => {
+                loop_err = Some(e);
+                break;
+            }
         };
         peak_vram = peak_vram.max(vram_s);
         let vol_prev = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
@@ -1695,6 +1962,9 @@ fn run_md_cuda(
 
         time_ps += dt_eff;
         let abs_step = step_offset + s_end;
+        if has_box_scale {
+            CRescale::apply_matrix_to_cell(&mut cell, baro_mat);
+        }
         let should_log = cfg.stride > 0 && (s_end.is_multiple_of(cfg.stride) || s_end == cfg.steps);
         if should_log {
             push_record(
@@ -1710,10 +1980,6 @@ fn run_md_cuda(
             );
         }
 
-        if has_box_scale {
-            CRescale::apply_matrix_to_cell(&mut cell, baro_mat);
-        }
-
         // Live mid-loop GPU M4 solvent evaporation with lightweight GPU absorption-zone probe
         if let Some((ref mut dyn_state, evap_cfg, evap_every)) = evaporation
             && evap_every > 0
@@ -1721,6 +1987,13 @@ fn run_md_cuda(
         {
             evap_probes += 1;
             if eng.probe_evap()? {
+                if let Some((slot, p_step, p_time, p_ver, p_nat)) = pending_io.take()
+                    && let Some(ref mut aw) = async_writer
+                {
+                    let mut buf = aw.acquire_buf(p_nat);
+                    let p_cell = eng.collect_async_pos_copy(slot, &mut buf)?;
+                    aw.send_frame(p_ver, p_step, p_time, p_cell, buf)?;
+                }
                 let (cur_pos, cur_vel, cur_cell) = eng.get_state()?;
                 cell = cur_cell;
                 dyn_state.positions.clone_from(&cur_pos);
@@ -1765,6 +2038,9 @@ fn run_md_cuda(
                         fast_mode,
                         nstlist,
                     )?;
+                    if async_writer.is_some() {
+                        eng.prepare_async_traj()?;
+                    }
                     sync_gpu_evap_watch(&mut eng, dyn_state, evap_cfg)?;
                 }
             } else {
@@ -1772,22 +2048,49 @@ fn run_md_cuda(
             }
         }
 
-        if should_log && record_frames {
-            let (fr_pos, _, fr_cell) = eng.get_state()?;
-            cell = fr_cell;
-            sampled_frames.push(SampledFrame {
-                topology_version: cur_topo_version,
-                step: abs_step,
-                time_ps,
-                cell,
-                positions: fr_pos,
-            });
+        if should_log && async_writer.is_some() && s_end < cfg.steps {
+            if let Some((slot, p_step, p_time, p_ver, p_nat)) = pending_io.take()
+                && let Some(ref mut aw) = async_writer
+            {
+                let mut buf = aw.acquire_buf(p_nat);
+                let p_cell = eng.collect_async_pos_copy(slot, &mut buf)?;
+                aw.send_frame(p_ver, p_step, p_time, p_cell, buf)?;
+            }
+            let slot = next_io_slot & 1;
+            next_io_slot += 1;
+            eng.queue_async_pos_copy(slot)?;
+            pending_io = Some((slot, abs_step, time_ps, cur_topo_version, active_topo.masses.len()));
         }
         s = s_end + 1;
     }
 
+    if let Some((slot, p_step, p_time, p_ver, p_nat)) = pending_io.take()
+        && let Some(ref mut aw) = async_writer
+    {
+        let mut buf = aw.acquire_buf(p_nat);
+        let p_cell = eng.collect_async_pos_copy(slot, &mut buf)?;
+        aw.send_frame(p_ver, p_step, p_time, p_cell, buf)?;
+    }
+
+    if let Some(err) = loop_err {
+        if let Some(aw) = async_writer.take() {
+            let _ = aw.finish();
+        }
+        return Err(err);
+    }
+
     let (final_positions, final_velocities, final_cell) = eng.get_state()?;
     let final_step = step_offset + cfg.steps;
+    if cfg.steps > 0
+        && let Some(ref mut aw) = async_writer
+    {
+        let mut buf = aw.acquire_buf(final_positions.len());
+        buf.copy_from_slice(&final_positions);
+        aw.send_frame(cur_topo_version, final_step, time_ps, final_cell, buf)?;
+    }
+    if let Some(aw) = async_writer.take() {
+        aw.finish()?;
+    }
     if let Some(path) = checkpoint_out {
         let cpt = Checkpoint {
             schema_version: 1,

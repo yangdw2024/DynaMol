@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """
-DynaMol v1.6.0 — Zero-Hardcoding One-Click PLY Binary/Ternary OPV Production & Auto-Plotting Workflow
+DynaMol v1.7.0 — Zero-Hardcoding One-Click PLY Binary / Multi-Isomer OPV Production & Auto-Plotting Workflow
 
-Runs an end-to-end, source-read-only scientific benchmark and Chapter 4 analysis
-workflow inside an isolated `.cache/runs/` working directory:
-  1. Verifies SHA-256 integrity of every read-only source file before and after.
-  2. Stages `.gro`, `.top`, and all `#include`d `.itp` files into `--work-dir`,
+Runs an end-to-end, source-read-only scientific benchmark and Chapter 4 L3 statistical
+analysis workflow inside an isolated `.cache/runs/` working directory:
+  1. Supports both legacy 2-system mode (`--binary-dir` + `--ternary-dir`) and arbitrary
+     N-system batch screening (`--system LABEL=DIR` or `--system LABEL=GRO|TOP`, e.g.,
+     Binary + BT1 + BT2 + BT3 + BT4).
+  2. Verifies SHA-256 integrity of every read-only source file before and after.
+  3. Stages `.gro`, `.top`, and all `#include`d `.itp` files into `--work-dir`,
      automatically aligning dry `.gro` solute topologies when the source `.top`
      lists residual evaporated solvent (`CF` / `DIO`) counts.
-  3. Runs multi-stage `dynamol workflow` (CUDA `--fast` or deterministic) with
-     native `.xtc` production trajectory streaming (`DispCorr = EnerPres`,
-     SPME, LINCS).
-  4. Validates generated `.xtc` trajectories with `dynamol analyze --csv-dir`
-     (and optionally WSL `gmx_d check` if available) to produce all 8 Chapter 4 CSVs.
-  5. Renders 300-DPI publication figures (`plot_opv_morphology.py` 2x2 morphology
-     + extended 6-panel Chapter 4 panel with FVR & D:A Interaction Energy) and an
-     Origin-ready CSV summary.
+  4. Runs multi-stage `dynamol workflow` (CUDA `--fast` or deterministic) with
+     async double-buffered `.xtc` trajectory streaming (`DispCorr = EnerPres`,
+     SPME, LINCS) and `.thermo.json` sidecars.
+  5. Validates generated `.xtc` trajectories with `dynamol analyze --csv-dir`
+     (and optionally WSL `gmx_d check`) to produce all 9 Chapter 4 CSVs including
+     `block_statistics.csv` (`mean ± SEM`).
+  6. Renders 300-DPI multi-panel comparison figures with SEM error bars and an
+     Origin-ready CSV summary table.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -113,14 +117,67 @@ def resolve_system_inputs(
     gro = (
         gro_arg.resolve()
         if gro_arg
-        else find_first_matching(sys_dir, ("*ta*.gro", "*md*.gro", "*.gro"))
+        else find_first_matching(
+            sys_dir,
+            ("6-TA/ply-md.gro", "6-TA/md_whole.gro", "6-TA/*.gro", "*ta*.gro", "md_whole.gro", "*md*.gro", "*.gro"),
+        )
     )
     top = (
         top_arg.resolve()
         if top_arg
-        else find_first_matching(sys_dir, ("*evapDIO_work.top", "complex.top", "*.top"))
+        else find_first_matching(
+            sys_dir,
+            ("modules/complex.top", "*evapDIO_work.top", "complex.top", "*.top"),
+        )
     )
     return gro, top
+
+
+def slugify(label: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9._-]+", "_", label.strip()).strip("_")
+    return s.lower() or "system"
+
+
+def resolve_batch_specs(args: argparse.Namespace) -> list[tuple[str, str, Path, Path]]:
+    specs: list[tuple[str, str, Path, Path]] = []
+    if args.systems_json:
+        raw = json.loads(args.systems_json.read_text(encoding="utf-8"))
+        for idx, item in enumerate(raw):
+            label = str(item["label"])
+            key = slugify(item.get("key") or f"s{idx}_{label}")
+            if "gro" in item and "top" in item:
+                specs.append((key, label, Path(item["gro"]).resolve(), Path(item["top"]).resolve()))
+            else:
+                g, t = resolve_system_inputs(label, Path(item["dir"]), None, None, f"DYNAMOL_SYS_{idx}")
+                specs.append((key, label, g, t))
+        return specs
+
+    if args.system:
+        for idx, entry in enumerate(args.system):
+            if "=" not in entry:
+                raise ValueError(f"--system expects LABEL=DIR or LABEL=GRO|TOP, got: {entry}")
+            label, rhs = entry.split("=", 1)
+            label = label.strip()
+            rhs = rhs.strip()
+            key = slugify(f"s{idx}_{label}")
+            if "|" in rhs:
+                g_str, t_str = rhs.split("|", 1)
+                g, t = resolve_system_inputs(label, None, Path(g_str.strip()), Path(t_str.strip()), f"DYNAMOL_SYS_{idx}")
+            else:
+                g, t = resolve_system_inputs(label, Path(rhs), None, None, f"DYNAMOL_SYS_{idx}")
+            specs.append((key, label, g, t))
+        return specs
+
+    bin_gro, bin_top = resolve_system_inputs(
+        "binary", args.binary_dir, args.binary_gro, args.binary_top, "DYNAMOL_PLY_BINARY"
+    )
+    tern_gro, tern_top = resolve_system_inputs(
+        "ternary", args.ternary_dir, args.ternary_gro, args.ternary_top, "DYNAMOL_PLY_TERNARY"
+    )
+    return [
+        ("binary", args.binary_label, bin_gro, bin_top),
+        ("ternary", args.ternary_label, tern_gro, tern_top),
+    ]
 
 
 def resolve_include(inc_rel: str, parent_dir: Path, search_roots: list[Path]) -> Path:
@@ -579,47 +636,73 @@ def run_one_system(
     wf_json = json.loads(wf_out)
     prod_stage = wf_json["stages"][-1]
     xtc_path = Path(prod_stage["trajectory"])
+    thermo_path = Path(f"{xtc_path}.thermo.json")
 
     print(f"[{sys_key}] Analyzing {xtc_path.name} -> {csv_dir}...")
-    an_out = subprocess.check_output(
-        [
-            str(exe),
-            "analyze",
-            str(xtc_path),
-            "--top",
-            str(staged_top),
-            "--z-bins",
-            "30",
-            "--rdf-rmax",
-            "1.2",
-            "--rdf-bins",
-            "80",
-            "--ie-cutoff",
-            "1.0",
-            "--fvr-spacing",
-            "0.12",
-            "--fvr-probe-nm",
-            "0.0",
-            "--csv-dir",
-            str(csv_dir),
-        ],
-        text=True,
-    )
+    an_cmd = [
+        str(exe),
+        "analyze",
+        str(xtc_path),
+        "--top",
+        str(staged_top),
+        "--z-bins",
+        "30",
+        "--rdf-rmax",
+        "1.2",
+        "--rdf-bins",
+        "80",
+        "--ie-cutoff",
+        "1.0",
+        "--fvr-spacing",
+        "0.12",
+        "--fvr-probe-nm",
+        "0.0",
+        "--blocks",
+        str(args.blocks),
+        "--eq-skip",
+        str(args.eq_skip),
+        "--csv-dir",
+        str(csv_dir),
+    ]
+    if thermo_path.is_file():
+        an_cmd.extend(["--thermo", str(thermo_path)])
+    an_out = subprocess.check_output(an_cmd, text=True)
     (sys_work / f"{sys_key}_analyze.json").write_text(an_out, encoding="utf-8")
     an_json = json.loads(an_out)
     gmx_chk = try_gmx_check_xtc(xtc_path) if args.check_xtc_with_gmx else {"available": False}
 
-    fvr_rows = read_csv_rows(csv_dir / "fvr.csv")
-    mean_fvr_pct = (
-        100.0 * sum(float(r["fvr"]) for r in fvr_rows) / len(fvr_rows)
-        if fvr_rows
-        else 0.0
-    )
+    blk = an_json.get("block_statistics") or {}
+    fvr_blk = blk.get("fvr_pct") or {}
+    dens_blk = blk.get("mass_density_g_cm3") or {}
+    gamma_blk = blk.get("surface_tension_mn_m") or {}
     ori_rows = read_csv_rows(csv_dir / "orientation_p2.csv")
     mean_p2 = (
         sum(float(r["hermans_p2"]) for r in ori_rows) / len(ori_rows)
         if ori_rows
         else None
+    )
+    mean_p2_sem = (
+        math.sqrt(sum(float(r.get("hermans_p2_sem", 0.0)) ** 2 for r in ori_rows)) / len(ori_rows)
+        if ori_rows
+        else 0.0
+    )
+    ie_rows = read_csv_rows(csv_dir / "interaction_energy.csv")
+    cross_ie_rows = [
+        r for r in ie_rows
+        if len(r["pair"].split("--")) == 2
+        and r["pair"].split("--")[0] != r["pair"].split("--")[1]
+    ]
+    cross_e_total = sum(float(r["e_total_sr_kj_mol"]) for r in cross_ie_rows) if cross_ie_rows else 0.0
+    cross_e_sem = (
+        math.sqrt(sum(float(r.get("e_total_sr_sem_kj_mol", 0.0)) ** 2 for r in cross_ie_rows))
+        if cross_ie_rows
+        else 0.0
+    )
+    fvr_rows = read_csv_rows(csv_dir / "fvr.csv")
+    mean_fvr_pct = (
+        float(fvr_blk["mean"])
+        if fvr_blk.get("n_samples", 0) > 0
+        else (100.0 * sum(float(r["fvr"]) for r in fvr_rows) / len(fvr_rows) if fvr_rows else 0.0)
     )
     return {
         "system": sys_key,
@@ -631,20 +714,170 @@ def run_one_system(
         "csv_dir": str(csv_dir),
         "ns_per_day": prod_stage.get("ns_per_day"),
         "peak_vram_mib": prod_stage.get("peak_vram_mib"),
+        "density_g_cm3": float(dens_blk.get("mean", 0.0)),
+        "density_sem": float(dens_blk.get("sem", 0.0)),
         "mean_fvr_pct": mean_fvr_pct,
+        "fvr_pct_sem": float(fvr_blk.get("sem", 0.0)),
         "mean_p2": mean_p2,
+        "mean_p2_sem": mean_p2_sem,
+        "cross_ie_total_kj_mol": cross_e_total,
+        "cross_ie_sem_kj_mol": cross_e_sem,
+        "gamma_mn_m": float(gamma_blk["mean"]) if gamma_blk else None,
+        "gamma_sem": float(gamma_blk["sem"]) if gamma_blk else None,
         "pi_pi_peak": an_json.get("pi_pi_stacking_peak"),
         "inter_contacts": an_json.get("inter_template_contacts_lt_0_4nm", {}),
-        "ie_pairs": read_csv_rows(csv_dir / "interaction_energy.csv"),
+        "ie_pairs": ie_rows,
+        "block_statistics": blk,
     }
+
+
+def render_batch_chapter4_6panel(
+    results: list[dict[str, object]],
+    out_png: Path,
+    dpi: int,
+) -> bool:
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return False
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 8.5,
+            "axes.linewidth": 1.0,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "legend.frameon": False,
+        }
+    )
+
+    palette = ["#1f4e78", "#c0392b", "#2e7d32", "#8e44ad", "#d68910", "#00838f", "#5d6d7e"]
+    fig, axes = plt.subplots(2, 3, figsize=(14.5, 8.6), dpi=dpi)
+
+    # Panel A: Vertical density rho(z)
+    ax = axes[0, 0]
+    for idx, r in enumerate(results):
+        rows = read_csv_rows(Path(r["csv_dir"]) / "rho_z.csv")
+        if rows:
+            ax.plot(
+                [float(row["z_center_nm"]) for row in rows],
+                [float(row["total_density_nm3"]) for row in rows],
+                color=palette[idx % len(palette)],
+                lw=1.7,
+                label=str(r["label"]),
+            )
+    ax.set_xlabel("z (nm)")
+    ax.set_ylabel("Number Density (atoms/nm$^3$)")
+    ax.set_title("A. Vertical Film Density $\\rho(z)$", loc="left", fontweight="bold")
+    ax.legend(fontsize=7.5)
+
+    # Panel B: Selective pi-pi stacking RDF g(r)
+    ax = axes[0, 1]
+    for idx, r in enumerate(results):
+        rows = read_csv_rows(Path(r["csv_dir"]) / "rdf_selective.csv")
+        if rows:
+            ax.plot(
+                [float(row["r_center_nm"]) for row in rows],
+                [float(row["g_all_selected"]) for row in rows],
+                color=palette[idx % len(palette)],
+                lw=1.7,
+                label=str(r["label"]),
+            )
+    ax.axhline(1.0, color="#999999", ls=":", lw=0.8)
+    ax.set_xlabel("Pair Separation r (nm)")
+    ax.set_ylabel("g(r)")
+    ax.set_title("B. Selective Aromatic $\\pi$-Stacking RDF", loc="left", fontweight="bold")
+    ax.legend(fontsize=7.5)
+
+    x = list(range(len(results)))
+    labels = [str(r["label"]) for r in results]
+    cols = [palette[i % len(palette)] for i in range(len(results))]
+
+    # Panel C: Hermans P2 +/- SEM
+    ax = axes[0, 2]
+    p2_vals = [float(r["mean_p2"] or 0.0) for r in results]
+    p2_errs = [float(r["mean_p2_sem"] or 0.0) for r in results]
+    ax.bar(x, p2_vals, yerr=p2_errs, capsize=3, color=cols, alpha=0.9)
+    ax.axhline(0.0, color="#666666", lw=0.8)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=7.5)
+    ax.set_ylabel("Mean Hermans $P_2$")
+    ax.set_title("C. Aromatic Orientation $P_2$ ($\\pm$SEM)", loc="left", fontweight="bold")
+
+    # Panel D: FVR% +/- SEM
+    ax = axes[1, 0]
+    fvr_vals = [float(r["mean_fvr_pct"] or 0.0) for r in results]
+    fvr_errs = [float(r["fvr_pct_sem"] or 0.0) for r in results]
+    ax.bar(x, fvr_vals, yerr=fvr_errs, capsize=3, color=cols, alpha=0.9)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=7.5)
+    ax.set_ylabel("Free Volume Ratio (%)")
+    ax.set_title("D. Free Volume Ratio FVR% ($\\pm$SEM)", loc="left", fontweight="bold")
+
+    # Panel E: Cross-component Interaction Energy +/- SEM
+    ax = axes[1, 1]
+    ie_vals = [float(r["cross_ie_total_kj_mol"] or 0.0) for r in results]
+    ie_errs = [float(r["cross_ie_sem_kj_mol"] or 0.0) for r in results]
+    ax.bar(x, ie_vals, yerr=ie_errs, capsize=3, color=cols, alpha=0.9)
+    ax.axhline(0.0, color="#666666", lw=0.8)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=7.5)
+    ax.set_ylabel("Total Cross-Component $E_{\\mathrm{int}}$ (kJ/mol)")
+    ax.set_title("E. Inter-Component $E_{\\mathrm{int}}$ ($\\pm$SEM)", loc="left", fontweight="bold")
+
+    # Panel F: Mass Density (g/cm^3) +/- SEM + GPU throughput labels
+    ax = axes[1, 2]
+    d_vals = [float(r["density_g_cm3"] or 0.0) for r in results]
+    d_errs = [float(r["density_sem"] or 0.0) for r in results]
+    d_max = max((v + e for v, e in zip(d_vals, d_errs)), default=1.0)
+    bars = ax.bar(x, d_vals, yerr=d_errs, capsize=3, color=cols, alpha=0.9)
+    for b, err, r in zip(bars, d_errs, results):
+        nsd = r.get("ns_per_day")
+        if nsd is not None:
+            ax.text(
+                b.get_x() + b.get_width() / 2.0,
+                b.get_height() + err + 0.02 * d_max,
+                f"{nsd:.1f}\nns/d",
+                ha="center",
+                va="bottom",
+                fontsize=6.8,
+                linespacing=0.95,
+            )
+    ax.set_ylim(0.0, d_max * 1.18)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=7.5)
+    ax.set_ylabel("Bulk Mass Density (g/cm$^3$)")
+    ax.set_title("F. Bulk Density ($\\pm$SEM) & Throughput", loc="left", fontweight="bold")
+
+    fig.suptitle(
+        "DynaMol v1.7.0 Chapter 4 Multi-System OPV Screening (Block-Averaged L3 Statistics)",
+        fontsize=12,
+        fontweight="bold",
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png, dpi=dpi)
+    plt.close(fig)
+    return True
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Zero-hardcoding one-click PLY Binary & Ternary OPV workflow + Chapter 4 plots"
+        description="Zero-hardcoding one-click PLY Binary / Multi-Isomer OPV workflow + Chapter 4 plots"
     )
     ap.add_argument("--exe", type=Path, default=DEFAULT_EXE, help="Path to dynamol executable")
     ap.add_argument("--work-dir", type=Path, default=DEFAULT_WORK, help="Isolated output directory")
+    ap.add_argument(
+        "--system",
+        action="append",
+        default=[],
+        help="Batch system spec: LABEL=DIR or LABEL=GRO|TOP (repeatable for Binary + BT1..BT4)",
+    )
+    ap.add_argument("--systems-json", type=Path, default=None, help="JSON list of {label, dir|gro+top}")
     ap.add_argument("--binary-dir", type=Path, default=None, help="Read-only Binary OPV directory")
     ap.add_argument("--binary-gro", type=Path, default=None, help="Read-only Binary .gro")
     ap.add_argument("--binary-top", type=Path, default=None, help="Read-only Binary .top")
@@ -661,6 +894,8 @@ def main() -> int:
     ap.add_argument("--steps-eq", type=int, default=200)
     ap.add_argument("--steps-prod", type=int, default=500)
     ap.add_argument("--stride", type=int, default=100)
+    ap.add_argument("--blocks", type=int, default=5)
+    ap.add_argument("--eq-skip", type=float, default=0.0)
     ap.add_argument("--temp-k", type=float, default=300.0)
     ap.add_argument("--temp-anneal-k", type=float, default=400.0)
     ap.add_argument("--cutoff", type=float, default=1.2)
@@ -676,57 +911,56 @@ def main() -> int:
     if not exe.is_file():
         raise FileNotFoundError(f"dynamol executable not found: {exe}")
 
-    bin_gro, bin_top = resolve_system_inputs(
-        "binary", args.binary_dir, args.binary_gro, args.binary_top, "DYNAMOL_PLY_BINARY"
-    )
-    tern_gro, tern_top = resolve_system_inputs(
-        "ternary", args.ternary_dir, args.ternary_gro, args.ternary_top, "DYNAMOL_PLY_TERNARY"
-    )
-
+    sys_specs = resolve_batch_specs(args)
     work_dir = args.work_dir.resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
     ro_set: set[Path] = set()
-    collect_ro_inputs(bin_gro, bin_top, [bin_top.parent, bin_gro.parent], ro_set)
-    collect_ro_inputs(tern_gro, tern_top, [tern_top.parent, tern_gro.parent], ro_set)
+    for _key, _lbl, g, t in sys_specs:
+        collect_ro_inputs(g, t, [t.parent, g.parent], ro_set)
     before = snapshot_hashes(sorted(ro_set))
 
-    res_bin = run_one_system(
-        exe, "binary", args.binary_label, bin_gro, bin_top, work_dir, args
-    )
-    res_tern = run_one_system(
-        exe, "ternary", args.ternary_label, tern_gro, tern_top, work_dir, args
-    )
+    results: list[dict[str, object]] = []
+    for sys_key, label, gro, top in sys_specs:
+        results.append(run_one_system(exe, sys_key, label, gro, top, work_dir, args))
     verify_hashes_unchanged(before)
 
-    fig_2x2 = work_dir / "ply_binary_vs_ternary_300dpi.png"
-    subprocess.run(
-        [
-            sys.executable,
-            str(PLOT_SCRIPT),
-            "--binary-csv",
-            res_bin["csv_dir"],
-            "--ternary-csv",
-            res_tern["csv_dir"],
-            "--binary-label",
-            args.binary_label,
-            "--ternary-label",
-            args.ternary_label,
-            "--out",
-            str(fig_2x2),
-            "--dpi",
-            str(args.dpi),
-        ],
-        check=True,
-    )
-    fig_6panel = work_dir / "ply_chapter4_6panel_300dpi.png"
-    has_6panel = render_chapter4_6panel(
-        Path(res_bin["csv_dir"]),
-        Path(res_tern["csv_dir"]),
-        args.binary_label,
-        args.ternary_label,
-        fig_6panel,
-        args.dpi,
-    )
+    fig_2x2 = None
+    fig_6panel = None
+    if len(results) == 2 and not args.system and not args.systems_json:
+        res_bin, res_tern = results[0], results[1]
+        fig_2x2 = work_dir / "ply_binary_vs_ternary_300dpi.png"
+        subprocess.run(
+            [
+                sys.executable,
+                str(PLOT_SCRIPT),
+                "--binary-csv",
+                res_bin["csv_dir"],
+                "--ternary-csv",
+                res_tern["csv_dir"],
+                "--binary-label",
+                str(res_bin["label"]),
+                "--ternary-label",
+                str(res_tern["label"]),
+                "--out",
+                str(fig_2x2),
+                "--dpi",
+                str(args.dpi),
+            ],
+            check=True,
+        )
+        fig_6panel = work_dir / "ply_chapter4_6panel_300dpi.png"
+        if not render_chapter4_6panel(
+            Path(res_bin["csv_dir"]),
+            Path(res_tern["csv_dir"]),
+            str(res_bin["label"]),
+            str(res_tern["label"]),
+            fig_6panel,
+            args.dpi,
+        ):
+            fig_6panel = None
+
+    fig_batch = work_dir / "ply_batch_chapter4_6panel_300dpi.png"
+    has_batch_fig = render_batch_chapter4_6panel(results, fig_batch, args.dpi)
 
     origin_csv = work_dir / "origin_chapter4_summary.csv"
     with origin_csv.open("w", encoding="utf-8", newline="") as f:
@@ -737,14 +971,22 @@ def main() -> int:
                 "Atoms",
                 "ns_per_day",
                 "Peak_VRAM_MiB",
+                "Density_g_cm3",
+                "Density_SEM",
                 "FVR_pct",
+                "FVR_pct_SEM",
                 "Mean_P2",
+                "Mean_P2_SEM",
+                "Cross_E_int_kJ_mol",
+                "Cross_E_int_SEM",
+                "Gamma_mN_m",
+                "Gamma_SEM",
                 "Pi_Pi_r_peak_nm",
                 "Pi_Pi_g_r_peak",
                 "XTC_Bytes",
             ]
         )
-        for r in (res_bin, res_tern):
+        for r in results:
             pk = r.get("pi_pi_peak") or {}
             w.writerow(
                 [
@@ -752,8 +994,16 @@ def main() -> int:
                     r["natoms"],
                     f"{r['ns_per_day']:.2f}" if r["ns_per_day"] is not None else "",
                     f"{r['peak_vram_mib']:.1f}" if r["peak_vram_mib"] is not None else "",
+                    f"{r['density_g_cm3']:.4f}",
+                    f"{r['density_sem']:.4f}",
                     f"{r['mean_fvr_pct']:.3f}",
+                    f"{r['fvr_pct_sem']:.3f}",
                     f"{r['mean_p2']:.4f}" if r["mean_p2"] is not None else "",
+                    f"{r['mean_p2_sem']:.4f}" if r["mean_p2"] is not None else "",
+                    f"{r['cross_ie_total_kj_mol']:.2f}",
+                    f"{r['cross_ie_sem_kj_mol']:.2f}",
+                    f"{r['gamma_mn_m']:.3f}" if r["gamma_mn_m"] is not None else "",
+                    f"{r['gamma_sem']:.3f}" if r["gamma_sem"] is not None else "",
                     f"{pk.get('r_peak_nm', ''):.4f}" if pk.get("r_peak_nm") is not None else "",
                     f"{pk.get('g_r_peak', ''):.4f}" if pk.get("g_r_peak") is not None else "",
                     r["xtc_bytes"],
@@ -761,11 +1011,11 @@ def main() -> int:
             )
 
     report = {
-        "binary": res_bin,
-        "ternary": res_tern,
+        "systems": results,
         "figures": {
-            "morphology_2x2_png": str(fig_2x2),
-            "chapter4_6panel_png": str(fig_6panel) if has_6panel else None,
+            "batch_chapter4_6panel_png": str(fig_batch) if has_batch_fig else None,
+            "morphology_2x2_png": str(fig_2x2) if fig_2x2 else None,
+            "chapter4_6panel_png": str(fig_6panel) if fig_6panel else None,
         },
         "origin_summary_csv": str(origin_csv),
         "read_only_sources_verified": len(before),

@@ -236,9 +236,10 @@ impl Term {
         }
         let arity = match kind {
             "bonds" | "pairs" | "constraints" => 2,
-            "angles" => 3,
+            "angles" | "virtual_sites2" => 3,
             "dihedrals" | "virtual_sites3" => 4,
-            "settles" => 1,
+            "virtual_sites4" => 5,
+            "settles" | "position_restraints" => 1,
             _ => return Err(format!("unsupported term {kind}")),
         };
         let (refs, tail) = fields
@@ -251,17 +252,19 @@ impl Term {
         let valid = match kind {
             "dihedrals" => matches!(function, 1 | 2 | 3 | 4 | 9),
             "angles" => matches!(function, 1 | 5),
+            "virtual_sites2" => matches!(function, 1 | 2),
             "virtual_sites3" => matches!(function, 1 | 2 | 4),
+            "virtual_sites4" => function == 2,
             _ => function == 1,
         };
         if !valid {
             return Err(format!("unsupported {kind} function {function}"));
         }
         let required = match (kind, function) {
-            ("constraints", 1) => 1,
+            ("constraints", 1) | ("virtual_sites2", 1 | 2) => 1,
             ("angles", 5) => 4,
             ("virtual_sites3", 1 | 2) => 2,
-            ("virtual_sites3", 4) => 3,
+            ("virtual_sites3", 4) | ("virtual_sites4", 2) | ("position_restraints", 1) => 3,
             ("bonds" | "pairs" | "angles" | "settles", _) => 2,
             ("dihedrals", 2) => 2,
             ("dihedrals", 3) => 6,
@@ -280,6 +283,7 @@ impl Term {
             } else if kind == "pairs"
                 || kind == "settles"
                 || kind == "constraints"
+                || kind == "position_restraints"
                 || (kind == "angles" && function == 5 && i == 2)
             {
                 nonnegative(value, "interaction parameter")?
@@ -390,7 +394,10 @@ impl Parser {
             | "exclusions"
             | "settles"
             | "constraints"
+            | "position_restraints"
+            | "virtual_sites2"
             | "virtual_sites3"
+            | "virtual_sites4"
                 if self.current_molecule.is_some() => {}
             "system" if !self.templates.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
@@ -448,7 +455,10 @@ impl Parser {
             | "exclusions"
             | "settles"
             | "constraints"
-            | "virtual_sites3" => {
+            | "position_restraints"
+            | "virtual_sites2"
+            | "virtual_sites3"
+            | "virtual_sites4" => {
                 let name = self
                     .current_molecule
                     .as_ref()
@@ -502,7 +512,10 @@ impl Parser {
                 if count != 0 {
                     for atom in &mol.atoms {
                         let is_vsite = mol.terms.iter().any(|t| {
-                            t.kind == "virtual_sites3" && t.atoms.first() == Some(&atom.nr)
+                            matches!(
+                                t.kind.as_str(),
+                                "virtual_sites2" | "virtual_sites3" | "virtual_sites4"
+                            ) && t.atoms.first() == Some(&atom.nr)
                         });
                         if atom.mass < 0.0 || (atom.mass == 0.0 && !is_vsite) {
                             return Err(format!(
@@ -512,7 +525,7 @@ impl Parser {
                         }
                         if is_vsite && atom.mass != 0.0 {
                             return Err(format!(
-                                "virtual_sites3 target of instantiated {name} atom {} must have zero mass ({}:{})",
+                                "virtual_sites target of instantiated {name} atom {} must have zero mass ({}:{})",
                                 atom.nr, atom.source.file, atom.source.line
                             ));
                         }
@@ -821,5 +834,17 @@ mod tests {
         assert_eq!(vs[0].atoms, vec![4, 1, 2, 3]);
         assert_eq!(parsed.atom_types["MW"].particle_type, "D");
         assert_eq!(sol.atoms[3].mass, 0.0);
+    }
+
+    #[test]
+    fn parses_virtual_sites2_virtual_sites4_and_position_restraints() {
+        let header = "[defaults]\n1 2 yes 0.5 0.8333\n[atomtypes]\nCA 6 12.011 0.0 A 0.34 0.36\nCL 17 35.45 0.0 A 0.35 1.10\nVS 0 0.0 0.0 V 0.0 0.0\n";
+        let mol = "[moleculetype]\nHAL 3\n[atoms]\n1 CA 1 HAL C1 1 0.0 12.011\n2 CA 1 HAL C2 1 0.0 12.011\n3 CA 1 HAL C3 1 0.0 12.011\n4 CL 1 HAL Cl1 1 -0.15 35.45\n5 VS 1 HAL SH1 1 0.15 0.0\n6 VS 1 HAL LP4 1 0.0 0.0\n[position_restraints]\n1 1 1000.0 1000.0 500.0\n[virtual_sites2]\n5 1 4 2 0.215\n[virtual_sites4]\n6 1 2 3 4 2 0.2 0.3 -0.07\n";
+        let top = format!("{header}#include \"mol.itp\"\n[system]\nHAL\n[molecules]\nHAL 1\n");
+        let parsed = Inputs::new(&top, mol).parse().unwrap();
+        let hal = &parsed.templates["HAL"];
+        assert!(hal.terms.iter().any(|t| t.kind == "position_restraints" && t.function == Some(1) && t.params == vec![1000.0, 1000.0, 500.0]));
+        assert!(hal.terms.iter().any(|t| t.kind == "virtual_sites2" && t.function == Some(2) && t.atoms == vec![5, 1, 4]));
+        assert!(hal.terms.iter().any(|t| t.kind == "virtual_sites4" && t.function == Some(2) && t.atoms == vec![6, 1, 2, 3, 4]));
     }
 }

@@ -691,10 +691,106 @@ fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct BlockStats {
+    n_samples: usize,
+    mean: f64,
+    std: f64,
+    n_blocks: usize,
+    block_size: usize,
+    sem: f64,
+    fp_max_sem: f64,
+}
+
+impl BlockStats {
+    fn from_series(raw: &[f64], req_blocks: Option<usize>, eq_skip: f64) -> Self {
+        let start = ((raw.len() as f64) * eq_skip).floor() as usize;
+        let vals: Vec<f64> = raw
+            .get(start.min(raw.len())..)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        let m = vals.len();
+        if m == 0 {
+            return Self::default();
+        }
+        let mean = vals.iter().sum::<f64>() / (m as f64);
+        let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (m as f64);
+        let std = var.sqrt();
+        if m < 2 {
+            return Self {
+                n_samples: m,
+                mean,
+                std,
+                n_blocks: m,
+                block_size: m,
+                sem: 0.0,
+                fp_max_sem: 0.0,
+            };
+        }
+        let sem_for = |slice: &[f64], bs: usize| -> (usize, f64) {
+            let nb = slice.len() / bs;
+            if nb < 2 {
+                return (nb, 0.0);
+            }
+            let used = nb * bs;
+            let s = &slice[(slice.len() - used)..];
+            let mut bmeans = Vec::with_capacity(nb);
+            for k in 0..nb {
+                let bsum: f64 = s[(k * bs)..((k + 1) * bs)].iter().sum();
+                bmeans.push(bsum / (bs as f64));
+            }
+            let bmu = bmeans.iter().sum::<f64>() / (nb as f64);
+            let bvar = bmeans.iter().map(|v| (v - bmu).powi(2)).sum::<f64>() / ((nb - 1) as f64);
+            (nb, (bvar / (nb as f64)).sqrt())
+        };
+
+        let nb_target = req_blocks.unwrap_or(5).max(2);
+        let block_size = if m >= 2 * nb_target {
+            (m / nb_target).max(1)
+        } else {
+            1
+        };
+        let (n_blocks, sem) = sem_for(&vals, block_size);
+        let mut fp_max_sem = sem;
+        let mut bs = 1usize;
+        while m / bs >= 4 {
+            let (_, s_bs) = sem_for(&vals, bs);
+            if s_bs > fp_max_sem {
+                fp_max_sem = s_bs;
+            }
+            bs *= 2;
+        }
+        Self {
+            n_samples: m,
+            mean,
+            std,
+            n_blocks,
+            block_size,
+            sem,
+            fp_max_sem,
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        json!({
+            "n_samples": self.n_samples,
+            "mean": self.mean,
+            "std": self.std,
+            "n_blocks": self.n_blocks,
+            "block_size": self.block_size,
+            "sem": self.sem,
+            "fp_max_sem": self.fp_max_sem,
+        })
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
-            "usage: dynamol analyze <traj.dmtj|traj.xtc> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--frame-stride 1] [--max-frames N] [--top <system.top>] [--csv-dir <dir>]"
+            "usage: dynamol analyze <traj.dmtj|traj.xtc> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--frame-stride 1] [--max-frames N] [--blocks 5] [--eq-skip 0.0] [--n-interfaces 2] [--thermo <run.json>] [--top <system.top>] [--csv-dir <dir>]"
                 .into(),
         );
     }
@@ -709,6 +805,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut fvr_probe_nm = 0.0f64;
     let mut frame_stride = 1usize;
     let mut max_frames: Option<usize> = None;
+    let mut req_blocks: Option<usize> = None;
+    let mut eq_skip = 0.0f64;
+    let mut n_interfaces = 2usize;
+    let mut thermo_path: Option<PathBuf> = None;
     let mut top_path: Option<PathBuf> = None;
     let mut csv_dir: Option<PathBuf> = None;
     let mut i = 1;
@@ -759,6 +859,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 max_frames = Some(next(i)?.parse().map_err(|_| "bad --max-frames")?);
                 i += 2;
             }
+            "--blocks" => {
+                req_blocks = Some(next(i)?.parse().map_err(|_| "bad --blocks")?);
+                i += 2;
+            }
+            "--eq-skip" => {
+                eq_skip = next(i)?.parse().map_err(|_| "bad --eq-skip")?;
+                if !eq_skip.is_finite() || !(0.0..0.95).contains(&eq_skip) {
+                    return Err("--eq-skip must be in [0.0, 0.95)".into());
+                }
+                i += 2;
+            }
+            "--n-interfaces" => {
+                n_interfaces = next(i)?.parse::<usize>().map_err(|_| "bad --n-interfaces")?.max(1);
+                i += 2;
+            }
+            "--thermo" => {
+                thermo_path = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
                 i += 2;
@@ -771,10 +890,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let frames = read_trajectory_strided(&path, frame_stride, max_frames)?;
-    if frames.is_empty() {
+    let all_frames = read_trajectory_strided(&path, frame_stride, max_frames)?;
+    if all_frames.is_empty() {
         return Err("trajectory contains zero frames".into());
     }
+    let prod_start = ((all_frames.len() as f64) * eq_skip)
+        .floor()
+        .clamp(0.0, all_frames.len().saturating_sub(1) as f64) as usize;
+    let frames = &all_frames[prod_start..];
 
     let sel_type_set: BTreeSet<String> = rdf_atom_types_arg
         .as_deref()
@@ -824,14 +947,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ie_coul_shift = erfc_f64(ie_beta * ie_cutoff) / ie_cutoff;
 
     let mut z_counts = vec![0.0f64; z_bins];
+    let mut z_frame_profiles: Vec<Vec<f64>> = Vec::with_capacity(frames.len());
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut z_stats_by_tmpl: BTreeMap<String, (f64, f64, u64, [u64; 3])> = BTreeMap::new();
     let mut inter_contacts: BTreeMap<String, u64> = BTreeMap::new();
     // Interaction Energy accumulator: pair_key -> (sum_lj_sr, sum_coul_sr)
     let mut ie_acc: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    // Per-frame Interaction Energy series: pair_key -> Vec<(e_lj, e_coul, e_tot, e_per_min)>
+    let mut ie_series: BTreeMap<String, Vec<(f64, f64, f64, f64)>> = BTreeMap::new();
     // FVR records: (step, time_ps, box_vol_nm3, free_vol_nm3, fvr)
     let mut fvr_records: Vec<(u64, f64, f64, f64, f64)> = Vec::new();
     let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
+    let mut orient_series: BTreeMap<String, Vec<(f64, f64, f64, f64)>> = BTreeMap::new();
+    let mut mass_density_series: Vec<f64> = Vec::with_capacity(frames.len());
+    let mut num_density_series: Vec<f64> = Vec::with_capacity(frames.len());
     let mut tmpl_frames = 0usize;
     let mut sel_all_norm_sum = 0.0f64;
     let mut sel_pair_norm_sum: BTreeMap<String, f64> = BTreeMap::new();
@@ -856,7 +985,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let last_lz = frames.last().unwrap().cell.diagonal[2];
     let dz = last_lz / (z_bins as f64);
 
-    for f in &frames {
+    for f in frames {
         let [lx, ly, lz] = f.cell.diagonal;
         let vol = lx * ly * lz;
         let n = f.positions.len();
@@ -923,6 +1052,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
 
         let mut frame_inter: BTreeMap<String, u64> = BTreeMap::new();
+        let mut frame_ie: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+        let mut frame_z_prof = vec![0.0f64; z_bins];
+        if vol > 0.0 {
+            num_density_series.push((n as f64) / vol);
+            if let Some(ft) = ft_opt {
+                let tot_mass_amu: f64 = ft.mol_spans.iter().map(|sp| sp.total_mass).sum();
+                mass_density_series.push((tot_mass_amu / vol) * 1.660_539_066_60e-3);
+            }
+        }
         let mut atom_hetero_hit = if has_tmpl { vec![false; n] } else { Vec::new() };
         let mut mol_hetero_hit = match ft_opt {
             Some(ft) => vec![false; ft.mol_spans.len()],
@@ -935,6 +1073,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .floor()
                 .clamp(0.0, (z_bins - 1) as f64) as usize;
             z_counts[zb] += 1.0 / slab_vol;
+            frame_z_prof[zb] += 1.0 / slab_vol;
             if let Some(ft) = ft_opt {
                 let tname = &ft.atom_templates[idx];
                 let entry = z_by_tmpl
@@ -1001,9 +1140,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 } else {
                     0.0
                 };
-                let entry = ie_acc.entry(key).or_insert((0.0, 0.0));
+                let entry = ie_acc.entry(key.clone()).or_insert((0.0, 0.0));
                 entry.0 += e_lj;
                 entry.1 += e_coul;
+                let fe = frame_ie.entry(key).or_insert((0.0, 0.0));
+                fe.0 += e_lj;
+                fe.1 += e_coul;
             }
             if r < rdf_rmax {
                 let bin = ((r / dr).floor() as usize).min(rdf_bins - 1);
@@ -1027,7 +1169,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         });
 
-        let mut frame_orient: BTreeMap<String, (u64, f64, u64)> = BTreeMap::new();
+        let mut frame_orient: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
         let mut frame_atom_iface = serde_json::Map::new();
         let mut frame_atom_bulk = serde_json::Map::new();
         let mut frame_mol_iface = serde_json::Map::new();
@@ -1059,19 +1201,47 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     .or_insert((0, 0, 0, 0.0, 0));
                 let fo = frame_orient
                     .entry(sp.template.clone())
-                    .or_insert((0, 0.0, 0));
+                    .or_insert((0, 0, 0, 0.0, 0));
                 if angle_deg <= 30.0 {
                     oa.0 += 1;
                     fo.0 += 1;
                 } else if angle_deg < 60.0 {
                     oa.1 += 1;
+                    fo.1 += 1;
                 } else {
                     oa.2 += 1;
+                    fo.2 += 1;
                 }
                 oa.3 += cos_t * cos_t;
                 oa.4 += 1;
-                fo.1 += cos_t * cos_t;
-                fo.2 += 1;
+                fo.3 += cos_t * cos_t;
+                fo.4 += 1;
+            }
+            for (tname, &(ff, tf, ef, sc2, cnt)) in &frame_orient {
+                if cnt > 0 {
+                    let cf = cnt as f64;
+                    let p2 = 0.5 * (3.0 * (sc2 / cf) - 1.0);
+                    orient_series
+                        .entry(tname.clone())
+                        .or_default()
+                        .push(((ff as f64) / cf, (tf as f64) / cf, (ef as f64) / cf, p2));
+                }
+            }
+            let mnames: Vec<&String> = ft.mol_counts_by_tmpl.keys().collect();
+            for i_m in 0..mnames.len() {
+                for j_m in i_m..mnames.len() {
+                    let a = mnames[i_m];
+                    let b = mnames[j_m];
+                    let ma = *ft.mol_counts_by_tmpl.get(a).unwrap_or(&0);
+                    let mb = *ft.mol_counts_by_tmpl.get(b).unwrap_or(&0);
+                    if ma > 0 && mb > 0 {
+                        let pkey = ordered_pair_key(a, b);
+                        let (elj, ec) = frame_ie.get(&pkey).copied().unwrap_or((0.0, 0.0));
+                        let etot = elj + ec;
+                        let epm = etot / (ma.min(mb) as f64);
+                        ie_series.entry(pkey).or_default().push((elj, ec, etot, epm));
+                    }
+                }
             }
 
             let mut heavy_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
@@ -1168,17 +1338,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
+        z_frame_profiles.push(frame_z_prof);
         let mut fo_json = serde_json::Map::new();
         let mut p2_json = serde_json::Map::new();
-        for (tname, (face_cnt, sum_c2, cnt)) in &frame_orient {
-            if *cnt > 0 {
-                fo_json.insert(tname.clone(), json!((*face_cnt as f64) / (*cnt as f64)));
+        for (tname, &(face_cnt, _, _, sum_c2, cnt)) in &frame_orient {
+            if cnt > 0 {
+                fo_json.insert(tname.clone(), json!((face_cnt as f64) / (cnt as f64)));
                 p2_json.insert(
                     tname.clone(),
-                    json!(0.5 * (3.0 * (sum_c2 / (*cnt as f64)) - 1.0)),
+                    json!(0.5 * (3.0 * (sum_c2 / (cnt as f64)) - 1.0)),
                 );
             }
         }
+        let frame_mass_rho = if has_tmpl && vol > 0.0 {
+            mass_density_series.last().copied()
+        } else {
+            None
+        };
         time_series.push(json!({
             "step": f.step,
             "time_ps": f.time_ps,
@@ -1186,6 +1362,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "atoms": n,
             "molecule_counts_by_template": frame_mol_counts,
             "box_diag_nm": f.cell.diagonal,
+            "mass_density_g_cm3": frame_mass_rho,
             "fvr": frame_fvr,
             "inter_template_contacts": frame_inter,
             "atom_interface_fraction_by_template": frame_atom_iface,
@@ -1199,6 +1376,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let nf = frames.len() as f64;
+    let z_sem_vec: Vec<f64> = (0..z_bins)
+        .map(|k| {
+            let col: Vec<f64> = z_frame_profiles.iter().map(|r| r[k]).collect();
+            BlockStats::from_series(&col, req_blocks, 0.0).sem
+        })
+        .collect();
     let z_profile: Vec<_> = z_counts
         .iter()
         .enumerate()
@@ -1206,6 +1389,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             json!({
                 "z_center_nm": (k as f64 + 0.5) * dz,
                 "density_nm3": c / nf,
+                "density_sem_nm3": z_sem_vec[k],
             })
         })
         .collect();
@@ -1286,9 +1470,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Interaction energy summary per template pair
+    struct InteractionEnergyRow {
+        pair: String,
+        e_lj: f64,
+        e_coul: f64,
+        e_tot: f64,
+        e_per_min: f64,
+        sem_lj: f64,
+        sem_coul: f64,
+        sem_tot: f64,
+        sem_per_min: f64,
+    }
+
+    // Interaction energy summary & block statistics per template pair
     let mut ie_json = serde_json::Map::new();
-    let mut ie_rows: Vec<(String, f64, f64, f64, f64)> = Vec::new();
+    let mut ie_rows: Vec<InteractionEnergyRow> = Vec::new();
     if tmpl_frames > 0 {
         let tf = tmpl_frames as f64;
         for (pkey, &(sum_lj, sum_coul)) in &ie_acc {
@@ -1301,20 +1497,55 @@ pub fn run(args: &[String]) -> Result<(), String> {
             } else {
                 0.0
             };
+            let (st_lj, st_coul, st_tot, st_pm) = if let Some(series) = ie_series.get(pkey) {
+                let lj_v: Vec<f64> = series.iter().map(|x| x.0).collect();
+                let c_v: Vec<f64> = series.iter().map(|x| x.1).collect();
+                let t_v: Vec<f64> = series.iter().map(|x| x.2).collect();
+                let p_v: Vec<f64> = series.iter().map(|x| x.3).collect();
+                (
+                    BlockStats::from_series(&lj_v, req_blocks, 0.0),
+                    BlockStats::from_series(&c_v, req_blocks, 0.0),
+                    BlockStats::from_series(&t_v, req_blocks, 0.0),
+                    BlockStats::from_series(&p_v, req_blocks, 0.0),
+                )
+            } else {
+                (
+                    BlockStats::default(),
+                    BlockStats::default(),
+                    BlockStats::default(),
+                    BlockStats::default(),
+                )
+            };
             ie_json.insert(
                 pkey.clone(),
                 json!({
                     "e_lj_sr_kj_mol": e_lj,
+                    "e_lj_sr_sem_kj_mol": st_lj.sem,
                     "e_coul_sr_kj_mol": e_coul,
+                    "e_coul_sr_sem_kj_mol": st_coul.sem,
                     "e_total_sr_kj_mol": e_tot,
+                    "e_total_sr_sem_kj_mol": st_tot.sem,
                     "e_per_minority_mol_kj_mol": per_mol_min,
+                    "e_per_minority_mol_sem_kj_mol": st_pm.sem,
                 }),
             );
-            ie_rows.push((pkey.clone(), e_lj, e_coul, e_tot, per_mol_min));
+            ie_rows.push(InteractionEnergyRow {
+                pair: pkey.clone(),
+                e_lj,
+                e_coul,
+                e_tot,
+                e_per_min: per_mol_min,
+                sem_lj: st_lj.sem,
+                sem_coul: st_coul.sem,
+                sem_tot: st_tot.sem,
+                sem_per_min: st_pm.sem,
+            });
         }
     }
 
-    // FVR summary
+    // FVR summary + Block Averaging
+    let fvr_pct_series: Vec<f64> = fvr_records.iter().map(|r| 100.0 * r.4).collect();
+    let fvr_pct_blk = BlockStats::from_series(&fvr_pct_series, req_blocks, 0.0);
     let fvr_json = if !fvr_records.is_empty() {
         let m = fvr_records.len() as f64;
         let mean_fvr = fvr_records.iter().map(|r| r.4).sum::<f64>() / m;
@@ -1330,6 +1561,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "probe_radius_nm": fvr_probe_nm,
             "fvr_mean": mean_fvr,
             "fvr_std": var_fvr.sqrt(),
+            "fvr_sem": fvr_pct_blk.sem / 100.0,
+            "fvr_pct_mean": fvr_pct_blk.mean,
+            "fvr_pct_sem": fvr_pct_blk.sem,
             "mean_box_vol_nm3": mean_vol,
             "mean_free_vol_nm3": mean_free,
         })
@@ -1426,10 +1660,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for (pair_key, &cnt) in &inter_contacts {
             inter_contacts_json.insert(pair_key.clone(), json!((cnt as f64) / tf));
         }
-        for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
+            for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
             if cnt > 0 {
                 let cf = cnt as f64;
                 let mean_c2 = sum_c2 / cf;
+                let p2_blk = orient_series
+                    .get(tname)
+                    .map(|v| {
+                        let p2s: Vec<f64> = v.iter().map(|x| x.3).collect();
+                        BlockStats::from_series(&p2s, req_blocks, 0.0)
+                    })
+                    .unwrap_or_default();
                 orientation_json.insert(
                     tname.clone(),
                     json!({
@@ -1438,6 +1679,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         "tilted_fraction_30_60deg": (tilt as f64) / cf,
                         "edge_on_fraction_60_90deg": (edge as f64) / cf,
                         "hermans_p2": 0.5 * (3.0 * mean_c2 - 1.0),
+                        "hermans_p2_sem": p2_blk.sem,
                     }),
                 );
             }
@@ -1482,6 +1724,151 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    // Optional thermodynamic/pressure sidecar or --thermo JSON for interfacial tension & thermodynamic block stats
+    let effective_thermo = thermo_path.or_else(|| {
+        let sidecar = PathBuf::from(format!("{}.thermo.json", path.display()));
+        sidecar.is_file().then_some(sidecar)
+    });
+    let mut gamma_series = Vec::new();
+    let mut temp_series = Vec::new();
+    let mut press_series = Vec::new();
+    let mut pxx_series = Vec::new();
+    let mut pyy_series = Vec::new();
+    let mut pzz_series = Vec::new();
+    let mut epot_series = Vec::new();
+    let mut thermo_eq_skip = eq_skip;
+    if let Some(ref tp) = effective_thermo {
+        let raw = fs::read_to_string(tp).map_err(|e| format!("read {}: {e}", tp.display()))?;
+        let val: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", tp.display()))?;
+        if let Some(arr) = val.get("trajectory").and_then(|v| v.as_array()) {
+            let mut by_step: BTreeMap<u64, &serde_json::Value> = BTreeMap::new();
+            let mut fallback_recs: Vec<&serde_json::Value> = Vec::with_capacity(arr.len());
+            for rec in arr {
+                if let Some(st) = rec.get("step").and_then(|v| v.as_u64()) {
+                    by_step.insert(st, rec);
+                } else {
+                    fallback_recs.push(rec);
+                }
+            }
+            if !by_step.is_empty() && fallback_recs.is_empty() {
+                fallback_recs.extend(by_step.values().copied());
+            }
+            let matched: Vec<&serde_json::Value> = frames
+                .iter()
+                .filter_map(|f| {
+                    by_step.get(&f.step).copied().filter(|rec| {
+                        rec.get("time_ps")
+                            .and_then(|v| v.as_f64())
+                            .is_none_or(|t| (t - f.time_ps).abs() <= 1e-2)
+                    })
+                })
+                .collect();
+            let selected = if matched.len() >= 2 {
+                thermo_eq_skip = 0.0;
+                matched
+            } else {
+                fallback_recs
+            };
+            for rec in selected {
+                let p_diag = rec.get("pressure_diag_bar").and_then(|v| v.as_array());
+                let box_d = rec.get("box_diag").and_then(|v| v.as_array());
+                if let (Some(pd), Some(bd)) = (p_diag, box_d)
+                    && pd.len() == 3
+                    && bd.len() == 3
+                    && let (Some(pxx), Some(pyy), Some(pzz), Some(lz)) = (
+                        pd[0].as_f64(),
+                        pd[1].as_f64(),
+                        pd[2].as_f64(),
+                        bd[2].as_f64(),
+                    )
+                {
+                    pxx_series.push(pxx);
+                    pyy_series.push(pyy);
+                    pzz_series.push(pzz);
+                    // Planar Kirkwood-Buff surface tension: gamma = (Lz / n_iface) * (Pzz - 0.5*(Pxx+Pyy)) * 0.1 mN/m
+                    let gamma = (lz / (n_interfaces as f64)) * (pzz - 0.5 * (pxx + pyy)) * 0.1;
+                    gamma_series.push(gamma);
+                }
+                if let Some(t) = rec.get("temperature_k").and_then(|v| v.as_f64()) {
+                    temp_series.push(t);
+                }
+                if let Some(p) = rec.get("pressure_bar").and_then(|v| v.as_f64()) {
+                    press_series.push(p);
+                }
+                if let Some(u) = rec.get("potential_kj").and_then(|v| v.as_f64()) {
+                    epot_series.push(u);
+                }
+            }
+        }
+    }
+
+    let mass_rho_blk = BlockStats::from_series(&mass_density_series, req_blocks, 0.0);
+    let num_rho_blk = BlockStats::from_series(&num_density_series, req_blocks, 0.0);
+    let gamma_blk = BlockStats::from_series(&gamma_series, req_blocks, thermo_eq_skip);
+    let temp_blk = BlockStats::from_series(&temp_series, req_blocks, thermo_eq_skip);
+    let press_blk = BlockStats::from_series(&press_series, req_blocks, thermo_eq_skip);
+    let pxx_blk = BlockStats::from_series(&pxx_series, req_blocks, thermo_eq_skip);
+    let pyy_blk = BlockStats::from_series(&pyy_series, req_blocks, thermo_eq_skip);
+    let pzz_blk = BlockStats::from_series(&pzz_series, req_blocks, thermo_eq_skip);
+    let epot_blk = BlockStats::from_series(&epot_series, req_blocks, thermo_eq_skip);
+
+    let mut block_rows: Vec<(String, String, BlockStats)> = Vec::new();
+    if mass_rho_blk.n_samples > 0 {
+        block_rows.push(("mass_density".into(), "g/cm^3".into(), mass_rho_blk.clone()));
+    }
+    if num_rho_blk.n_samples > 0 {
+        block_rows.push(("number_density".into(), "atoms/nm^3".into(), num_rho_blk.clone()));
+    }
+    if fvr_pct_blk.n_samples > 0 {
+        block_rows.push(("fvr_pct".into(), "%".into(), fvr_pct_blk.clone()));
+    }
+    let mut p2_blk_map = serde_json::Map::new();
+    for (tname, vec_o) in &orient_series {
+        let p2s: Vec<f64> = vec_o.iter().map(|x| x.3).collect();
+        let blk = BlockStats::from_series(&p2s, req_blocks, 0.0);
+        p2_blk_map.insert(tname.clone(), blk.to_json());
+        block_rows.push((format!("hermans_p2_{tname}"), "dimensionless".into(), blk));
+    }
+    let mut ie_blk_map = serde_json::Map::new();
+    for row in &ie_rows {
+        let pkey = &row.pair;
+        if let Some(series) = ie_series.get(pkey) {
+            let lj_s: Vec<f64> = series.iter().map(|x| x.0).collect();
+            let c_s: Vec<f64> = series.iter().map(|x| x.1).collect();
+            let t_s: Vec<f64> = series.iter().map(|x| x.2).collect();
+            let blk_t = BlockStats::from_series(&t_s, req_blocks, 0.0);
+            let blk_lj = BlockStats::from_series(&lj_s, req_blocks, 0.0);
+            let blk_c = BlockStats::from_series(&c_s, req_blocks, 0.0);
+            ie_blk_map.insert(
+                pkey.clone(),
+                json!({
+                    "lj_sr": blk_lj.to_json(),
+                    "coul_sr": blk_c.to_json(),
+                    "total_sr": blk_t.to_json(),
+                }),
+            );
+            block_rows.push((format!("e_int_total_{pkey}"), "kJ/mol".into(), blk_t));
+            block_rows.push((format!("e_int_lj_{pkey}"), "kJ/mol".into(), blk_lj));
+            block_rows.push((format!("e_int_coul_{pkey}"), "kJ/mol".into(), blk_c));
+        }
+    }
+    if gamma_blk.n_samples > 0 {
+        block_rows.push(("surface_tension_gamma".into(), "mN/m".into(), gamma_blk.clone()));
+        block_rows.push(("pressure_xx".into(), "bar".into(), pxx_blk.clone()));
+        block_rows.push(("pressure_yy".into(), "bar".into(), pyy_blk.clone()));
+        block_rows.push(("pressure_zz".into(), "bar".into(), pzz_blk.clone()));
+    }
+    if press_blk.n_samples > 0 {
+        block_rows.push(("pressure_iso".into(), "bar".into(), press_blk.clone()));
+    }
+    if temp_blk.n_samples > 0 {
+        block_rows.push(("temperature".into(), "K".into(), temp_blk.clone()));
+    }
+    if epot_blk.n_samples > 0 {
+        block_rows.push(("potential_energy".into(), "kJ/mol".into(), epot_blk.clone()));
+    }
+
     if let Some(ref cdir) = csv_dir {
         fs::create_dir_all(cdir).map_err(|e| format!("create {}: {e}", cdir.display()))?;
         let tmpl_names: Vec<String> = z_by_tmpl.keys().cloned().collect();
@@ -1491,15 +1878,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut w = BufWriter::new(
                 File::create(cdir.join("rho_z.csv")).map_err(|e| e.to_string())?,
             );
-            write!(w, "z_center_nm,total_density_nm3").map_err(|e| e.to_string())?;
+            write!(w, "z_center_nm,total_density_nm3,total_density_sem_nm3").map_err(|e| e.to_string())?;
             for tn in &tmpl_names {
                 write!(w, ",{tn}_density_nm3").map_err(|e| e.to_string())?;
             }
             writeln!(w).map_err(|e| e.to_string())?;
             let tf = tmpl_frames.max(1) as f64;
             for (k, &c) in z_counts.iter().enumerate() {
-                write!(w, "{:.6},{:.8}", (k as f64 + 0.5) * dz, c / nf)
-                    .map_err(|e| e.to_string())?;
+                write!(
+                    w,
+                    "{:.6},{:.8},{:.8}",
+                    (k as f64 + 0.5) * dz,
+                    c / nf,
+                    z_sem_vec[k]
+                )
+                .map_err(|e| e.to_string())?;
                 for tn in &tmpl_names {
                     let v = z_by_tmpl.get(tn).map_or(0.0, |b| b[k] / tf);
                     write!(w, ",{v:.8}").map_err(|e| e.to_string())?;
@@ -1552,19 +1945,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
             w.flush().map_err(|e| e.to_string())?;
         }
 
-        // 4. interaction_energy.csv (PLY Chapter 4 LJ-SR + Coul-SR + Total by template pair)
+        // 4. interaction_energy.csv (PLY Chapter 4 LJ-SR + Coul-SR + Total + Block SEM by template pair)
         if !ie_rows.is_empty() {
             let mut w = BufWriter::new(
                 File::create(cdir.join("interaction_energy.csv")).map_err(|e| e.to_string())?,
             );
             writeln!(
                 w,
-                "pair,e_lj_sr_kj_mol,e_coul_sr_kj_mol,e_total_sr_kj_mol,e_per_minority_mol_kj_mol"
+                "pair,e_lj_sr_kj_mol,e_coul_sr_kj_mol,e_total_sr_kj_mol,e_per_minority_mol_kj_mol,e_lj_sr_sem_kj_mol,e_coul_sr_sem_kj_mol,e_total_sr_sem_kj_mol,e_per_minority_mol_sem_kj_mol"
             )
             .map_err(|e| e.to_string())?;
-            for (pkey, elj, ec, etot, epm) in &ie_rows {
-                writeln!(w, "{pkey},{elj:.6},{ec:.6},{etot:.6},{epm:.6}")
-                    .map_err(|e| e.to_string())?;
+            for row in &ie_rows {
+                writeln!(
+                    w,
+                    "{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                    row.pair,
+                    row.e_lj,
+                    row.e_coul,
+                    row.e_tot,
+                    row.e_per_min,
+                    row.sem_lj,
+                    row.sem_coul,
+                    row.sem_tot,
+                    row.sem_per_min
+                )
+                .map_err(|e| e.to_string())?;
             }
             w.flush().map_err(|e| e.to_string())?;
         }
@@ -1610,12 +2015,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             );
             writeln!(
                 w,
-                "template,samples,face_on_frac,tilted_frac,edge_on_frac,hermans_p2,mean_z_nm,std_z_nm"
+                "template,samples,face_on_frac,tilted_frac,edge_on_frac,hermans_p2,hermans_p2_sem,mean_z_nm,std_z_nm"
             )
             .map_err(|e| e.to_string())?;
             for (tname, &(face, tilt, edge, sum_c2, cnt)) in &orient_acc {
                 let cf = cnt.max(1) as f64;
                 let p2 = 0.5 * (3.0 * (sum_c2 / cf) - 1.0);
+                let p2_sem = orient_series
+                    .get(tname)
+                    .map_or(0.0, |v| {
+                        let p2s: Vec<f64> = v.iter().map(|x| x.3).collect();
+                        BlockStats::from_series(&p2s, req_blocks, 0.0).sem
+                    });
                 let (mz, sz) =
                     z_stats_by_tmpl
                         .get(tname)
@@ -1626,10 +2037,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         });
                 writeln!(
                     w,
-                    "{tname},{cnt},{:.6},{:.6},{:.6},{p2:.6},{mz:.6},{sz:.6}",
+                    "{tname},{cnt},{:.6},{:.6},{:.6},{p2:.6},{p2_sem:.6},{mz:.6},{sz:.6}",
                     (face as f64) / cf,
                     (tilt as f64) / cf,
                     (edge as f64) / cf
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+
+        // 9. block_statistics.csv (L3 Block Averaging summary: mean +/- SEM)
+        {
+            let mut w = BufWriter::new(
+                File::create(cdir.join("block_statistics.csv")).map_err(|e| e.to_string())?,
+            );
+            writeln!(
+                w,
+                "metric,unit,n_samples,n_blocks,block_size,mean,std,sem,fp_max_sem"
+            )
+            .map_err(|e| e.to_string())?;
+            for (metric, unit, blk) in &block_rows {
+                writeln!(
+                    w,
+                    "{metric},{unit},{},{},{},{:.8},{:.8},{:.8},{:.8}",
+                    blk.n_samples,
+                    blk.n_blocks,
+                    blk.block_size,
+                    blk.mean,
+                    blk.std,
+                    blk.sem,
+                    blk.fp_max_sem
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -1717,6 +2155,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "pairs": ie_json,
         },
         "free_volume_fraction": fvr_json,
+        "block_statistics": {
+            "eq_skip": eq_skip,
+            "n_interfaces": n_interfaces,
+            "mass_density_g_cm3": mass_rho_blk.to_json(),
+            "number_density_nm3": num_rho_blk.to_json(),
+            "fvr_pct": fvr_pct_blk.to_json(),
+            "orientation_p2": p2_blk_map,
+            "interaction_energy": ie_blk_map,
+            "surface_tension_mn_m": if gamma_blk.n_samples > 0 { gamma_blk.to_json() } else { json!(null) },
+            "temperature_k": if temp_blk.n_samples > 0 { temp_blk.to_json() } else { json!(null) },
+            "pressure_bar": if press_blk.n_samples > 0 { press_blk.to_json() } else { json!(null) },
+            "pressure_zz_bar": if pzz_blk.n_samples > 0 { pzz_blk.to_json() } else { json!(null) },
+            "potential_kj_mol": if epot_blk.n_samples > 0 { epot_blk.to_json() } else { json!(null) },
+        },
         "msd_diffusion_by_template": msd_summary_json,
         "inter_template_contacts_lt_0_4nm": inter_contacts_json,
         "orientation_by_template": orientation_json,
@@ -1728,4 +2180,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockStats;
+
+    #[test]
+    fn block_stats_handles_blocks_and_flyvbjerg_petersen_sem() {
+        let data = vec![
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+        ];
+        let bs = BlockStats::from_series(&data, Some(5), 0.0);
+        assert_eq!(bs.n_samples, 15);
+        assert_eq!(bs.n_blocks, 5);
+        assert_eq!(bs.block_size, 3);
+        assert!((bs.mean - 8.0).abs() < 1e-12);
+        // Block means are [2, 5, 8, 11, 14]: sample var of 5 means = 22.5 => SEM = sqrt(22.5 / 5) = sqrt(4.5)
+        assert!((bs.sem - 4.5_f64.sqrt()).abs() < 1e-12);
+        assert!(bs.fp_max_sem >= bs.sem - 1e-12);
+
+        let eq = BlockStats::from_series(&data, Some(5), 0.2);
+        assert_eq!(eq.n_samples, 12);
+        assert!((eq.mean - 9.5).abs() < 1e-12);
+    }
 }

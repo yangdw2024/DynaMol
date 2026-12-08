@@ -69,16 +69,25 @@ pub struct SettleGpu {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct VSite3Gpu {
+pub struct VSiteGpu {
     pub vsite: i32,
     pub i: i32,
     pub j: i32,
     pub k: i32,
+    pub l: i32,
     pub kind: i32,
-    pub _pad: i32,
     pub a: f64,
     pub b: f64,
     pub c: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PosResGpu {
+    pub atom: i32,
+    pub _pad: i32,
+    pub ref_pos: [f64; 3],
+    pub fc: [f64; 3],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,6 +103,7 @@ pub struct ResidentEnergies {
     pub slab_3dc: f64,
     pub z_walls: f64,
     pub coul_self: f64,
+    pub posres: f64,
     pub kinetic_kj: f64,
     pub virial: [[f64; 3]; 3],
     pub ke_diag: [f64; 3],
@@ -113,6 +123,7 @@ impl ResidentEnergies {
             + self.slab_3dc
             + self.z_walls
             + self.coul_self
+            + self.posres
     }
 }
 
@@ -151,7 +162,7 @@ unsafe extern "C" {
         n_lincs: i32,
         h_settles: *const SettleGpu,
         n_settles: i32,
-        h_vsites: *const VSite3Gpu,
+        h_vsites: *const VSiteGpu,
         n_vsites: i32,
         cell_params: *const f64,
         rc: f64,
@@ -248,12 +259,30 @@ unsafe extern "C" {
         disp_out: *mut u64,
     );
 
+    fn dynamol_cuda_resident_set_posres(
+        ptr: *mut c_void,
+        h_posres: *const PosResGpu,
+        n_posres: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_prepare_io(ptr: *mut c_void) -> i32;
+
+    fn dynamol_cuda_resident_queue_pos_copy(ptr: *mut c_void, slot: i32) -> i32;
+
+    fn dynamol_cuda_resident_collect_pos_copy(
+        ptr: *mut c_void,
+        slot: i32,
+        h_pos_out: *mut f64,
+        h_cell_out: *mut f64,
+    ) -> i32;
+
     fn dynamol_cuda_resident_destroy(ptr: *mut c_void);
 }
 
 pub struct ResidentGpuEngine {
     ptr: *mut c_void,
     n_atoms: usize,
+    io_slot_in_flight: [bool; 2],
 }
 
 impl ResidentGpuEngine {
@@ -279,7 +308,7 @@ impl ResidentGpuEngine {
         pairs_14: &[Pair14Gpu],
         lincs: &[LincsGpu],
         settles: &[SettleGpu],
-        vsites: &[VSite3Gpu],
+        vsites: &[VSiteGpu],
         cell: Cell,
         rc: f64,
         beta: f64,
@@ -365,43 +394,59 @@ impl ResidentGpuEngine {
         }
         let mut vsite_seen = vec![false; n];
         for (idx, v) in vsites.iter().enumerate() {
-            if v.vsite < 0
-                || v.i < 0
-                || v.j < 0
-                || v.k < 0
-                || v.vsite as usize >= n
-                || v.i as usize >= n
-                || v.j as usize >= n
-                || v.k as usize >= n
-                || v.vsite == v.i
-                || v.vsite == v.j
-                || v.vsite == v.k
-                || v.i == v.j
-                || v.i == v.k
-                || v.j == v.k
-            {
-                return Err(format!("ResidentGpuEngine invalid VSite3 indices at {idx}"));
+            let arity = match v.kind {
+                21 | 22 => 2,
+                31 | 32 | 34 => 3,
+                42 => 4,
+                _ => {
+                    return Err(format!("ResidentGpuEngine unsupported VSite kind {}", v.kind));
+                }
+            };
+            let mut active = [v.vsite, v.i, v.j, v.k, v.l];
+            let active_slice = &mut active[..(1 + arity)];
+            for &a_idx in active_slice.iter() {
+                if a_idx < 0 || a_idx as usize >= n {
+                    return Err(format!("ResidentGpuEngine invalid VSite index {a_idx} at {idx}"));
+                }
+            }
+            for x in 0..active_slice.len() {
+                for y in (x + 1)..active_slice.len() {
+                    if active_slice[x] == active_slice[y] {
+                        return Err(format!("ResidentGpuEngine duplicate VSite indices at {idx}"));
+                    }
+                }
             }
             if vsite_seen[v.vsite as usize] {
-                return Err(format!("ResidentGpuEngine duplicate VSite3 target {}", v.vsite));
+                return Err(format!("ResidentGpuEngine duplicate VSite target {}", v.vsite));
             }
-            if !matches!(v.kind, 1 | 2 | 4) {
-                return Err(format!("ResidentGpuEngine unsupported VSite3 kind {}", v.kind));
-            }
-            if !v.a.is_finite() || !v.b.is_finite() || !v.c.is_finite() || (v.kind == 2 && v.b <= 0.0) {
-                return Err(format!("ResidentGpuEngine invalid VSite3 params at {idx}"));
+            if !v.a.is_finite()
+                || !v.b.is_finite()
+                || !v.c.is_finite()
+                || (v.kind == 22 && v.a == 0.0)
+                || (v.kind == 32 && v.b <= 0.0)
+            {
+                return Err(format!("ResidentGpuEngine invalid VSite params at {idx}"));
             }
             if masses[v.vsite as usize] != 0.0 {
-                return Err(format!("ResidentGpuEngine VSite3 target {} must have zero mass", v.vsite));
+                return Err(format!("ResidentGpuEngine VSite target {} must have zero mass", v.vsite));
             }
             vsite_seen[v.vsite as usize] = true;
         }
         for (idx, v) in vsites.iter().enumerate() {
-            if vsite_seen[v.i as usize] || vsite_seen[v.j as usize] || vsite_seen[v.k as usize] {
-                return Err(format!("ResidentGpuEngine VSite3 {idx} constructing atom is a virtual site"));
-            }
-            if masses[v.i as usize] <= 0.0 || masses[v.j as usize] <= 0.0 || masses[v.k as usize] <= 0.0 {
-                return Err(format!("ResidentGpuEngine VSite3 {idx} constructing atom has zero mass"));
+            let arity = match v.kind {
+                21 | 22 => 2,
+                31 | 32 | 34 => 3,
+                42 => 4,
+                _ => 0,
+            };
+            let cats = [v.i, v.j, v.k, v.l];
+            for &c_idx in &cats[..arity] {
+                if vsite_seen[c_idx as usize] {
+                    return Err(format!("ResidentGpuEngine VSite {idx} constructing atom is a virtual site"));
+                }
+                if masses[c_idx as usize] <= 0.0 {
+                    return Err(format!("ResidentGpuEngine VSite {idx} constructing atom has zero mass"));
+                }
             }
         }
         for (i, &m) in masses.iter().enumerate() {
@@ -548,7 +593,11 @@ impl ResidentGpuEngine {
         if ptr.is_null() {
             return Err("failed to initialize ResidentGpuEngine".into());
         }
-        Ok(Self { ptr, n_atoms: n })
+        Ok(Self {
+            ptr,
+            n_atoms: n,
+            io_slot_in_flight: [false; 2],
+        })
     }
 
     pub fn eval_and_step(
@@ -559,7 +608,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 11];
+        let mut e = [0.0f64; 12];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -607,6 +656,7 @@ impl ResidentGpuEngine {
                 slab_3dc: e[8],
                 z_walls: e[9],
                 coul_self: e[10],
+                posres: e[11],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -624,7 +674,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 11];
+        let mut e = [0.0f64; 12];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -672,6 +722,7 @@ impl ResidentGpuEngine {
                 slab_3dc: e[8],
                 z_walls: e[9],
                 coul_self: e[10],
+                posres: e[11],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -807,6 +858,81 @@ impl ResidentGpuEngine {
         let (mut total, mut disp) = (0u64, 0u64);
         unsafe { dynamol_cuda_resident_get_nb_stats(self.ptr, &mut total, &mut disp) };
         (total, disp)
+    }
+
+    pub fn set_position_restraints(&mut self, posres: &[PosResGpu]) -> Result<(), String> {
+        for (idx, pr) in posres.iter().enumerate() {
+            if pr.atom < 0 || (pr.atom as usize) >= self.n_atoms {
+                return Err(format!(
+                    "ResidentGpuEngine::set_position_restraints atom {} out of bounds (n={})",
+                    pr.atom, self.n_atoms
+                ));
+            }
+            if !pr.ref_pos.iter().all(|x| x.is_finite())
+                || !pr.fc.iter().all(|x| x.is_finite() && *x >= 0.0)
+            {
+                return Err(format!(
+                    "ResidentGpuEngine::set_position_restraints invalid entry {idx}"
+                ));
+            }
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_posres(
+                self.ptr,
+                if posres.is_empty() { std::ptr::null() } else { posres.as_ptr() },
+                posres.len() as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_position_restraints failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn prepare_async_traj(&mut self) -> Result<(), String> {
+        let st = unsafe { dynamol_cuda_resident_prepare_io(self.ptr) };
+        if st != 0 {
+            return Err(format!("CUDA prepare_async_traj failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn queue_async_pos_copy(&mut self, slot: usize) -> Result<(), String> {
+        let s = slot & 1;
+        if self.io_slot_in_flight[s] {
+            return Err(format!("CUDA queue_async_pos_copy slot {s} is already in flight"));
+        }
+        let st = unsafe { dynamol_cuda_resident_queue_pos_copy(self.ptr, s as i32) };
+        if st != 0 {
+            return Err(format!("CUDA queue_async_pos_copy failed with status {st}"));
+        }
+        self.io_slot_in_flight[s] = true;
+        Ok(())
+    }
+
+    pub fn collect_async_pos_copy(&mut self, slot: usize, out_pos: &mut Vec<Vec3>) -> Result<Cell, String> {
+        let s = slot & 1;
+        if !self.io_slot_in_flight[s] {
+            return Err(format!("CUDA collect_async_pos_copy slot {s} has no pending copy"));
+        }
+        out_pos.resize(self.n_atoms, [0.0; 3]);
+        let mut c = [0.0f64; 6];
+        let st = unsafe {
+            dynamol_cuda_resident_collect_pos_copy(
+                self.ptr,
+                s as i32,
+                out_pos.as_mut_ptr().cast::<f64>(),
+                c.as_mut_ptr(),
+            )
+        };
+        self.io_slot_in_flight[s] = false;
+        if st != 0 {
+            return Err(format!("CUDA collect_async_pos_copy failed with status {st}"));
+        }
+        Ok(Cell {
+            diagonal: [c[0], c[1], c[2]],
+            tilt: [c[3], c[4], c[5]],
+        })
     }
 }
 

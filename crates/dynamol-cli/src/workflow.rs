@@ -13,6 +13,8 @@ struct WorkflowPlan {
     name: String,
     gro: String,
     top: String,
+    #[serde(default)]
+    ref_gro: Option<String>,
     work_dir: String,
     #[serde(default = "default_device")]
     device: String,
@@ -62,6 +64,8 @@ struct AnnealSegment {
 struct StageSpec {
     name: String,
     kind: String, // minimize | nvt | npt | evaporation | annealing
+    #[serde(default)]
+    ref_gro: Option<String>,
     #[serde(default)]
     steps: u64,
     #[serde(default = "default_dt")]
@@ -192,6 +196,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let mut cur_gro = init_gro;
     let mut cur_top = init_top;
+    let mut active_plan_ref_gro = plan.ref_gro.clone();
     let mut cur_cpt: Option<PathBuf> = None;
     let mut reports: Vec<StageReport> = Vec::new();
 
@@ -215,7 +220,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             rep.skipped_resumed = true;
             cur_gro = gro_out;
             cur_top = top_out;
-            cur_cpt = if rep.evaporation_events > 0 { None } else { Some(cpt_out) };
+            if rep.evaporation_events > 0 {
+                active_plan_ref_gro = None;
+                cur_cpt = None;
+            } else {
+                cur_cpt = Some(cpt_out);
+            }
             reports.push(rep);
             continue;
         }
@@ -231,6 +241,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         };
 
         let mut last_val = Value::Null;
+        let mut last_seg_thermo: Vec<Value> = Vec::new();
         let mut total_steps = 0u64;
         let mut total_evap = 0usize;
         let mut total_wall_ms = 0.0f64;
@@ -306,6 +317,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     cmd.push(wt.clone());
                 }
             }
+            if let Some(rg) = st.ref_gro.as_ref().or(active_plan_ref_gro.as_ref()) {
+                cmd.push("--ref-gro".into());
+                cmd.push(rg.clone());
+            }
             if st.kind == "minimize" {
                 cmd.push("--minimize-steps".into());
                 cmd.push(seg_steps.to_string());
@@ -370,8 +385,38 @@ pub fn run(args: &[String]) -> Result<(), String> {
             total_evap += val["evaporation_events"].as_array().map_or(0, Vec::len);
             total_wall_ms += val["wall_ms"].as_f64().unwrap_or(0.0);
             max_vram = max_vram.max(val["peak_vram_mib"].as_f64().unwrap_or(0.0));
+            if let Some(tarr) = val["trajectory"].as_array() {
+                if st.kind != "minimize" && !tarr.is_empty() && !is_last_seg {
+                    let seg_sidecar = PathBuf::from(format!("{}.thermo.json", seg_traj_out.display()));
+                    let payload = serde_json::to_string(&json!({ "trajectory": tarr }))
+                        .map_err(|e| e.to_string())?;
+                    fs::write(&seg_sidecar, payload)
+                        .map_err(|e| format!("write {}: {e}", seg_sidecar.display()))?;
+                }
+                if is_last_seg {
+                    last_seg_thermo = tarr.clone();
+                }
+            }
             cur_cpt = Some(seg_cpt_out);
             last_val = val;
+        }
+        let actual_traj_out = if !traj_out.exists() && traj_ext == "xtc" && total_evap > 0 {
+            let split_last = work_dir.join(format!("{tag}_v{total_evap}.xtc"));
+            if split_last.exists() {
+                split_last
+            } else {
+                traj_out.clone()
+            }
+        } else {
+            traj_out.clone()
+        };
+        if st.kind != "minimize" && !last_seg_thermo.is_empty() {
+            let thermo_sidecar =
+                PathBuf::from(format!("{}.thermo.json", actual_traj_out.display()));
+            let payload = serde_json::to_string(&json!({ "trajectory": last_seg_thermo }))
+                .map_err(|e| e.to_string())?;
+            fs::write(&thermo_sidecar, payload)
+                .map_err(|e| format!("write {}: {e}", thermo_sidecar.display()))?;
         }
 
         let traj_arr = last_val["trajectory"].as_array();
@@ -407,7 +452,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             peak_vram_mib: max_vram,
             evaporation_events: total_evap,
             checkpoint: cpt_out.display().to_string(),
-            trajectory: traj_out.display().to_string(),
+            trajectory: actual_traj_out.display().to_string(),
             gro_out: gro_out.display().to_string(),
             top_out: top_out.display().to_string(),
         };
@@ -419,6 +464,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         cur_top = top_out;
         if total_evap > 0 {
             // Atom count changed: downstream stage starts seamlessly from updated GRO/TOP with velocities!
+            active_plan_ref_gro = None;
             cur_cpt = None;
         }
         reports.push(rep);

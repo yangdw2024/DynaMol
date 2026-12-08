@@ -12,7 +12,7 @@ use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step_with_settle};
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
-use crate::vsite::{VSiteSystem, VirtualSite3};
+use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
@@ -34,6 +34,13 @@ pub enum BondedKind {
     ImproperDihedral,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionRestraint {
+    pub atom: usize,
+    pub ref_pos: Vec3,
+    pub fc: Vec3,
+}
+
 #[derive(Debug, Clone)]
 pub struct FullTopology {
     pub atom_types: Vec<AtomType>,
@@ -48,7 +55,8 @@ pub struct FullTopology {
     pub constraints: Vec<BondConstraint>,
     pub explicit_constraints: Vec<BondConstraint>,
     pub settles: Vec<SettleConstraint>,
-    pub vsites: Vec<VirtualSite3>,
+    pub vsites: Vec<VirtualSite>,
+    pub posres: Vec<PositionRestraint>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
 }
@@ -228,18 +236,18 @@ impl FullTopology {
 
         let mut vsites = Vec::new();
         for v in &self.vsites {
-            if let (Some(nv), Some(ni), Some(nj), Some(nk)) = (
-                old_to_new[v.vsite],
-                old_to_new[v.i],
-                old_to_new[v.j],
-                old_to_new[v.k],
-            ) {
-                vsites.push(VirtualSite3 {
-                    vsite: nv,
-                    i: ni,
-                    j: nj,
-                    k: nk,
-                    kind: v.kind,
+            if let Some(mapped) = v.remap(&old_to_new) {
+                vsites.push(mapped);
+            }
+        }
+
+        let mut posres = Vec::new();
+        for pr in &self.posres {
+            if let Some(na) = old_to_new[pr.atom] {
+                posres.push(PositionRestraint {
+                    atom: na,
+                    ref_pos: pr.ref_pos,
+                    fc: pr.fc,
                 });
             }
         }
@@ -258,6 +266,7 @@ impl FullTopology {
             explicit_constraints,
             settles,
             vsites,
+            posres,
             wall_params,
             comb_rule: self.comb_rule,
         }
@@ -362,6 +371,7 @@ pub struct EnergyBreakdown {
     pub coul_14: f64,
     pub slab_3dc: f64,
     pub z_walls: f64,
+    pub posres: f64,
 }
 
 impl EnergyBreakdown {
@@ -380,6 +390,7 @@ impl EnergyBreakdown {
             + self.coul_14
             + self.slab_3dc
             + self.z_walls
+            + self.posres
     }
 }
 
@@ -435,6 +446,47 @@ fn add_virial(dst: &mut [[f64; 3]; 3], src: &[[f64; 3]; 3]) {
             dst[a][b] += src[a][b];
         }
     }
+}
+
+/// Evaluate harmonic `[ position_restraints ]` (`funct = 1`) with full triclinic PBC MIC
+/// and symmetric affine-strain virial tensor `Xi_ab = -0.25 * (r_tilde_a F_b + r_tilde_b F_a)`.
+pub fn evaluate_position_restraints(
+    cell: Cell,
+    positions: &[Vec3],
+    posres: &[PositionRestraint],
+    forces: &mut [Vec3],
+    virial: &mut [[f64; 3]; 3],
+) -> Result<f64, String> {
+    let mut energy = 0.0;
+    for (idx, pr) in posres.iter().enumerate() {
+        if pr.atom >= positions.len() {
+            return Err(format!(
+                "position_restraints entry {idx} atom {} out of bounds ({})",
+                pr.atom,
+                positions.len()
+            ));
+        }
+        if !pr.fc.iter().all(|&k| k.is_finite() && k >= 0.0)
+            || !pr.ref_pos.iter().all(|&x| x.is_finite())
+        {
+            return Err(format!("position_restraints entry {idx} invalid params or ref_pos"));
+        }
+        let d = mic_vec(cell, positions[pr.atom], pr.ref_pos);
+        let mut f = [0.0; 3];
+        let mut r_tilde = [0.0; 3];
+        for a in 0..3 {
+            energy += 0.5 * pr.fc[a] * d[a] * d[a];
+            f[a] = -pr.fc[a] * d[a];
+            forces[pr.atom][a] += f[a];
+            r_tilde[a] = pr.ref_pos[a] + d[a];
+        }
+        for a in 0..3 {
+            for b in 0..3 {
+                virial[a][b] -= 0.25 * (r_tilde[a] * f[b] + r_tilde[b] * f[a]);
+            }
+        }
+    }
+    Ok(energy)
 }
 
 /// Evaluate all active force-field components on a single configuration.
@@ -554,6 +606,12 @@ pub fn evaluate_full(
         add_virial(&mut virial, &w.virial);
     }
 
+    // 5a. Harmonic [ position_restraints ] (funct = 1)
+    if !topo.posres.is_empty() {
+        energies.posres =
+            evaluate_position_restraints(cell, eval_pos, &topo.posres, &mut forces, &mut virial)?;
+    }
+
     // 5b. Redistribute virtual site forces & transfer virial onto constructing atoms
     if let Some(ref vs) = vsite_sys {
         vs.redistribute_forces(cell, eval_pos, &mut forces, &mut virial)?;
@@ -615,7 +673,7 @@ pub fn run_md(
     };
     let mut topo_ver = evap_runtime.as_ref().map_or(0, |(ds, _, _)| ds.topology_version);
 
-    let com_mode: u8 = if cfg.temp_ref_k.is_some() {
+    let com_mode: u8 = if cfg.temp_ref_k.is_some() && active_topo.posres.is_empty() {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -924,5 +982,83 @@ mod tests {
             dispersion_correction(n, vol - dv, avg_c6, rc, Modifier::Plain, DispCorr::EnerPres);
         let du_dv = (u_p - u_m) / (2.0 * dv);
         assert!(((-2.0 * vir_plain / vol) - (-2.0 * du_dv)).abs() < 1e-10);
+    }
+
+    #[test]
+    fn position_restraints_forces_and_virial_match_finite_differences_in_triclinic_pbc() {
+        let cell = Cell {
+            diagonal: [3.2, 3.0, 3.4],
+            tilt: [0.35, -0.25, 0.3],
+        };
+        // Atom 1 intentionally sits across a skewed triclinic boundary relative to its ref_pos
+        let ref_positions = [[0.50, 0.50, 0.50], [0.02, 0.03, 0.01]];
+        let positions = [[0.53, 0.46, 0.55], [3.18 - 0.0, 3.01 - 0.0, 3.38]];
+        let posres = [
+            PositionRestraint {
+                atom: 0,
+                ref_pos: ref_positions[0],
+                fc: [1000.0, 1500.0, 2200.0],
+            },
+            PositionRestraint {
+                atom: 1,
+                ref_pos: ref_positions[1],
+                fc: [800.0, 1200.0, 1700.0],
+            },
+        ];
+        let mut forces = vec![[0.0; 3]; 2];
+        let mut vir = [[0.0; 3]; 3];
+        let u0 = evaluate_position_restraints(cell, &positions, &posres, &mut forces, &mut vir).unwrap();
+        assert!(u0 > 0.0);
+
+        let h = 1e-6;
+        for atom in 0..2 {
+            for axis in 0..3 {
+                let mut pp = positions;
+                let mut pm = positions;
+                pp[atom][axis] += h;
+                pm[atom][axis] -= h;
+                let up = evaluate_position_restraints(cell, &pp, &posres, &mut [[0.0; 3]; 2], &mut [[0.0; 3]; 3]).unwrap();
+                let um = evaluate_position_restraints(cell, &pm, &posres, &mut [[0.0; 3]; 2], &mut [[0.0; 3]; 3]).unwrap();
+                let f_fd = -(up - um) / (2.0 * h);
+                assert!((forces[atom][axis] - f_fd).abs() < 1e-6, "posres force mismatch");
+            }
+        }
+
+        // Affine box strain: r_i' = (I+E) r_i, H' = (I+E) H with fixed ref_pos
+        let eps = 1e-6;
+        let shift_i = |p: Vec3, r: Vec3| -> Vec3 {
+            let d = mic_vec(cell, p, r);
+            [r[0] + d[0], r[1] + d[1], r[2] + d[2]]
+        };
+        let r0_tilde = [shift_i(positions[0], ref_positions[0]), shift_i(positions[1], ref_positions[1])];
+        for a in 0..3 {
+            for b in a..3 {
+                let eval_strain = |sgn: f64| -> f64 {
+                    let mut e_mat = [[0.0; 3]; 3];
+                    if a == b {
+                        e_mat[a][a] = sgn * eps;
+                    } else {
+                        e_mat[a][b] = 0.5 * sgn * eps;
+                        e_mat[b][a] = 0.5 * sgn * eps;
+                    }
+                    let mut u = 0.0;
+                    for (idx, pr) in posres.iter().enumerate() {
+                        let v = r0_tilde[idx];
+                        let rs: Vec3 = std::array::from_fn(|r| v[r] + (0..3).map(|k| e_mat[r][k] * v[k]).sum::<f64>());
+                        for (&r_k, (&ref_k, &fc_k)) in rs.iter().zip(pr.ref_pos.iter().zip(pr.fc.iter())) {
+                            let dk = r_k - ref_k;
+                            u += 0.5 * fc_k * dk * dk;
+                        }
+                    }
+                    u
+                };
+                let vir_fd = (eval_strain(1.0) - eval_strain(-1.0)) / (4.0 * eps);
+                let vir_ana = 0.5 * (vir[a][b] + vir[b][a]);
+                assert!(
+                    (vir_ana - vir_fd).abs() < 1e-6,
+                    "posres virial ({a},{b}) mismatch: ana={vir_ana} fd={vir_fd}"
+                );
+            }
+        }
     }
 }

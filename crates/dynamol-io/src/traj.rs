@@ -25,6 +25,7 @@ pub struct TrajFrame {
 pub struct TrajWriter {
     w: BufWriter<File>,
     version: u32,
+    frame_buf: Vec<u8>,
 }
 
 impl TrajWriter {
@@ -38,32 +39,37 @@ impl TrajWriter {
 
     fn create_with_version(path: &Path, version: u32) -> Result<Self, String> {
         let f = File::create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        let mut w = BufWriter::new(f);
+        let mut w = BufWriter::with_capacity(256 * 1024, f);
         w.write_all(MAGIC).map_err(|e| e.to_string())?;
         w.write_all(&version.to_le_bytes())
             .map_err(|e| e.to_string())?;
-        Ok(Self { w, version })
+        Ok(Self {
+            w,
+            version,
+            frame_buf: Vec::new(),
+        })
     }
 
     pub fn write_frame(&mut self, frame: &TrajFrame) -> Result<(), String> {
-        self.w
-            .write_all(&frame.topology_version.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&frame.step.to_le_bytes())
-            .map_err(|e| e.to_string())?;
-        self.w
-            .write_all(&frame.time_ps.to_le_bytes())
-            .map_err(|e| e.to_string())?;
+        self.frame_buf.clear();
+        self.frame_buf
+            .extend_from_slice(&frame.topology_version.to_le_bytes());
+        self.frame_buf.extend_from_slice(&frame.step.to_le_bytes());
+        self.frame_buf
+            .extend_from_slice(&frame.time_ps.to_le_bytes());
         for &v in frame.cell.diagonal.iter().chain(frame.cell.tilt.iter()) {
-            self.w
-                .write_all(&v.to_le_bytes())
-                .map_err(|e| e.to_string())?;
+            if !v.is_finite() {
+                return Err("DMTJ trajectory frame contains non-finite cell entry".into());
+            }
+            self.frame_buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for p in &frame.positions {
+            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+                return Err("DMTJ trajectory frame contains non-finite coordinates".into());
+            }
         }
         let n = frame.positions.len() as u32;
-        self.w
-            .write_all(&n.to_le_bytes())
-            .map_err(|e| e.to_string())?;
+        self.frame_buf.extend_from_slice(&n.to_le_bytes());
         if self.version == FORMAT_V2_QUANT16 {
             let mut min_c = [f64::INFINITY; 3];
             let mut max_c = [f64::NEG_INFINITY; 3];
@@ -84,36 +90,37 @@ impl TrajWriter {
             let mut span = [0.0f64; 3];
             for a in 0..3 {
                 span[a] = (max_c[a] - min_c[a]).max(1e-9);
-                self.w
-                    .write_all(&(min_c[a] as f32).to_le_bytes())
-                    .map_err(|e| e.to_string())?;
-                self.w
-                    .write_all(&(span[a] as f32).to_le_bytes())
-                    .map_err(|e| e.to_string())?;
+                self.frame_buf
+                    .extend_from_slice(&(min_c[a] as f32).to_le_bytes());
+                self.frame_buf
+                    .extend_from_slice(&(span[a] as f32).to_le_bytes());
             }
             for p in &frame.positions {
                 for a in 0..3 {
                     let norm = ((p[a] - min_c[a]) / span[a]).clamp(0.0, 1.0);
                     let q = (norm * 65535.0).round() as u16;
-                    self.w
-                        .write_all(&q.to_le_bytes())
-                        .map_err(|e| e.to_string())?;
+                    self.frame_buf.extend_from_slice(&q.to_le_bytes());
                 }
             }
         } else {
             for p in &frame.positions {
                 for &coord in p {
-                    self.w
-                        .write_all(&(coord as f32).to_le_bytes())
-                        .map_err(|e| e.to_string())?;
+                    self.frame_buf
+                        .extend_from_slice(&(coord as f32).to_le_bytes());
                 }
             }
         }
-        Ok(())
+        self.w.write_all(&self.frame_buf).map_err(|e| e.to_string())
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
         self.w.flush().map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for TrajWriter {
+    fn drop(&mut self) {
+        let _ = self.w.flush();
     }
 }
 
