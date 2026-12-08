@@ -17,12 +17,16 @@ use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 use dynamol_cpu::lincs::{BondConstraint, LincsSystem};
 #[cfg(not(feature = "cuda"))]
 use dynamol_cpu::lincs::BondConstraint;
+#[cfg(feature = "cuda")]
+use dynamol_cpu::settle::{SettleConstraint, SettleSystem};
+#[cfg(not(feature = "cuda"))]
+use dynamol_cpu::settle::SettleConstraint;
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{
-    HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine,
+    HarmonicImproperGpu, LincsGpu, Pair14Gpu, RbDihedralGpu, ResidentGpuEngine, SettleGpu,
 };
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
@@ -32,6 +36,15 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct GpuRunStats {
+    peak_vram_bytes: u64,
+    nb_total_rebuilds: u64,
+    nb_disp_rebuilds: u64,
+    evap_probes: u64,
+    evap_d2h_skipped: u64,
+}
 
 fn build_full_topology(
     model: &dynamol_io::Model,
@@ -61,6 +74,7 @@ fn build_full_topology(
     let mut coul_14_scales = HashMap::<(usize, usize), f64>::new();
     let mut bonded = Vec::<BondedTerm>::new();
     let mut constraints = Vec::<BondConstraint>::new();
+    let mut settles = Vec::<SettleConstraint>::new();
     let mut wall_params = Vec::with_capacity(n);
 
     let fudge_qq = model.top.defaults.fudge_qq;
@@ -234,11 +248,32 @@ fn build_full_topology(
                             },
                         });
                     }
+                    ("settles", Some(1)) if term.atoms.len() == 1 && term.params.len() >= 2 => {
+                        let ow = offset + term.atoms[0] - 1;
+                        settles.push(SettleConstraint {
+                            ow,
+                            hw1: ow + 1,
+                            hw2: ow + 2,
+                            d_oh: term.params[0],
+                            d_hh: term.params[1],
+                        });
+                    }
                     _ => {}
                 }
             }
             offset += n_m;
         }
+    }
+
+    // Exclude atoms already governed by [ settles ] from H-bond LINCS constraints
+    if !settles.is_empty() && !constraints.is_empty() {
+        let mut settle_atoms = vec![false; n];
+        for s in &settles {
+            if s.ow < n { settle_atoms[s.ow] = true; }
+            if s.hw1 < n { settle_atoms[s.hw1] = true; }
+            if s.hw2 < n { settle_atoms[s.hw2] = true; }
+        }
+        constraints.retain(|c| !settle_atoms[c.i] && !settle_atoms[c.j]);
     }
 
     Ok(FullTopology {
@@ -252,6 +287,7 @@ fn build_full_topology(
         coul_14_scales,
         bonded,
         constraints,
+        settles,
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
     })
@@ -517,7 +553,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     });
 
     let t0 = Instant::now();
-    let (summary, peak_vram_bytes): (dynamol_cpu::engine::RunSummary, u64) = match device.as_str() {
+    let (summary, gpu_stats): (dynamol_cpu::engine::RunSummary, GpuRunStats) = match device.as_str() {
         "cpu" => {
             let s = match (&mut dyn_state_opt, &evap_cfg_opt) {
                 (Some(ds), Some(ecfg)) => run_md(
@@ -541,7 +577,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     None,
                 )?,
             };
-            (s, 0u64)
+            (s, GpuRunStats::default())
         }
         "cuda" => {
             #[cfg(feature = "cuda")]
@@ -713,7 +749,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut out = json!({
         "device": device,
         "gpu_mode": if device == "cuda" { if gpu_fast { "fast-mixed" } else { "deterministic-f64" } } else { "cpu-f64" },
-        "peak_vram_mib": (peak_vram_bytes as f64) / (1024.0 * 1024.0),
+        "peak_vram_mib": (gpu_stats.peak_vram_bytes as f64) / (1024.0 * 1024.0),
+        "gpu_nb_rebuilds": gpu_stats.nb_total_rebuilds,
+        "gpu_nb_disp_rebuilds": gpu_stats.nb_disp_rebuilds,
+        "gpu_evap_probes": gpu_stats.evap_probes,
+        "gpu_evap_d2h_skipped": gpu_stats.evap_d2h_skipped,
         "wall_ms": wall_ms,
         "ms_per_step": ms_per_step,
         "ns_per_day": ns_per_day,
@@ -885,6 +925,18 @@ fn build_resident_gpu_engine(
         Vec::new()
     };
 
+    let settles: Vec<SettleGpu> = topo
+        .settles
+        .iter()
+        .map(|s| SettleGpu {
+            ow: s.ow as i32,
+            hw1: s.hw1 as i32,
+            hw2: s.hw2 as i32,
+            d_oh: s.d_oh,
+            d_hh: s.d_hh,
+        })
+        .collect();
+
     let (enable_walls, wall_rho, wall_r_linpot) = match cfg.z_walls {
         Some(w) => (true, w.density_nm3, w.r_linpot_nm),
         None => (false, 0.0, 0.0),
@@ -922,6 +974,7 @@ fn build_resident_gpu_engine(
         &harm_impropers,
         &pairs_14,
         &lincs,
+        &settles,
         cell,
         cfg.lj_cutoff_nm,
         beta,
@@ -1066,6 +1119,24 @@ fn write_updated_top(
 }
 
 #[cfg(feature = "cuda")]
+fn sync_gpu_evap_watch(
+    eng: &mut ResidentGpuEngine,
+    dyn_state: &DynamicSystemState,
+    evap_cfg: &EvaporationConfig,
+) -> Result<(), String> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0i32;
+    for m in &dyn_state.active_molecules {
+        let len = m.stable_atom_ids.len() as i32;
+        if evap_cfg.evaporable_templates.contains(&m.template_name) {
+            ranges.push((cursor, cursor + len));
+        }
+        cursor += len;
+    }
+    eng.set_evap_watch(&ranges, evap_cfg.z_absorb_nm)
+}
+
+#[cfg(feature = "cuda")]
 #[allow(clippy::too_many_arguments)]
 fn run_md_cuda(
     mut cell: dynamol_core::Cell,
@@ -1084,7 +1155,7 @@ fn run_md_cuda(
     minimize_step_nm: f64,
     read_initial_forces: bool,
     record_frames: bool,
-) -> Result<(RunSummary, u64), String> {
+) -> Result<(RunSummary, GpuRunStats), String> {
     let mut step_offset = 0u64;
     let mut time_ps = 0.0f64;
     let mut rng = RngState::from_seed(cfg.rng_seed);
@@ -1123,6 +1194,10 @@ fn run_md_cuda(
         )?;
         lincs_init.constrain_velocities(cell, &positions, &mut velocities)?;
     }
+    if !active_topo.settles.is_empty() && resume_from.is_none() {
+        let settle_init = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
+        settle_init.constrain_velocities(cell, &positions, &mut velocities)?;
+    }
     if resume_from.is_none() {
         remove_com_velocity(&mut velocities, &active_topo.masses, com_mode);
     }
@@ -1140,8 +1215,15 @@ fn run_md_cuda(
         fast_mode,
         nstlist,
     )?;
+    if let Some((ref dyn_state, evap_cfg, _)) = evaporation {
+        sync_gpu_evap_watch(&mut eng, dyn_state, evap_cfg)?;
+    }
 
     let mut peak_vram = 0u64;
+    let mut nb_total_rebuilds = 0u64;
+    let mut nb_disp_rebuilds = 0u64;
+    let mut evap_probes = 0u64;
+    let mut evap_d2h_skipped = 0u64;
     if minimize_steps > 0 {
         for _ in 0..minimize_steps {
             let (_em, vm) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0)?;
@@ -1210,7 +1292,8 @@ fn run_md_cuda(
                 active_topo.constraints.len()
             } else {
                 0
-            } + com_dof,
+            } + 3 * active_topo.settles.len()
+                + com_dof,
         )
         .max(1);
 
@@ -1444,53 +1527,63 @@ fn run_md_cuda(
             CRescale::apply_matrix_to_cell(&mut cell, baro_mat);
         }
 
-        // Live mid-loop GPU M4 solvent evaporation + GPU hot-rebuild
+        // Live mid-loop GPU M4 solvent evaporation with lightweight GPU absorption-zone probe
         if let Some((ref mut dyn_state, evap_cfg, evap_every)) = evaporation
             && evap_every > 0
             && s_end.is_multiple_of(evap_every)
         {
-            let (cur_pos, cur_vel, cur_cell) = eng.get_state()?;
-            cell = cur_cell;
-            dyn_state.positions.clone_from(&cur_pos);
-            dyn_state.velocities.clone_from(&cur_vel);
-            let prev_stable = dyn_state.compact_to_stable.clone();
-            if let Some(ev) = dyn_state.try_evaporate_step(abs_step, time_ps, evap_cfg)? {
-                let surviving: HashSet<u64> =
-                    dyn_state.compact_to_stable.iter().copied().collect();
-                let kept_old: Vec<usize> = prev_stable
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, sid)| surviving.contains(sid))
-                    .map(|(idx, _)| idx)
-                    .collect();
-                active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
-                if cfg.disp_corr == DispCorr::EnerPres {
-                    avg_c6 = active_topo.avg_c6();
+            evap_probes += 1;
+            if eng.probe_evap()? {
+                let (cur_pos, cur_vel, cur_cell) = eng.get_state()?;
+                cell = cur_cell;
+                dyn_state.positions.clone_from(&cur_pos);
+                dyn_state.velocities.clone_from(&cur_vel);
+                let prev_stable = dyn_state.compact_to_stable.clone();
+                if let Some(ev) = dyn_state.try_evaporate_step(abs_step, time_ps, evap_cfg)? {
+                    let surviving: HashSet<u64> =
+                        dyn_state.compact_to_stable.iter().copied().collect();
+                    let kept_old: Vec<usize> = prev_stable
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, sid)| surviving.contains(sid))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
+                    if cfg.disp_corr == DispCorr::EnerPres {
+                        avg_c6 = active_topo.avg_c6();
+                    }
+                    positions = dyn_state.positions.clone();
+                    velocities = dyn_state.velocities.clone();
+                    dof = (3 * active_topo.masses.len())
+                        .saturating_sub(
+                            if cfg.use_lincs {
+                                active_topo.constraints.len()
+                            } else {
+                                0
+                            } + 3 * active_topo.settles.len()
+                                + com_dof,
+                        )
+                        .max(1);
+                    cur_topo_version = ev.to_version;
+                    evaporation_events.push(ev);
+                    let (nt, nd) = eng.nb_stats();
+                    nb_total_rebuilds += nt;
+                    nb_disp_rebuilds += nd;
+                    // Hot-rebuild GPU resident engine on surviving topology
+                    drop(eng);
+                    eng = build_resident_gpu_engine(
+                        cell,
+                        &positions,
+                        &velocities,
+                        &active_topo,
+                        cfg,
+                        fast_mode,
+                        nstlist,
+                    )?;
+                    sync_gpu_evap_watch(&mut eng, dyn_state, evap_cfg)?;
                 }
-                positions = dyn_state.positions.clone();
-                velocities = dyn_state.velocities.clone();
-                dof = (3 * active_topo.masses.len())
-                    .saturating_sub(
-                        if cfg.use_lincs {
-                            active_topo.constraints.len()
-                        } else {
-                            0
-                        } + com_dof,
-                    )
-                    .max(1);
-                cur_topo_version = ev.to_version;
-                evaporation_events.push(ev);
-                // Hot-rebuild GPU resident engine on surviving topology
-                drop(eng);
-                eng = build_resident_gpu_engine(
-                    cell,
-                    &positions,
-                    &velocities,
-                    &active_topo,
-                    cfg,
-                    fast_mode,
-                    nstlist,
-                )?;
+            } else {
+                evap_d2h_skipped += 1;
             }
         }
 
@@ -1529,6 +1622,10 @@ fn run_md_cuda(
         .map(|(ds, _, _)| ds.segment_counts.clone())
         .unwrap_or_default();
 
+    let (nt_fin, nd_fin) = eng.nb_stats();
+    nb_total_rebuilds += nt_fin;
+    nb_disp_rebuilds += nd_fin;
+
     Ok((
         RunSummary {
             final_step,
@@ -1545,6 +1642,12 @@ fn run_md_cuda(
             evaporation_events,
             final_segment_counts,
         },
-        peak_vram,
+        GpuRunStats {
+            peak_vram_bytes: peak_vram,
+            nb_total_rebuilds,
+            nb_disp_rebuilds,
+            evap_probes,
+            evap_d2h_skipped,
+        },
     ))
 }

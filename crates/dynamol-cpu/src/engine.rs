@@ -8,8 +8,9 @@
 use crate::bonded::{self, Potential as BondedPot};
 use crate::ensemble::{BarostatMode, CRescale, Checkpoint, KB, RngState, VRescale};
 use crate::film::{WallAtomParams, ZWallConfig, evaluate_3dc, evaluate_z_walls_93};
-use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step};
+use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step_with_settle};
 use crate::molecular;
+use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
@@ -44,6 +45,7 @@ pub struct FullTopology {
     pub coul_14_scales: HashMap<(usize, usize), f64>,
     pub bonded: Vec<BondedTerm>,
     pub constraints: Vec<BondConstraint>,
+    pub settles: Vec<SettleConstraint>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
 }
@@ -185,6 +187,21 @@ impl FullTopology {
             }
         }
 
+        let mut settles = Vec::new();
+        for s in &self.settles {
+            if let (Some(now), Some(nh1), Some(nh2)) =
+                (old_to_new[s.ow], old_to_new[s.hw1], old_to_new[s.hw2])
+            {
+                settles.push(SettleConstraint {
+                    ow: now,
+                    hw1: nh1,
+                    hw2: nh2,
+                    d_oh: s.d_oh,
+                    d_hh: s.d_hh,
+                });
+            }
+        }
+
         Self {
             atom_types: self.atom_types.clone(),
             atom_type_ids,
@@ -196,6 +213,7 @@ impl FullTopology {
             coul_14_scales,
             bonded,
             constraints,
+            settles,
             wall_params,
             comb_rule: self.comb_rule,
         }
@@ -579,14 +597,18 @@ pub fn run_md(
         cfg.lincs_order,
         cfg.lincs_iter,
     )?;
+    let mut settle = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
     if resume_cpt.is_none() {
         if cfg.use_lincs {
             lincs.constrain_velocities(cell, &positions, &mut velocities)?;
         }
+        if !settle.is_empty() {
+            settle.constrain_velocities(cell, &positions, &mut velocities)?;
+        }
         remove_com(&mut velocities, &active_topo.masses);
     }
     let mut dof = (3 * positions.len())
-        .saturating_sub(lincs.dof_removed() + com_dof)
+        .saturating_sub(lincs.dof_removed() + settle.dof_removed() + com_dof)
         .max(1);
 
     let mut thermo = match cfg.temp_ref_k {
@@ -641,13 +663,14 @@ pub fn run_md(
         });
     } else {
         for s in 1..=cfg.steps {
-            let (mut e_kin, vir_constr) = leapfrog_step(
+            let (mut e_kin, vir_constr) = leapfrog_step_with_settle(
                 cell,
                 &mut positions,
                 &mut velocities,
                 &cur_eval.forces,
                 &active_topo.masses,
                 &lincs,
+                &settle,
                 cfg.dt_ps,
             )?;
             let mut total_vir = cur_eval.virial;
@@ -716,8 +739,9 @@ pub fn run_md(
                         cfg.lincs_order,
                         cfg.lincs_iter,
                     )?;
+                    settle = SettleSystem::new(active_topo.settles.clone(), &active_topo.masses)?;
                     dof = (3 * positions.len())
-                        .saturating_sub(lincs.dof_removed() + com_dof)
+                        .saturating_sub(lincs.dof_removed() + settle.dof_removed() + com_dof)
                         .max(1);
                     if let Some(ref mut vr) = thermo {
                         vr.dof = dof;

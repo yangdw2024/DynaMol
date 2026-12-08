@@ -98,6 +98,7 @@ struct RbDihedralGpu { int32_t i, j, k, l; double c[6]; };
 struct HarmonicImproperGpu { int32_t i, j, k, l; double xi0, k_xi; };
 struct Pair14Gpu { int32_t i, j; double sigma, epsilon, fudge_qq; };
 struct LincsGpu { int32_t i, j; double length; };
+struct SettleGpu { int32_t ow, hw1, hw2; double d_oh, d_hh; };
 
 __device__ __forceinline__ void mic_vec(const CellMat& c, double dx, double dy, double dz,
                                         double& ox, double& oy, double& oz) {
@@ -2314,9 +2315,216 @@ __global__ void k_res_apply_thermo_baro_aniso(double* pos, double* vel, int n,
     pos[3*i + 2] = m22 * z;
 }
 
+__global__ void k_res_apply_baro_ref_f32(float4* ref_pos, int n,
+                                         double m00, double m11, double m22,
+                                         double m01, double m02, double m12) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float4 p = ref_pos[i];
+    double x = p.x, y = p.y, z = p.z;
+    p.x = static_cast<float>(m00 * x + m01 * y + m02 * z);
+    p.y = static_cast<float>(m11 * y + m12 * z);
+    p.z = static_cast<float>(m22 * z);
+    ref_pos[i] = p;
+}
+
+__global__ void k_check_disp_f32(const double* __restrict__ pos,
+                                 const float4* __restrict__ ref_pos,
+                                 int n, float half_skin2, int* d_nblist_flag) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    bool over = false;
+    if (i < n) {
+        float4 r = ref_pos[i];
+        float dx = static_cast<float>(pos[3 * i])     - r.x;
+        float dy = static_cast<float>(pos[3 * i + 1]) - r.y;
+        float dz = static_cast<float>(pos[3 * i + 2]) - r.z;
+        if (dx * dx + dy * dy + dz * dz > half_skin2) {
+            over = true;
+        }
+    }
+    unsigned hit = __ballot_sync(0xFFFFFFFFu, over);
+    if ((threadIdx.x & 31) == 0 && hit != 0) {
+        atomicExch(d_nblist_flag, 1);
+    }
+}
+
+__global__ void k_probe_evap_z(const double* __restrict__ pos,
+                               const double* __restrict__ inv_m,
+                               const int2* __restrict__ ranges,
+                               int n_mols, double z_absorb, int* d_hit) {
+    int m = blockIdx.x * blockDim.x + threadIdx.x;
+    bool crossed = false;
+    if (m < n_mols) {
+        int2 rng = ranges[m];
+        double m_sum = 0.0, zm_sum = 0.0;
+        for (int a = rng.x; a < rng.y; ++a) {
+            double ma = 1.0 / inv_m[a];
+            m_sum += ma;
+            zm_sum += ma * pos[3 * a + 2];
+        }
+        if (m_sum <= 0.0 || !isfinite(zm_sum) || (zm_sum / m_sum) >= (z_absorb - 1e-12)) {
+            crossed = true;
+        }
+    }
+    unsigned hit = __ballot_sync(0xFFFFFFFFu, crossed);
+    if ((threadIdx.x & 31) == 0 && hit != 0) {
+        atomicExch(d_hit, 1);
+    }
+}
+
+template <bool CalcVir>
+__global__ void k_res_settle(double* pos, const double* __restrict__ old_pos,
+                             const double* __restrict__ inv_m,
+                             const SettleGpu* __restrict__ settles, int n_settles,
+                             CellMat cell, double dt, double* vir6, uint32_t* err_flag) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    [[maybe_unused]] double acc[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (idx < n_settles) {
+        SettleGpu s = settles[idx];
+        double m_o = 1.0 / inv_m[s.ow];
+        double m_h = 0.5 * (1.0 / inv_m[s.hw1] + 1.0 / inv_m[s.hw2]);
+        double inv_m_tot = 1.0 / (m_o + 2.0 * m_h);
+        double rc = 0.5 * s.d_hh;
+        double h_sq = s.d_oh * s.d_oh - rc * rc;
+        if (!(h_sq > 0.0)) {
+            atomicOr(err_flag, 4u);
+        } else {
+            double h = sqrt(h_sq);
+            double ra = h * (2.0 * m_h) * inv_m_tot;
+            double rb = h - ra;
+
+            double r_a0x = old_pos[3 * s.ow], r_a0y = old_pos[3 * s.ow + 1], r_a0z = old_pos[3 * s.ow + 2];
+            double dab0x, dab0y, dab0z, dac0x, dac0y, dac0z;
+            mic_vec(cell, old_pos[3 * s.hw1] - r_a0x, old_pos[3 * s.hw1 + 1] - r_a0y, old_pos[3 * s.hw1 + 2] - r_a0z, dab0x, dab0y, dab0z);
+            mic_vec(cell, old_pos[3 * s.hw2] - r_a0x, old_pos[3 * s.hw2 + 1] - r_a0y, old_pos[3 * s.hw2 + 2] - r_a0z, dac0x, dac0y, dac0z);
+            double dbc0x = dac0x - dab0x, dbc0y = dac0y - dab0y, dbc0z = dac0z - dab0z;
+            double bc0_len = sqrt(dbc0x * dbc0x + dbc0y * dbc0y + dbc0z * dbc0z);
+            double n0x = dab0y * dac0z - dab0z * dac0y;
+            double n0y = dab0z * dac0x - dab0x * dac0z;
+            double n0z = dab0x * dac0y - dab0y * dac0x;
+            double n0_len = sqrt(n0x * n0x + n0y * n0y + n0z * n0z);
+            if (!(bc0_len > 1e-12 && n0_len > 1e-14)) {
+                atomicOr(err_flag, 4u);
+            } else {
+                double e1x = dbc0x / bc0_len, e1y = dbc0y / bc0_len, e1z = dbc0z / bc0_len;
+                double e3x = n0x / n0_len,    e3y = n0y / n0_len,    e3z = n0z / n0_len;
+                double e2x = e3y * e1z - e3z * e1y;
+                double e2y = e3z * e1x - e3x * e1z;
+                double e2z = e3x * e1y - e3y * e1x;
+
+                double cm0x = m_h * (dab0x + dac0x) * inv_m_tot;
+                double cm0y = m_h * (dab0y + dac0y) * inv_m_tot;
+                double cm0z = m_h * (dab0z + dac0z) * inv_m_tot;
+                double a0x = -cm0x, a0y = -cm0y, a0z = -cm0z;
+                double b0x = dab0x - cm0x, b0y = dab0y - cm0y, b0z = dab0z - cm0z;
+                double c0x = dac0x - cm0x, c0y = dac0y - cm0y, c0z = dac0z - cm0z;
+                double x0[3] = {
+                    a0x * e1x + a0y * e1y + a0z * e1z,
+                    b0x * e1x + b0y * e1y + b0z * e1z,
+                    c0x * e1x + c0y * e1y + c0z * e1z
+                };
+                double y0[3] = {
+                    a0x * e2x + a0y * e2y + a0z * e2z,
+                    b0x * e2x + b0y * e2y + b0z * e2z,
+                    c0x * e2x + c0y * e2y + c0z * e2z
+                };
+
+                double r_apx = pos[3 * s.ow], r_apy = pos[3 * s.ow + 1], r_apz = pos[3 * s.ow + 2];
+                double dabpx, dabpy, dabpz, dacpx, dacpy, dacpz;
+                mic_vec(cell, pos[3 * s.hw1] - r_apx, pos[3 * s.hw1 + 1] - r_apy, pos[3 * s.hw1 + 2] - r_apz, dabpx, dabpy, dabpz);
+                mic_vec(cell, pos[3 * s.hw2] - r_apx, pos[3 * s.hw2 + 1] - r_apy, pos[3 * s.hw2 + 2] - r_apz, dacpx, dacpy, dacpz);
+                double cmpx = m_h * (dabpx + dacpx) * inv_m_tot;
+                double cmpy = m_h * (dabpy + dacpy) * inv_m_tot;
+                double cmpz = m_h * (dabpz + dacpz) * inv_m_tot;
+                double a1wx = -cmpx, a1wy = -cmpy, a1wz = -cmpz;
+                double b1wx = dabpx - cmpx, b1wy = dabpy - cmpy, b1wz = dabpz - cmpz;
+                double c1wx = dacpx - cmpx, c1wy = dacpy - cmpy, c1wz = dacpz - cmpz;
+
+                double x1[3] = {
+                    a1wx * e1x + a1wy * e1y + a1wz * e1z,
+                    b1wx * e1x + b1wy * e1y + b1wz * e1z,
+                    c1wx * e1x + c1wy * e1y + c1wz * e1z
+                };
+                double y1[3] = {
+                    a1wx * e2x + a1wy * e2y + a1wz * e2z,
+                    b1wx * e2x + b1wy * e2y + b1wz * e2z,
+                    c1wx * e2x + c1wy * e2y + c1wz * e2z
+                };
+                double za1 = a1wx * e3x + a1wy * e3y + a1wz * e3z;
+                double zb1 = b1wx * e3x + b1wy * e3y + b1wz * e3z;
+                double zc1 = c1wx * e3x + c1wy * e3y + c1wz * e3z;
+
+                double sin_psi = (zb1 - zc1) / (2.0 * rc);
+                if (!(fabs(sin_psi) < 1.0)) {
+                    atomicOr(err_flag, 4u);
+                } else {
+                    double cos_psi = sqrt(1.0 - sin_psi * sin_psi);
+                    double sin_phi = za1 / (ra * cos_psi);
+                    if (!(fabs(sin_phi) < 1.0)) {
+                        atomicOr(err_flag, 4u);
+                    } else {
+                        double cos_phi = sqrt(1.0 - sin_phi * sin_phi);
+                        double sp_sp = sin_phi * sin_psi;
+                        double xpp[3] = {
+                            ra * sp_sp,
+                            -rc * cos_psi - rb * sp_sp,
+                            rc * cos_psi - rb * sp_sp
+                        };
+                        double ypp[3] = {ra * cos_phi, -rb * cos_phi, -rb * cos_phi};
+                        double m_arr[3] = {m_o, m_h, m_h};
+                        double alpha = 0.0, beta_s = 0.0, gamma_s = 0.0;
+                        #pragma unroll
+                        for (int k = 0; k < 3; ++k) {
+                            alpha   += m_arr[k] * (x0[k] * ypp[k] - y0[k] * xpp[k]);
+                            beta_s  += m_arr[k] * (x0[k] * xpp[k] + y0[k] * ypp[k]);
+                            gamma_s += m_arr[k] * (x0[k] * y1[k]  - y0[k] * x1[k]);
+                        }
+                        double ab2 = alpha * alpha + beta_s * beta_s;
+                        double disc = ab2 - gamma_s * gamma_s;
+                        if (!(ab2 > 1e-30 && disc >= 0.0)) {
+                            atomicOr(err_flag, 4u);
+                        } else {
+                            double root = sqrt(disc);
+                            double sin_th = (gamma_s * beta_s - alpha * root) / ab2;
+                            double cos_th = (beta_s * root + alpha * gamma_s) / ab2;
+                            double drx[3], dry[3], drz[3];
+                            #pragma unroll
+                            for (int k = 0; k < 3; ++k) {
+                                double x3 = xpp[k] * cos_th - ypp[k] * sin_th;
+                                double y3 = xpp[k] * sin_th + ypp[k] * cos_th;
+                                double dxl = x3 - x1[k];
+                                double dyl = y3 - y1[k];
+                                drx[k] = dxl * e1x + dyl * e2x;
+                                dry[k] = dxl * e1y + dyl * e2y;
+                                drz[k] = dxl * e1z + dyl * e2z;
+                            }
+                            pos[3 * s.ow]      += drx[0]; pos[3 * s.ow + 1]  += dry[0]; pos[3 * s.ow + 2]  += drz[0];
+                            pos[3 * s.hw1]     += drx[1]; pos[3 * s.hw1 + 1] += dry[1]; pos[3 * s.hw1 + 2] += drz[1];
+                            pos[3 * s.hw2]     += drx[2]; pos[3 * s.hw2 + 1] += dry[2]; pos[3 * s.hw2 + 2] += drz[2];
+                            if constexpr (CalcVir) {
+                                double pref = -0.25 * m_h / (dt * dt);
+                                acc[0] = pref * (2.0 * dab0x * drx[1] + 2.0 * dac0x * drx[2]);
+                                acc[1] = pref * (2.0 * dab0y * dry[1] + 2.0 * dac0y * dry[2]);
+                                acc[2] = pref * (2.0 * dab0z * drz[1] + 2.0 * dac0z * drz[2]);
+                                acc[3] = pref * (dab0x * dry[1] + dab0y * drx[1] + dac0x * dry[2] + dac0y * drx[2]);
+                                acc[4] = pref * (dab0x * drz[1] + dab0z * drx[1] + dac0x * drz[2] + dac0z * drx[2]);
+                                acc[5] = pref * (dab0y * drz[1] + dab0z * dry[1] + dac0y * drz[2] + dac0z * dry[2]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if constexpr (CalcVir) {
+        double* tgts[6] = {&vir6[0], &vir6[1], &vir6[2], &vir6[3], &vir6[4], &vir6[5]};
+        block_reduce_add_256<6>(acc, tgts);
+    }
+}
+
 struct ResidentHandle {
     int n_atoms, n_types;
-    int n_bonds, n_angles, n_dihs, n_rb_dihs, n_harm_imps, n_pairs, n_lincs;
+    int n_bonds, n_angles, n_dihs, n_rb_dihs, n_harm_imps, n_pairs, n_lincs, n_settles;
     int n_lincs_stars, n_lincs_rem;
     int nx, ny, nz;
     int cx, cy, cz, rx, ry, rz, n_cols, n_cells;
@@ -2326,6 +2534,10 @@ struct ResidentHandle {
     int remove_com_mode;
     int nblist_dirty;
     int step_counter;
+    int steps_since_rebuild;
+    double nb_build_rlist;
+    double nb_min_scale;
+    uint64_t nb_total_rebuilds, nb_disp_rebuilds;
     CellMat cell;
     double rc, beta, ewald_zfac, wall_rho, wall_r_linpot, lj_rswitch;
     double e_self;
@@ -2334,6 +2546,14 @@ struct ResidentHandle {
     double *d_pos, *d_old_pos, *d_vel, *d_forces, *d_inv_m, *d_q;
     float *d_forces_f32, *d_forces_spme_f32;
     float4 *d_pos_f32;
+    float4 *d_nblist_ref_pos;
+    int *d_nblist_flag;
+    int *h_pinned_nb_flag;
+    int2 *d_evap_ranges;
+    int n_evap_mols, evap_capacity;
+    double evap_z_absorb;
+    int *d_evap_hit;
+    int *h_pinned_evap_hit;
     int32_t *d_atype;
     double *d_type_sig, *d_type_eps, *d_wsig, *d_weps;
     float4 *d_lj_table;
@@ -2350,6 +2570,7 @@ struct ResidentHandle {
     LincsGpu *d_lincs;
     StarLincsGpu *d_lincs_stars;
     LincsGpu *d_lincs_rem;
+    SettleGpu *d_settles;
     int *d_cell_head, *d_cell_next, *d_atom_cell;
     // 8x8 cluster tiling buffers (fast_mode)
     int *d_cell_count, *d_cell_cl_start, *d_cell_cl_count, *d_cell_write_pos, *d_n_clusters;
@@ -2417,6 +2638,7 @@ void* dynamol_cuda_resident_create(
     const HarmonicImproperGpu* h_harm_imps, int n_harm_imps,
     const Pair14Gpu* h_pairs, int n_pairs,
     const LincsGpu* h_lincs, int n_lincs,
+    const SettleGpu* h_settles, int n_settles,
     const double* cell_params, double rc, double beta,
     int nx, int ny, int nz, double ewald_zfac,
     int enable_3dc, int enable_walls, double wall_rho, double wall_r_linpot,
@@ -2433,13 +2655,22 @@ void* dynamol_cuda_resident_create(
     h->n_types = n_types;
     h->n_bonds = n_bonds; h->n_angles = n_angles; h->n_dihs = n_dihs;
     h->n_rb_dihs = n_rb_dihs; h->n_harm_imps = n_harm_imps;
-    h->n_pairs = n_pairs; h->n_lincs = n_lincs;
+    h->n_pairs = n_pairs; h->n_lincs = n_lincs; h->n_settles = n_settles;
     h->nx = nx; h->ny = ny; h->nz = nz;
     h->fast_mode = fast_mode;
     h->nstlist = std::max(1, nstlist);
     h->remove_com_mode = remove_com_mode;
     h->nblist_dirty = 1;
     h->step_counter = 0;
+    h->steps_since_rebuild = 0;
+    h->nb_build_rlist = rc;
+    h->nb_min_scale = 1.0;
+    h->nb_total_rebuilds = 0;
+    h->nb_disp_rebuilds = 0;
+    h->d_evap_ranges = nullptr;
+    h->n_evap_mols = 0;
+    h->evap_capacity = 0;
+    h->evap_z_absorb = 0.0;
     const char* penv = std::getenv("DYNAMOL_CUDA_PROFILE");
     h->profile_mode = (penv && penv[0] == '1') ? 1 : 0;
     for (int k = 0; k < 10; ++k) h->prof_ms[k] = 0.0;
@@ -2460,10 +2691,11 @@ void* dynamol_cuda_resident_create(
     }
     h->e_self = -kFElec * (beta / sqrt(kPi)) * q2;
 
-    double skin = std::min(0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10));
-    double rlist = rc + skin;
     double hx0 = 0.0, hy0 = 0.0, hz0 = 0.0;
     host_perp_heights(h->cell, hx0, hy0, hz0);
+    double max_safe_skin0 = std::max(0.05, 0.45 * std::min({hx0, hy0, hz0}) - rc);
+    double skin = std::min({max_safe_skin0, 0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10)});
+    double rlist = rc + skin;
     if (fast_mode) {
         auto choose_axis = [&](double L, int& c_out, int& r_out) {
             int c2 = static_cast<int>(floor(L / (0.55 * rlist)));
@@ -2512,14 +2744,23 @@ void* dynamol_cuda_resident_create(
     cudaMalloc(&h->d_harm_imps, sizeof(HarmonicImproperGpu) * std::max(1, n_harm_imps));
     cudaMalloc(&h->d_pairs, sizeof(Pair14Gpu) * std::max(1, n_pairs));
     cudaMalloc(&h->d_lincs, sizeof(LincsGpu) * std::max(1, n_lincs));
+    cudaMalloc(&h->d_settles, sizeof(SettleGpu) * std::max(1, n_settles));
     cudaMalloc(&h->d_cell_head, sizeof(int) * h->n_cells);
     cudaMalloc(&h->d_cell_next, sizeof(int) * n_atoms);
     cudaMalloc(&h->d_atom_cell, sizeof(int) * n_atoms);
     cudaMalloc(&h->d_energies, sizeof(double) * kNumEnergySlots);
     cudaMalloc(&h->d_com_p, sizeof(double) * 4);
     cudaMalloc(&h->d_err, sizeof(uint32_t));
+    cudaMalloc(&h->d_nblist_flag, sizeof(int));
+    cudaMemset(h->d_nblist_flag, 0, sizeof(int));
+    cudaMalloc(&h->d_evap_hit, sizeof(int));
+    cudaMemset(h->d_evap_hit, 0, sizeof(int));
     cudaHostAlloc(&h->h_pinned_energies, sizeof(double) * kNumEnergySlots, cudaHostAllocDefault);
     cudaHostAlloc(&h->h_pinned_err, sizeof(uint32_t), cudaHostAllocDefault);
+    cudaHostAlloc(&h->h_pinned_nb_flag, sizeof(int), cudaHostAllocDefault);
+    cudaHostAlloc(&h->h_pinned_evap_hit, sizeof(int), cudaHostAllocDefault);
+    *h->h_pinned_nb_flag = 0;
+    *h->h_pinned_evap_hit = 0;
     h->cached_vram = 0;
 
     cudaMemcpy(h->d_pos, h_pos, sizeof(double) * 3 * n_atoms, cudaMemcpyHostToDevice);
@@ -2540,6 +2781,7 @@ void* dynamol_cuda_resident_create(
     if (n_harm_imps > 0) cudaMemcpy(h->d_harm_imps, h_harm_imps, sizeof(HarmonicImproperGpu) * n_harm_imps, cudaMemcpyHostToDevice);
     if (n_pairs > 0) cudaMemcpy(h->d_pairs, h_pairs, sizeof(Pair14Gpu) * n_pairs, cudaMemcpyHostToDevice);
     if (n_lincs > 0) cudaMemcpy(h->d_lincs, h_lincs, sizeof(LincsGpu) * n_lincs, cudaMemcpyHostToDevice);
+    if (n_settles > 0) cudaMemcpy(h->d_settles, h_settles, sizeof(SettleGpu) * n_settles, cudaMemcpyHostToDevice);
 
     std::vector<double> bx, by, bz;
     std::vector<float> bx_f, by_f, bz_f;
@@ -2591,6 +2833,7 @@ void* dynamol_cuda_resident_create(
         cudaMalloc(&h->d_forces_spme_f32, sizeof(float) * 3 * n_atoms);
         cudaMemset(h->d_forces_spme_f32, 0, sizeof(float) * 3 * n_atoms);
         cudaMalloc(&h->d_pos_f32, sizeof(float4) * n_atoms);
+        cudaMalloc(&h->d_nblist_ref_pos, sizeof(float4) * n_atoms);
         cudaMalloc(&h->d_lj_table, sizeof(float4) * lj_tbl.size());
         cudaMemcpy(h->d_lj_table, lj_tbl.data(), sizeof(float4) * lj_tbl.size(), cudaMemcpyHostToDevice);
         cudaMalloc(&h->d_lj_fsw_table, sizeof(float2) * lj_fsw_tbl.size());
@@ -2795,8 +3038,19 @@ static void enqueue_fast_step(
 
     mark(0, snb);
     int cl_blocks = (h->max_clusters + 255) / 256;
-    if (h->nblist_dirty || (h->step_counter % h->nstlist == 0)) {
+    double hx_cur = 0.0, hy_cur = 0.0, hz_cur = 0.0;
+    host_perp_heights(h->cell, hx_cur, hy_cur, hz_cur);
+    double max_safe_skin = std::max(0.05, 0.45 * std::min({hx_cur, hy_cur, hz_cur}) - h->rc);
+    double skin_cur = std::min({max_safe_skin, 0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10)});
+    if (h->nblist_dirty || (h->steps_since_rebuild >= h->nstlist)) {
         h->nblist_dirty = 0;
+        h->steps_since_rebuild = 0;
+        h->nb_build_rlist = h->rc + skin_cur;
+        h->nb_min_scale = 1.0;
+        h->nb_total_rebuilds++;
+        *h->h_pinned_nb_flag = 0;
+        cudaMemsetAsync(h->d_nblist_flag, 0, sizeof(int), snb);
+        cudaMemcpyAsync(h->d_nblist_ref_pos, h->d_pos_f32, sizeof(float4) * n, cudaMemcpyDeviceToDevice, snb);
         cudaMemsetAsync(h->d_cell_count, 0, sizeof(int) * h->n_cells, snb);
         cudaMemsetAsync(h->d_cl_orig, -1, sizeof(int32_t) * static_cast<size_t>(h->max_clusters) * 8, snb);
         k_count_cells_f32<<<ab, 256, 0, snb>>>(h->d_pos_f32, n, cell_f, h->cx, h->cy, h->cz, h->d_cell_count, h->d_atom_cell);
@@ -2807,9 +3061,6 @@ static void enqueue_fast_step(
             cell_f, h->d_cl_pos, h->d_cl_atype, h->d_cl_bb_min, h->d_cl_bb_max,
             h->d_cl_orig_mm, h->d_cl_pad_mask
         );
-        double hx_cur = 0.0, hy_cur = 0.0, hz_cur = 0.0;
-        host_perp_heights(h->cell, hx_cur, hy_cur, hz_cur);
-        double skin_cur = std::min(0.24, 0.12 + 0.003 * std::max(0, h->nstlist - 10));
         float rl = static_cast<float>(h->rc + skin_cur);
         int rx_cur = std::max(1, static_cast<int>(ceil((h->rc + skin_cur) / (hx_cur / h->cx))));
         int ry_cur = std::max(1, static_cast<int>(ceil((h->rc + skin_cur) / (hy_cur / h->cy))));
@@ -2915,6 +3166,14 @@ static void enqueue_fast_step(
                 }
             }
         }
+        if (h->n_settles > 0) {
+            int sb = (h->n_settles + 255) / 256;
+            if (calc_ener_vir) {
+                k_res_settle<true><<<sb, 256, 0, snb>>>(h->d_pos, h->d_old_pos, h->d_inv_m, h->d_settles, h->n_settles, h->cell, dt, d_vir6, h->d_err);
+            } else {
+                k_res_settle<false><<<sb, 256, 0, snb>>>(h->d_pos, h->d_old_pos, h->d_inv_m, h->d_settles, h->n_settles, h->cell, dt, d_vir6, h->d_err);
+            }
+        }
         if (calc_ener_vir && h->remove_com_mode > 0) {
             k_res_finalize_vel_ke_t<false><<<ab, 256, 0, snb>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
             cudaMemsetAsync(h->d_com_p, 0, sizeof(double) * 4, snb);
@@ -2927,14 +3186,30 @@ static void enqueue_fast_step(
         }
         if (mu_xy != 1.0 || mu_z != 1.0) {
             k_res_scale_box<<<ab, 256, 0, snb>>>(h->d_pos, n, mu_xy, mu_z);
+            k_res_apply_baro_ref_f32<<<ab, 256, 0, snb>>>(h->d_nblist_ref_pos, n, mu_xy, mu_xy, mu_z, 0.0, 0.0, 0.0);
             h->cell.ax *= mu_xy;
             h->cell.by *= mu_xy;
             h->cell.cz *= mu_z;
             h->cell.bx *= mu_xy;
             h->cell.cx *= mu_xy;
             h->cell.cy *= mu_xy;
+            h->nb_min_scale *= std::min(mu_xy, mu_z);
+            if (std::fabs(mu_xy - 1.0) > 1e-3 || std::fabs(mu_z - 1.0) > 1e-3) {
+                h->nblist_dirty = 1;
+            }
         }
         h->step_counter++;
+        h->steps_since_rebuild++;
+        if (calc_ener_vir && h->steps_since_rebuild < h->nstlist && !h->nblist_dirty) {
+            double eff_skin = h->nb_min_scale * h->nb_build_rlist - h->rc;
+            if (eff_skin <= 0.0) {
+                h->nblist_dirty = 1;
+            } else {
+                // Exact Verlet criterion: max_i |dr_i| > 0.5 * eff_skin guarantees zero missed pairs
+                float half_skin = 0.5f * static_cast<float>(eff_skin);
+                k_check_disp_f32<<<ab, 256, 0, snb>>>(h->d_pos, h->d_nblist_ref_pos, n, half_skin * half_skin, h->d_nblist_flag);
+            }
+        }
     } else {
         k_merge_spme_forces_f32<<<(3 * n + 255) / 256, 256, 0, snb>>>(h->d_forces_f32, h->d_forces_spme_f32, 3 * n);
     }
@@ -2992,7 +3267,17 @@ int dynamol_cuda_resident_run_burst(
     if (h_err_out) {
         cudaMemcpyAsync(h->h_pinned_err, h->d_err, sizeof(uint32_t), cudaMemcpyDeviceToHost, snb);
     }
+    if (h->steps_since_rebuild < h->nstlist && !h->nblist_dirty) {
+        cudaMemcpyAsync(h->h_pinned_nb_flag, h->d_nblist_flag, sizeof(int), cudaMemcpyDeviceToHost, snb);
+    } else {
+        *h->h_pinned_nb_flag = 0;
+    }
     cudaError_t st = cudaStreamSynchronize(snb);
+    if (h->steps_since_rebuild < h->nstlist && !h->nblist_dirty && *h->h_pinned_nb_flag != 0) {
+        h->nblist_dirty = 1;
+        h->nb_disp_rebuilds++;
+        *h->h_pinned_nb_flag = 0;
+    }
     if (h_energies_out || h_ke_out || h_virial6_out || h_ke_diag3_out) {
         const double* tmp = h->h_pinned_energies;
         if (h_energies_out) {
@@ -3033,7 +3318,15 @@ int dynamol_cuda_resident_eval_and_step(
         if (h_err_out) {
             cudaMemcpyAsync(h->h_pinned_err, h->d_err, sizeof(uint32_t), cudaMemcpyDeviceToHost, snb);
         }
+        if (do_step) {
+            cudaMemcpyAsync(h->h_pinned_nb_flag, h->d_nblist_flag, sizeof(int), cudaMemcpyDeviceToHost, snb);
+        }
         cudaError_t st = cudaStreamSynchronize(snb);
+        if (do_step && *h->h_pinned_nb_flag != 0) {
+            h->nblist_dirty = 1;
+            h->nb_disp_rebuilds++;
+            *h->h_pinned_nb_flag = 0;
+        }
         if (h_energies_out || h_ke_out || h_virial6_out || h_ke_diag3_out) {
             const double* tmp = h->h_pinned_energies;
             if (h_energies_out) {
@@ -3106,6 +3399,10 @@ int dynamol_cuda_resident_eval_and_step(
             for (int iter = 0; iter < 16; ++iter) {
                 k_res_lincs_project<true><<<lb, 256>>>(h->d_pos, h->d_old_pos, h->d_inv_m, h->d_lincs, h->n_lincs, h->cell, dt, d_vir6);
             }
+        }
+        if (h->n_settles > 0) {
+            int sb = (h->n_settles + 255) / 256;
+            k_res_settle<true><<<sb, 256>>>(h->d_pos, h->d_old_pos, h->d_inv_m, h->d_settles, h->n_settles, h->cell, dt, d_vir6, h->d_err);
         }
         if (h->remove_com_mode > 0) {
             k_res_finalize_vel_ke_t<false><<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
@@ -3199,12 +3496,16 @@ int dynamol_cuda_resident_apply_thermo_baro(
             h->d_pos, h->d_vel, n, v_scale_xy, v_scale_z, mu_xy, mu_z
         );
         if (mu_xy != 1.0 || mu_z != 1.0) {
+            k_res_apply_baro_ref_f32<<<ab, 256, 0, h->stream_nb>>>(
+                h->d_nblist_ref_pos, n, mu_xy, mu_xy, mu_z, 0.0, 0.0, 0.0
+            );
             h->cell.ax *= mu_xy;
             h->cell.by *= mu_xy;
             h->cell.cz *= mu_z;
             h->cell.bx *= mu_xy;
             h->cell.cx *= mu_xy;
             h->cell.cy *= mu_xy;
+            h->nb_min_scale *= std::min(mu_xy, mu_z);
             if (std::fabs(mu_xy - 1.0) > 1e-3 || std::fabs(mu_z - 1.0) > 1e-3) {
                 h->nblist_dirty = 1;
             }
@@ -3285,6 +3586,7 @@ int dynamol_cuda_resident_apply_thermo_baro_aniso(
                 tilt_shifted = true;
             }
         }
+        h->nb_min_scale *= std::min({m00, m11, m22});
         if (tilt_shifted || m01 != 0.0 || m02 != 0.0 || m12 != 0.0
             || std::fabs(m00 - 1.0) > 1e-3 || std::fabs(m11 - 1.0) > 1e-3 || std::fabs(m22 - 1.0) > 1e-3) {
             h->nblist_dirty = 1;
@@ -3294,6 +3596,11 @@ int dynamol_cuda_resident_apply_thermo_baro_aniso(
         k_res_apply_thermo_baro_aniso<<<ab, 256, 0, h->stream_nb>>>(
             h->d_pos, h->d_vel, n, w00, w11, w22, w01, w02, w12, m00, m11, m22, m01, m02, m12
         );
+        if (has_box) {
+            k_res_apply_baro_ref_f32<<<ab, 256, 0, h->stream_nb>>>(
+                h->d_nblist_ref_pos, n, m00, m11, m22, m01, m02, m12
+            );
+        }
         update_cell();
         return static_cast<int>(cudaStreamSynchronize(h->stream_nb));
     } else {
@@ -3326,6 +3633,59 @@ int dynamol_cuda_resident_minimize_step(void* ptr, double step_nm, double max_di
     }
 }
 
+int dynamol_cuda_resident_set_evap_watch(
+    void* ptr, const int32_t* h_mol_ranges_flat, int n_mols, double z_absorb_nm
+) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    h->n_evap_mols = std::max(0, n_mols);
+    h->evap_z_absorb = z_absorb_nm;
+    if (h->n_evap_mols <= 0) {
+        return 0;
+    }
+    if (h->n_evap_mols > h->evap_capacity) {
+        if (h->d_evap_ranges) {
+            cudaFree(h->d_evap_ranges);
+            h->d_evap_ranges = nullptr;
+            h->evap_capacity = 0;
+        }
+        cudaError_t st = cudaMalloc(&h->d_evap_ranges, sizeof(int2) * h->n_evap_mols);
+        if (st != cudaSuccess) return static_cast<int>(st);
+        h->evap_capacity = h->n_evap_mols;
+    }
+    std::vector<int2> host_r(h->n_evap_mols);
+    for (int i = 0; i < h->n_evap_mols; ++i) {
+        host_r[i] = make_int2(h_mol_ranges_flat[2 * i], h_mol_ranges_flat[2 * i + 1]);
+    }
+    return static_cast<int>(cudaMemcpy(
+        h->d_evap_ranges, host_r.data(), sizeof(int2) * h->n_evap_mols, cudaMemcpyHostToDevice
+    ));
+}
+
+int dynamol_cuda_resident_probe_evap(void* ptr, int* h_hit_out) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (h->n_evap_mols <= 0) {
+        if (h_hit_out) *h_hit_out = 0;
+        return 0;
+    }
+    cudaStream_t strm = h->fast_mode ? h->stream_nb : nullptr;
+    *h->h_pinned_evap_hit = 0;
+    cudaMemsetAsync(h->d_evap_hit, 0, sizeof(int), strm);
+    int mb = (h->n_evap_mols + 255) / 256;
+    k_probe_evap_z<<<mb, 256, 0, strm>>>(
+        h->d_pos, h->d_inv_m, h->d_evap_ranges, h->n_evap_mols, h->evap_z_absorb, h->d_evap_hit
+    );
+    cudaMemcpyAsync(h->h_pinned_evap_hit, h->d_evap_hit, sizeof(int), cudaMemcpyDeviceToHost, strm);
+    cudaError_t st = h->fast_mode ? cudaStreamSynchronize(strm) : cudaDeviceSynchronize();
+    if (h_hit_out) *h_hit_out = *h->h_pinned_evap_hit;
+    return static_cast<int>(st);
+}
+
+void dynamol_cuda_resident_get_nb_stats(void* ptr, uint64_t* total_out, uint64_t* disp_out) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (total_out) *total_out = h->nb_total_rebuilds;
+    if (disp_out) *disp_out = h->nb_disp_rebuilds;
+}
+
 void dynamol_cuda_resident_destroy(void* ptr) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     if (!h) return;
@@ -3348,7 +3708,8 @@ void dynamol_cuda_resident_destroy(void* ptr) {
         cudaEventDestroy(h->ev_pos_ready);
         cudaEventDestroy(h->ev_spme_done);
         cudaFree(h->d_forces_f32); cudaFree(h->d_forces_spme_f32);
-        cudaFree(h->d_pos_f32); cudaFree(h->d_lj_table); cudaFree(h->d_lj_fsw_table); cudaFree(h->d_ewald_tab);
+        cudaFree(h->d_pos_f32); cudaFree(h->d_nblist_ref_pos);
+        cudaFree(h->d_lj_table); cudaFree(h->d_lj_fsw_table); cudaFree(h->d_ewald_tab);
         cudaFree(h->d_excl_u_off); cudaFree(h->d_excl_u_idx);
         cudaFree(h->d_lincs_stars); cudaFree(h->d_lincs_rem);
         cudaFree(h->d_cell_count); cudaFree(h->d_cell_cl_start);
@@ -3370,10 +3731,13 @@ void dynamol_cuda_resident_destroy(void* ptr) {
     cudaFree(h->d_excl_off); cudaFree(h->d_excl_idx);
     cudaFree(h->d_bonds); cudaFree(h->d_angles); cudaFree(h->d_dihs);
     cudaFree(h->d_rb_dihs); cudaFree(h->d_harm_imps);
-    cudaFree(h->d_pairs); cudaFree(h->d_lincs);
+    cudaFree(h->d_pairs); cudaFree(h->d_lincs); cudaFree(h->d_settles);
     cudaFree(h->d_cell_head); cudaFree(h->d_cell_next); cudaFree(h->d_atom_cell);
     cudaFree(h->d_energies); cudaFree(h->d_com_p); cudaFree(h->d_err);
+    cudaFree(h->d_nblist_flag); cudaFree(h->d_evap_hit);
+    if (h->d_evap_ranges) cudaFree(h->d_evap_ranges);
     cudaFreeHost(h->h_pinned_energies); cudaFreeHost(h->h_pinned_err);
+    cudaFreeHost(h->h_pinned_nb_flag); cudaFreeHost(h->h_pinned_evap_hit);
     delete h;
 }
 

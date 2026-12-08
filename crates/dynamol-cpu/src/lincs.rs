@@ -273,6 +273,22 @@ pub fn leapfrog_step(
     lincs: &LincsSystem,
     dt: f64,
 ) -> Result<(f64, [[f64; 3]; 3]), String> {
+    let empty_settle = crate::settle::SettleSystem::default();
+    leapfrog_step_with_settle(cell, positions, vel_half, forces, masses, lincs, &empty_settle, dt)
+}
+
+/// One Leap-frog step with both LINCS bond constraints and SETTLE 3-body rigid constraints.
+#[allow(clippy::too_many_arguments)]
+pub fn leapfrog_step_with_settle(
+    cell: Cell,
+    positions: &mut [Vec3],
+    vel_half: &mut [Vec3],
+    forces: &[Vec3],
+    masses: &[f64],
+    lincs: &LincsSystem,
+    settle: &crate::settle::SettleSystem,
+    dt: f64,
+) -> Result<(f64, [[f64; 3]; 3]), String> {
     let n = positions.len();
     let old_pos = positions.to_vec();
     let old_vel = vel_half.to_vec();
@@ -283,7 +299,15 @@ pub fn leapfrog_step(
             positions[i][a] = old_pos[i][a] + dt * vel_half[i][a];
         }
     }
-    let virial_constr = lincs.constrain_positions(cell, &old_pos, positions, dt)?;
+    let mut virial_constr = lincs.constrain_positions(cell, &old_pos, positions, dt)?;
+    if !settle.is_empty() {
+        let vir_settle = settle.constrain_positions(cell, &old_pos, positions, dt)?;
+        for a in 0..3 {
+            for b in 0..3 {
+                virial_constr[a][b] += vir_settle[a][b];
+            }
+        }
+    }
     let inv_dt = 1.0 / dt;
     let mut e_kin = 0.0;
     for i in 0..n {

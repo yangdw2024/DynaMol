@@ -238,6 +238,7 @@ impl Term {
             "bonds" | "pairs" => 2,
             "angles" => 3,
             "dihedrals" => 4,
+            "settles" => 1,
             _ => return Err(format!("unsupported term {kind}")),
         };
         let (refs, tail) = fields
@@ -256,7 +257,7 @@ impl Term {
             return Err(format!("unsupported {kind} function {function}"));
         }
         let required = match (kind, function) {
-            ("bonds" | "pairs" | "angles", _) => 2,
+            ("bonds" | "pairs" | "angles" | "settles", _) => 2,
             ("dihedrals", 2) => 2,
             ("dihedrals", 3) => 6,
             ("dihedrals", _) => 3,
@@ -271,16 +272,33 @@ impl Term {
         for (i, value) in values.iter().enumerate() {
             let param = if kind == "dihedrals" && matches!(function, 1 | 4 | 9) && i == 2 {
                 f64::from(integer::<u32>(value, "dihedral multiplicity")?)
-            } else if kind == "pairs" {
-                nonnegative(value, "1-4 parameter")?
+            } else if kind == "pairs" || kind == "settles" {
+                nonnegative(value, "interaction parameter")?
             } else {
                 number(value, "interaction parameter")?
             };
             params.push(param);
         }
+        let atoms = indices(refs, natoms)?;
+        if kind == "settles" {
+            if atoms[0] + 2 > natoms {
+                return Err(format!(
+                    "settles starting at local atom {} requires atoms {} and {} within 1..={natoms}",
+                    atoms[0],
+                    atoms[0] + 1,
+                    atoms[0] + 2
+                ));
+            }
+            if params[0] <= 0.0 || params[1] <= 0.0 || params[1] >= 2.0 * params[0] {
+                return Err(format!(
+                    "invalid settles distances dOH={} dHH={} (must satisfy 0 < dHH < 2*dOH)",
+                    params[0], params[1]
+                ));
+            }
+        }
         Ok(Self {
             kind: kind.into(),
-            atoms: indices(refs, natoms)?,
+            atoms,
             function: Some(function),
             params,
             source,
@@ -340,7 +358,7 @@ impl Parser {
             "moleculetype" if !self.atom_types.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
             }
-            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions"
+            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" | "settles"
                 if self.current_molecule.is_some() => {}
             "system" if !self.templates.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
@@ -390,7 +408,7 @@ impl Parser {
                 }
                 self.current_molecule = Some((*name).into());
             }
-            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" => {
+            "atoms" | "bonds" | "angles" | "dihedrals" | "pairs" | "exclusions" | "settles" => {
                 let name = self
                     .current_molecule
                     .as_ref()
@@ -693,5 +711,25 @@ mod tests {
             assert!(e.contains(msg), "{e}: expected {msg}");
             assert!(e.contains("x.top:"), "{e}");
         }
+    }
+
+    #[test]
+    fn parses_settles_and_rejects_invalid_geometry() {
+        let header = "[defaults]\n1 2 yes 0.5 0.8333\n[atomtypes]\nOW 8 15.9994 0.0 A 0.315061 0.636386\nHW 1 1.008 0.0 A 0.0 0.0\n";
+        let valid_sol = "[moleculetype]\nSOL 2\n[atoms]\n1 OW 1 SOL OW 1 -0.834 15.9994\n2 HW 1 SOL HW1 1 0.417 1.008\n3 HW 1 SOL HW2 1 0.417 1.008\n[settles]\n1 1 0.09572 0.15139\n[exclusions]\n1 2 3\n2 1 3\n3 1 2\n";
+        let top = format!("{header}#include \"mol.itp\"\n[system]\nWater\n[molecules]\nSOL 2\n");
+        let parsed = Inputs::new(&top, valid_sol).parse().unwrap();
+        let sol = &parsed.templates["SOL"];
+        let settles: Vec<_> = sol.terms.iter().filter(|t| t.kind == "settles").collect();
+        assert_eq!(settles.len(), 1);
+        assert_eq!(settles[0].function, Some(1));
+        assert_eq!(settles[0].atoms, vec![1]);
+        assert!((settles[0].params[0] - 0.09572).abs() < 1e-12);
+        assert!((settles[0].params[1] - 0.15139).abs() < 1e-12);
+
+        // Triangle inequality violation: dHH >= 2*dOH
+        let bad_tri = valid_sol.replace("0.09572 0.15139", "0.09572 0.20000");
+        let err = Inputs::new(&top, &bad_tri).parse().unwrap_err();
+        assert!(err.contains("0 < dHH < 2*dOH"), "unexpected error: {err}");
     }
 }

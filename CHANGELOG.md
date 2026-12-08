@@ -2,6 +2,22 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.4.0] - 2026-12-07
+
+Backward-compatible minor feature release adding a GPU displacement-triggered Verlet neighbor-list safety guard, GPU-native M4 solvent evaporation absorption-zone probing, and analytical 3-body rigid water constraints (`[ settles ]` / SETTLE) with exact constraint virial across CPU `f64` and CUDA `f64`/`--fast`.
+
+### Added
+- **GPU Displacement-Triggered Adaptive Neighbor-List Guard** (`dynamol-cuda`, `dynamol-cli`):
+  - Added lightweight warp-ballot displacement monitor (`k_check_disp_f32`) comparing unwrapped `d_pos` against affinely barostat-tracked reference positions (`d_nblist_ref_pos`, `k_res_apply_baro_ref_f32`) with cumulative box-contraction skin accounting (`nb_build_rlist`, `nb_min_scale`, exact `0.5 * eff_skin` Verlet criterion at burst boundaries) and atomic flag signaling (`atomicExch`), allowing safe `nstlist = 20..40` and high-temperature annealing (400–600 K) with zero missed pairs.
+  - Exposed `gpu_nb_rebuilds` and `gpu_nb_disp_rebuilds` telemetry in `dynamol run` JSON output.
+- **GPU-Native M4 Solvent Evaporation Probe** (`dynamol-cuda`, `dynamol-cli`):
+  - Offloaded absorption-zone COM crossing detection to a lightweight GPU kernel (`k_probe_evap_z` with `1e-12 nm` boundary guard and host-validated molecule ranges), skipping full D2H coordinate/velocity readbacks on quiet intervals while preserving exact CPU `f64` transaction parity (`10/12` D2H readbacks eliminated on staggered evaporation test, exact event parity across CPU `f64`, GPU `f64`, and GPU `--fast`).
+  - Exposed `gpu_evap_probes` and `gpu_evap_d2h_skipped` telemetry in `dynamol run` JSON output.
+- **Analytical SETTLE Rigid 3-Body Constraints (`[ settles ]`)** (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`):
+  - Added `[ settles ]` topology parsing (`funct = 1`, triangle-inequality validation `0 < dHH < 2*dOH`) and automatic 3-pair intra-water exclusion graph construction (`ow–hw1`, `ow–hw2`, `hw1–hw2`) even when `nrexcl < 2` or `[ exclusions ]` is omitted.
+  - Implemented clean-room Miyamoto–Kollman (1992) analytical `f64` SETTLE in both CPU (`dynamol-cpu::settle::SettleSystem`) and CUDA (`k_res_settle<CalcVir>` in `f64` & `--fast`) with exact symmetric constraint virial, exact 3×3 SPD RATTLE velocity projection, fail-closed `NaN`/degeneracy/disjointness guards, automatic LINCS exclusion on SETTLE atoms, and M4 evaporation hot-rebuild / DOF accounting.
+  - Verified on a 216-water TIP3P periodic box and a mixed organic (LINCS) + TIP3P water (SETTLE) interface against WSL `GROMACS 2026.3 double`: single-point `|dU| = 1.31e-5 kJ/mol` (TIP3P) / `2.02e-7 kJ/mol` (interface), `cpu_vs_gpu64` force diff `1.55e-11`, NVE geometry residual `1.94e-16–4.02e-16 nm` (`< 1e-6 nm`) across CPU `f64` / GPU `f64` / GPU `--fast`, and NPT 300 K / 1 bar TIP3P equilibrium density (8–20 ps) `0.9861 g/cm³` vs WSL `gmx_d` `0.9768 g/cm³` (`|Δρ| = 0.0093 g/cm³`).
+
 ## [1.3.0] - 2026-12-07
 
 Backward-compatible minor feature & performance release adding Ryckaert–Bellemans (`dihedrals/3`) and harmonic improper (`dihedrals/2`) force-field terms, symplectic Bernetti–Bussi $\mathbf{M}^{-T}$ barostat velocity rescaling, and a checkerboard Newton's-3rd-law half-list 8×8 warp-shuffle GPU nonbonded kernel pushing 84k dense `r_cut = 1.2 nm` throughput past `56+ ns/day`.

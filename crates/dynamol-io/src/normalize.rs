@@ -54,6 +54,17 @@ pub fn resolve(top: &Topology) -> Result<BTreeMap<String, Molecule>, String> {
                     graph[i].insert(j);
                     graph[j].insert(i);
                 }
+                "settles" => {
+                    let ow = term.atoms[0] - 1;
+                    let hw1 = ow + 1;
+                    let hw2 = ow + 2;
+                    graph[ow].insert(hw1);
+                    graph[hw1].insert(ow);
+                    graph[ow].insert(hw2);
+                    graph[hw2].insert(ow);
+                    graph[hw1].insert(hw2);
+                    graph[hw2].insert(hw1);
+                }
                 "exclusions" => {
                     let i = term.atoms[0] - 1;
                     for &local in &term.atoms[1..] {

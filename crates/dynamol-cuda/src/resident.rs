@@ -45,6 +45,16 @@ pub struct LincsGpu {
     pub length: f64,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SettleGpu {
+    pub ow: i32,
+    pub hw1: i32,
+    pub hw2: i32,
+    pub d_oh: f64,
+    pub d_hh: f64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResidentEnergies {
     pub bond: f64,
@@ -111,6 +121,8 @@ unsafe extern "C" {
         n_pairs: i32,
         h_lincs: *const LincsGpu,
         n_lincs: i32,
+        h_settles: *const SettleGpu,
+        n_settles: i32,
         cell_params: *const f64,
         rc: f64,
         beta: f64,
@@ -191,6 +203,21 @@ unsafe extern "C" {
         max_disp_nm: f64,
     ) -> i32;
 
+    fn dynamol_cuda_resident_set_evap_watch(
+        ptr: *mut c_void,
+        h_mol_ranges_flat: *const i32,
+        n_mols: i32,
+        z_absorb_nm: f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_probe_evap(ptr: *mut c_void, h_hit_out: *mut i32) -> i32;
+
+    fn dynamol_cuda_resident_get_nb_stats(
+        ptr: *mut c_void,
+        total_out: *mut u64,
+        disp_out: *mut u64,
+    );
+
     fn dynamol_cuda_resident_destroy(ptr: *mut c_void);
 }
 
@@ -220,6 +247,7 @@ impl ResidentGpuEngine {
         harm_impropers: &[HarmonicImproperGpu],
         pairs_14: &[Pair14Gpu],
         lincs: &[LincsGpu],
+        settles: &[SettleGpu],
         cell: Cell,
         rc: f64,
         beta: f64,
@@ -303,6 +331,47 @@ impl ResidentGpuEngine {
             vel_flat.extend_from_slice(&velocities[i]);
             inv_m.push(1.0 / masses[i]);
         }
+        let mut settle_seen = vec![false; n];
+        for (idx, s) in settles.iter().enumerate() {
+            if s.ow < 0 || s.hw1 < 0 || s.hw2 < 0
+                || s.ow as usize >= n
+                || s.hw1 as usize >= n
+                || s.hw2 as usize >= n
+                || s.ow == s.hw1
+                || s.ow == s.hw2
+                || s.hw1 == s.hw2
+            {
+                return Err(format!("ResidentGpuEngine invalid SETTLE indices at {idx}"));
+            }
+            if settle_seen[s.ow as usize]
+                || settle_seen[s.hw1 as usize]
+                || settle_seen[s.hw2 as usize]
+            {
+                return Err(format!(
+                    "ResidentGpuEngine SETTLE unit {idx} shares an atom with another SETTLE unit"
+                ));
+            }
+            settle_seen[s.ow as usize] = true;
+            settle_seen[s.hw1 as usize] = true;
+            settle_seen[s.hw2 as usize] = true;
+            if !s.d_oh.is_finite()
+                || !s.d_hh.is_finite()
+                || s.d_oh <= 0.0
+                || s.d_hh <= 0.0
+                || s.d_hh >= 2.0 * s.d_oh
+            {
+                return Err(format!(
+                    "ResidentGpuEngine SETTLE unit {idx} violates 0 < dHH < 2*dOH"
+                ));
+            }
+            let mh1 = masses[s.hw1 as usize];
+            let mh2 = masses[s.hw2 as usize];
+            if (mh1 - mh2).abs() > 1e-5 * mh1.max(mh2) {
+                return Err(format!(
+                    "ResidentGpuEngine SETTLE unit {idx} requires equal H masses ({mh1} vs {mh2})"
+                ));
+            }
+        }
         let c = [
             cell.diagonal[0],
             cell.diagonal[1],
@@ -341,6 +410,8 @@ impl ResidentGpuEngine {
                 pairs_14.len() as i32,
                 if lincs.is_empty() { std::ptr::null() } else { lincs.as_ptr() },
                 lincs.len() as i32,
+                if settles.is_empty() { std::ptr::null() } else { settles.as_ptr() },
+                settles.len() as i32,
                 c.as_ptr(),
                 rc,
                 beta,
@@ -582,6 +653,47 @@ impl ResidentGpuEngine {
             return Err(format!("CUDA minimize_step failed with status {st}"));
         }
         Ok(())
+    }
+
+    pub fn set_evap_watch(&mut self, mol_ranges: &[(i32, i32)], z_absorb_nm: f64) -> Result<(), String> {
+        let mut flat = Vec::with_capacity(mol_ranges.len() * 2);
+        for &(s, e) in mol_ranges {
+            if s < 0 || e < s || (e as usize) > self.n_atoms {
+                return Err(format!(
+                    "ResidentGpuEngine::set_evap_watch out-of-bounds range [{s}, {e}) for n_atoms={}",
+                    self.n_atoms
+                ));
+            }
+            flat.push(s);
+            flat.push(e);
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_evap_watch(
+                self.ptr,
+                if flat.is_empty() { std::ptr::null() } else { flat.as_ptr() },
+                mol_ranges.len() as i32,
+                z_absorb_nm,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_evap_watch failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn probe_evap(&self) -> Result<bool, String> {
+        let mut hit = 0i32;
+        let st = unsafe { dynamol_cuda_resident_probe_evap(self.ptr, &mut hit) };
+        if st != 0 {
+            return Err(format!("CUDA probe_evap failed with status {st}"));
+        }
+        Ok(hit != 0)
+    }
+
+    pub fn nb_stats(&self) -> (u64, u64) {
+        let (mut total, mut disp) = (0u64, 0u64);
+        unsafe { dynamol_cuda_resident_get_nb_stats(self.ptr, &mut total, &mut disp) };
+        (total, disp)
     }
 }
 

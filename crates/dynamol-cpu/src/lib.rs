@@ -6,6 +6,7 @@ pub mod film;
 pub mod lincs;
 pub mod molecular;
 pub mod nve;
+pub mod settle;
 pub mod spme;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 use std::collections::HashMap;
