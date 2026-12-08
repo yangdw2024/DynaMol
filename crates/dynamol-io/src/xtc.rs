@@ -244,11 +244,12 @@ pub fn read_xtc_strided(
             continue;
         }
 
-        let precision = read_f32_be(&mut r)? as f64;
+        let precision = read_f32_be(&mut r)?;
         if !precision.is_finite() || precision <= 0.0 {
             return Err(format!("invalid XTC precision {precision}"));
         }
-        let inv_prec = 1.0 / precision;
+        // Match GROMACS `xdr3dfcoord` single-precision inverse multiply (`(float)i * (1.0f / prec)`)
+        let inv_prec = 1.0f32 / precision;
 
         let minint = [read_i32_be(&mut r)?, read_i32_be(&mut r)?, read_i32_be(&mut r)?];
         let maxint = [read_i32_be(&mut r)?, read_i32_be(&mut r)?, read_i32_be(&mut r)?];
@@ -317,7 +318,7 @@ pub fn read_xtc_strided(
 fn decode_compressed_coords(
     payload: &[u8],
     natoms: usize,
-    inv_prec: f64,
+    inv_prec: f32,
     minint: [i32; 3],
     maxint: [i32; 3],
     smallidx: &mut usize,
@@ -396,9 +397,9 @@ fn decode_compressed_coords(
                     // Preserve GROMACS water/bonded pair interchange order so prevcoord holds anchor.
                     std::mem::swap(&mut tmpcoord, &mut prevcoord);
                     positions.push([
-                        prevcoord[0] as f64 * inv_prec,
-                        prevcoord[1] as f64 * inv_prec,
-                        prevcoord[2] as f64 * inv_prec,
+                        (prevcoord[0] as f32 * inv_prec) as f64,
+                        (prevcoord[1] as f32 * inv_prec) as f64,
+                        (prevcoord[2] as f32 * inv_prec) as f64,
                     ]);
                 } else {
                     prevcoord = tmpcoord;
@@ -407,16 +408,16 @@ fn decode_compressed_coords(
                     return Err("XTC compressed run exceeded atom count".into());
                 }
                 positions.push([
-                    tmpcoord[0] as f64 * inv_prec,
-                    tmpcoord[1] as f64 * inv_prec,
-                    tmpcoord[2] as f64 * inv_prec,
+                    (tmpcoord[0] as f32 * inv_prec) as f64,
+                    (tmpcoord[1] as f32 * inv_prec) as f64,
+                    (tmpcoord[2] as f32 * inv_prec) as f64,
                 ]);
             }
         } else {
             positions.push([
-                thiscoord[0] as f64 * inv_prec,
-                thiscoord[1] as f64 * inv_prec,
-                thiscoord[2] as f64 * inv_prec,
+                (thiscoord[0] as f32 * inv_prec) as f64,
+                (thiscoord[1] as f32 * inv_prec) as f64,
+                (thiscoord[2] as f32 * inv_prec) as f64,
             ]);
         }
 
@@ -1108,10 +1109,13 @@ mod tests {
             [202, 300, 398],
             [200, 301, 397],
         ];
+        let inv_f32 = 1.0f32 / 1000.0f32;
         for (actual, exp) in p.iter().zip(&expected_int) {
             for a in 0..3 {
+                let gmx_xdr_val = ((exp[a] as f32) * inv_f32) as f64;
                 assert!(
-                    (actual[a] - (exp[a] as f64) * 0.001).abs() < 1e-12,
+                    (actual[a] - gmx_xdr_val).abs() < 1e-12
+                        && (actual[a] - (exp[a] as f64) * 0.001).abs() < 1e-6,
                     "got {:?}, expected {:?}",
                     actual,
                     exp

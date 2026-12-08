@@ -24,7 +24,7 @@ pub struct Defaults {
     pub source: Source,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AtomType {
     /// Index in the input type table, starting from zero.
     pub index: usize,
@@ -35,6 +35,54 @@ pub struct AtomType {
     pub particle_type: String,
     pub sigma: f64,
     pub epsilon: f64,
+    pub c6: f64,
+    pub c12: f64,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NonbondParam {
+    pub types: [String; 2],
+    pub function: u32,
+    pub c6: f64,
+    pub c12: f64,
+    pub sigma: f64,
+    pub epsilon: f64,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PairType {
+    pub types: [String; 2],
+    pub function: u32,
+    pub c6: f64,
+    pub c12: f64,
+    pub sigma: f64,
+    pub epsilon: f64,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BondType {
+    pub types: [String; 2],
+    pub function: u32,
+    pub params: Vec<f64>,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AngleType {
+    pub types: [String; 3],
+    pub function: u32,
+    pub params: Vec<f64>,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DihedralType {
+    pub types: [String; 4],
+    pub function: u32,
+    pub params: Vec<f64>,
     pub source: Source,
 }
 
@@ -83,6 +131,11 @@ pub struct Topology {
     pub system: String,
     pub defaults: Defaults,
     pub atom_types: BTreeMap<String, AtomType>,
+    pub nonbond_params: Vec<NonbondParam>,
+    pub pair_types: Vec<PairType>,
+    pub bond_types: Vec<BondType>,
+    pub angle_types: Vec<AngleType>,
+    pub dihedral_types: Vec<DihedralType>,
     pub templates: BTreeMap<String, Molecule>,
     pub blocks: Vec<Block>,
     /// Root-relative (slash-separated) file names and SHA-256 of the actual input bytes.
@@ -110,35 +163,60 @@ fn nonnegative(s: &str, field: &str) -> Result<f64, String> {
     Ok(v)
 }
 
+pub fn lj_from_raw(comb_rule: u32, v: f64, w: f64) -> (f64, f64, f64, f64) {
+    if comb_rule == 1 {
+        let (c6, c12) = (v, w);
+        let (sigma, epsilon) = if c6 > 0.0 && c12 > 0.0 {
+            let sig = (c12 / c6).powf(1.0 / 6.0);
+            let eps = (c6 * c6) / (4.0 * c12);
+            (sig, eps)
+        } else {
+            (0.0, 0.0)
+        };
+        (sigma, epsilon, c6, c12)
+    } else {
+        let (sigma, epsilon) = (v, w);
+        let c6 = 4.0 * epsilon * sigma.powi(6);
+        let c12 = 4.0 * epsilon * sigma.powi(12);
+        (sigma, epsilon, c6, c12)
+    }
+}
+
 impl Defaults {
     fn read(fields: &[&str], source: Source) -> Result<Self, String> {
-        let [nb, comb, gen_pairs, lj, qq] = fields else {
-            return Err("expected nbfunc comb-rule gen-pairs fudgeLJ fudgeQQ".into());
+        let (nb, comb, gen_pairs_s, lj_s, qq_s) = match fields {
+            [nb, comb] => (*nb, *comb, "no", "1.0", "1.0"),
+            [nb, comb, gp] => (*nb, *comb, *gp, "1.0", "1.0"),
+            [nb, comb, gp, lj] => (*nb, *comb, *gp, *lj, "1.0"),
+            [nb, comb, gp, lj, qq] => (*nb, *comb, *gp, *lj, *qq),
+            _ => return Err("expected nbfunc comb-rule [gen-pairs [fudgeLJ [fudgeQQ]]]".into()),
         };
         let nbfunc = integer(nb, "nbfunc")?;
         let comb_rule = integer(comb, "comb-rule")?;
-        if nbfunc != 1 || (comb_rule != 2 && comb_rule != 3) {
-            return Err(format!("unsupported nbfunc {nb} or comb-rule {comb} (supported: nbfunc=1, comb-rule=2|3)"));
+        if nbfunc != 1 || !matches!(comb_rule, 1..=3) {
+            return Err(format!(
+                "unsupported nbfunc {nb} or comb-rule {comb} (supported: nbfunc=1, comb-rule=1|2|3)"
+            ));
         }
-        let gen_pairs = match gen_pairs.to_ascii_lowercase().as_str() {
+        let gen_pairs = match gen_pairs_s.to_ascii_lowercase().as_str() {
             "yes" => true,
             "no" => false,
-            _ => return Err(format!("invalid gen-pairs value {gen_pairs}")),
+            _ => return Err(format!("invalid gen-pairs value {gen_pairs_s}")),
         };
         Ok(Self {
             nbfunc,
             comb_rule,
             gen_pairs,
-            fudge_lj: nonnegative(lj, "fudgeLJ")?,
-            fudge_qq: nonnegative(qq, "fudgeQQ")?,
+            fudge_lj: nonnegative(lj_s, "fudgeLJ")?,
+            fudge_qq: nonnegative(qq_s, "fudgeQQ")?,
             source,
         })
     }
 }
 
 impl AtomType {
-    fn read(fields: &[&str], index: usize, source: Source) -> Result<Self, String> {
-        let [_name, optional @ .., mass, charge, ptype, sigma, epsilon] = fields else {
+    fn read(fields: &[&str], comb_rule: u32, index: usize, source: Source) -> Result<Self, String> {
+        let [_name, optional @ .., mass, charge, ptype, v_raw, w_raw] = fields else {
             return Err("incomplete atom type".into());
         };
         let (bond_type, atomic_number) = match optional {
@@ -151,8 +229,14 @@ impl AtomType {
         if !matches!(*ptype, "A" | "D" | "V") {
             return Err(format!("unsupported particle type {ptype}"));
         }
+        let v = nonnegative(v_raw, if comb_rule == 1 { "c6" } else { "sigma" })?;
+        let w = nonnegative(w_raw, if comb_rule == 1 { "c12" } else { "epsilon" })?;
+        let (sigma, epsilon, c6, c12) = lj_from_raw(comb_rule, v, w);
+        if ![sigma, epsilon, c6, c12].iter().all(|x| x.is_finite()) {
+            return Err("non-finite LJ coefficients in atom type".into());
+        }
         // A negative sigma has a distinct GROMACS meaning. This subset only
-        // supports conventional nonnegative sigma and rejects that encoding.
+        // supports conventional nonnegative sigma/c6/c12 and rejects that encoding.
         Ok(Self {
             index,
             bond_type,
@@ -160,8 +244,10 @@ impl AtomType {
             mass: nonnegative(mass, "mass")?,
             charge: number(charge, "charge")?,
             particle_type: (*ptype).into(),
-            sigma: nonnegative(sigma, "sigma")?,
-            epsilon: nonnegative(epsilon, "epsilon")?,
+            sigma,
+            epsilon,
+            c6,
+            c12,
             source,
         })
     }
@@ -271,7 +357,9 @@ impl Term {
             ("dihedrals", _) => 3,
             _ => unreachable!(),
         };
-        if values.len() != required && !(kind == "pairs" && values.is_empty() && gen_pairs) {
+        if values.len() != required
+            && !(values.is_empty() && matches!(kind, "bonds" | "angles" | "dihedrals" | "pairs"))
+        {
             return Err(format!(
                 "{kind}/{function} requires {required} explicit parameters (gen-pairs={gen_pairs})"
             ));
@@ -339,6 +427,11 @@ struct Parser {
     section: String,
     defaults: Option<Defaults>,
     atom_types: BTreeMap<String, AtomType>,
+    nonbond_params: Vec<NonbondParam>,
+    pair_types: Vec<PairType>,
+    bond_types: Vec<BondType>,
+    angle_types: Vec<AngleType>,
+    dihedral_types: Vec<DihedralType>,
     templates: BTreeMap<String, Molecule>,
     current_molecule: Option<String>,
     system: Option<String>,
@@ -380,9 +473,15 @@ impl Parser {
         match new.as_str() {
             "defaults" if self.defaults.is_none() && self.section.is_empty() => {}
             "atomtypes"
-                if self.defaults.is_some()
-                    && self.templates.is_empty()
-                    && self.system.is_none() => {}
+            | "nonbond_params"
+            | "pairtypes"
+            | "bondtypes"
+            | "angletypes"
+            | "dihedraltypes"
+                if self.defaults.is_some() && self.system.is_none() =>
+            {
+                self.current_molecule = None;
+            }
             "moleculetype" if !self.atom_types.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
             }
@@ -421,13 +520,148 @@ impl Parser {
                 self.defaults = Some(Defaults::read(&f, source)?);
             }
             "atomtypes" => {
-                let ty = AtomType::read(&f, self.atom_types.len(), source)?;
+                let comb_rule = self
+                    .defaults
+                    .as_ref()
+                    .expect("defaults precede atomtypes")
+                    .comb_rule;
+                let ty = AtomType::read(&f, comb_rule, self.atom_types.len(), source)?;
                 match self.atom_types.entry(f[0].to_owned()) {
                     Entry::Vacant(v) => {
                         v.insert(ty);
                     }
                     Entry::Occupied(_) => return Err(format!("duplicate atom type {}", f[0])),
                 }
+            }
+            "nonbond_params" => {
+                let [t1, t2, func_s, v_s, w_s] = f.as_slice() else {
+                    return Err("expected i j func V W in [ nonbond_params ]".into());
+                };
+                let function: u32 = integer(func_s, "nonbond_params function")?;
+                if function != 1 {
+                    return Err(format!("unsupported nonbond_params function {function}"));
+                }
+                let comb_rule = self.defaults.as_ref().expect("defaults").comb_rule;
+                let v = nonnegative(v_s, if comb_rule == 1 { "c6" } else { "sigma" })?;
+                let w = nonnegative(w_s, if comb_rule == 1 { "c12" } else { "epsilon" })?;
+                let (sigma, epsilon, c6, c12) = lj_from_raw(comb_rule, v, w);
+                self.nonbond_params.push(NonbondParam {
+                    types: [(*t1).into(), (*t2).into()],
+                    function,
+                    c6,
+                    c12,
+                    sigma,
+                    epsilon,
+                    source,
+                });
+            }
+            "pairtypes" => {
+                let [t1, t2, func_s, v_s, w_s] = f.as_slice() else {
+                    return Err("expected i j func V W in [ pairtypes ]".into());
+                };
+                let function: u32 = integer(func_s, "pairtypes function")?;
+                if function != 1 {
+                    return Err(format!("unsupported pairtypes function {function}"));
+                }
+                let comb_rule = self.defaults.as_ref().expect("defaults").comb_rule;
+                let v = nonnegative(v_s, if comb_rule == 1 { "c6" } else { "sigma" })?;
+                let w = nonnegative(w_s, if comb_rule == 1 { "c12" } else { "epsilon" })?;
+                let (sigma, epsilon, c6, c12) = lj_from_raw(comb_rule, v, w);
+                self.pair_types.push(PairType {
+                    types: [(*t1).into(), (*t2).into()],
+                    function,
+                    c6,
+                    c12,
+                    sigma,
+                    epsilon,
+                    source,
+                });
+            }
+            "bondtypes" => {
+                let (refs, tail) = f
+                    .split_at_checked(2)
+                    .ok_or("expected i j func b0 kb in [ bondtypes ]")?;
+                let (func_s, values) = tail.split_first().ok_or("missing function in [ bondtypes ]")?;
+                let function: u32 = integer(func_s, "bondtypes function")?;
+                if function != 1 || values.len() != 2 {
+                    return Err(format!("bondtypes/{function} requires 2 parameters"));
+                }
+                let params = vec![
+                    number(values[0], "bondtypes b0")?,
+                    number(values[1], "bondtypes kb")?,
+                ];
+                self.bond_types.push(BondType {
+                    types: [refs[0].into(), refs[1].into()],
+                    function,
+                    params,
+                    source,
+                });
+            }
+            "angletypes" => {
+                let (refs, tail) = f
+                    .split_at_checked(3)
+                    .ok_or("expected i j k func params in [ angletypes ]")?;
+                let (func_s, values) = tail.split_first().ok_or("missing function in [ angletypes ]")?;
+                let function: u32 = integer(func_s, "angletypes function")?;
+                let req = match function {
+                    1 => 2,
+                    5 => 4,
+                    _ => return Err(format!("unsupported angletypes function {function}")),
+                };
+                if values.len() != req {
+                    return Err(format!("angletypes/{function} requires {req} parameters"));
+                }
+                let mut params = Vec::with_capacity(req);
+                for (idx, val) in values.iter().enumerate() {
+                    let p = if function == 5 && idx == 2 {
+                        nonnegative(val, "angletypes r13")?
+                    } else {
+                        number(val, "angletypes parameter")?
+                    };
+                    params.push(p);
+                }
+                if function == 5 && params[2] == 0.0 && params[3] != 0.0 {
+                    return Err("invalid angletypes Urey-Bradley r13=0 with nonzero k_ub".into());
+                }
+                self.angle_types.push(AngleType {
+                    types: [refs[0].into(), refs[1].into(), refs[2].into()],
+                    function,
+                    params,
+                    source,
+                });
+            }
+            "dihedraltypes" => {
+                let (refs, tail) = f
+                    .split_at_checked(4)
+                    .ok_or("expected i j k l func params in [ dihedraltypes ]")?;
+                let (func_s, values) = tail
+                    .split_first()
+                    .ok_or("missing function in [ dihedraltypes ]")?;
+                let function: u32 = integer(func_s, "dihedraltypes function")?;
+                let req = match function {
+                    1 | 4 | 9 => 3,
+                    2 => 2,
+                    3 => 6,
+                    _ => return Err(format!("unsupported dihedraltypes function {function}")),
+                };
+                if values.len() != req {
+                    return Err(format!("dihedraltypes/{function} requires {req} parameters"));
+                }
+                let mut params = Vec::with_capacity(req);
+                for (idx, val) in values.iter().enumerate() {
+                    let p = if matches!(function, 1 | 4 | 9) && idx == 2 {
+                        f64::from(integer::<u32>(val, "dihedral multiplicity")?)
+                    } else {
+                        number(val, "dihedraltypes parameter")?
+                    };
+                    params.push(p);
+                }
+                self.dihedral_types.push(DihedralType {
+                    types: [refs[0].into(), refs[1].into(), refs[2].into(), refs[3].into()],
+                    function,
+                    params,
+                    source,
+                });
             }
             "moleculetype" if !self.section_has_data => {
                 let [name, nrexcl] = f.as_slice() else {
@@ -620,8 +854,10 @@ impl Parser {
         Ok(())
     }
 
-    fn finish(self) -> Result<Topology, String> {
+    fn finish(mut self) -> Result<Topology, String> {
         self.check_section()?;
+        let defaults = self.defaults.ok_or("missing [defaults]")?;
+        let system = self.system.ok_or("missing [system]")?;
         for mol in self.templates.values() {
             if mol.atoms.is_empty() {
                 return Err(format!(
@@ -633,10 +869,193 @@ impl Parser {
         if self.blocks.is_empty() || self.atom_count == 0 {
             return Err("missing populated [molecules]".into());
         }
+
+        let btype_of = |atype: &str| -> String {
+            self.atom_types
+                .get(atype)
+                .and_then(|at| at.bond_type.as_ref())
+                .cloned()
+                .unwrap_or_else(|| atype.to_string())
+        };
+        let lookup_bond = |t0: &str, t1: &str, funct: u32| -> Option<Vec<f64>> {
+            self.bond_types
+                .iter()
+                .rev()
+                .find(|bt| {
+                    bt.function == funct
+                        && ((bt.types[0] == t0 && bt.types[1] == t1)
+                            || (bt.types[0] == t1 && bt.types[1] == t0))
+                })
+                .map(|bt| bt.params.clone())
+        };
+        let lookup_angle = |t0: &str, t1: &str, t2: &str, funct: u32| -> Option<Vec<f64>> {
+            self.angle_types
+                .iter()
+                .rev()
+                .find(|at| {
+                    at.function == funct
+                        && at.types[1] == t1
+                        && ((at.types[0] == t0 && at.types[2] == t2)
+                            || (at.types[0] == t2 && at.types[2] == t0))
+                })
+                .map(|at| at.params.clone())
+        };
+        let lookup_dihedral = |t: [&str; 4], funct: u32| -> Vec<Vec<f64>> {
+            let mut best_score: Option<(usize, usize)> = None;
+            let mut best_pattern: Option<[String; 4]> = None;
+            for dt in &self.dihedral_types {
+                if dt.function != funct {
+                    continue;
+                }
+                let fwd = (0..4).all(|k| dt.types[k] == t[k] || dt.types[k] == "X");
+                let rev = (0..4).all(|k| dt.types[k] == t[3 - k] || dt.types[k] == "X");
+                if !fwd && !rev {
+                    continue;
+                }
+                let exact = (0..4).filter(|&k| dt.types[k] != "X").count();
+                let mid_exact =
+                    usize::from(dt.types[1] != "X") + usize::from(dt.types[2] != "X");
+                let score = (exact, mid_exact);
+                if best_score.is_none_or(|b| score >= b) {
+                    best_score = Some(score);
+                    best_pattern = Some(dt.types.clone());
+                }
+            }
+            let Some(pat) = best_pattern else {
+                return Vec::new();
+            };
+            let rev_pat = [
+                pat[3].as_str(),
+                pat[2].as_str(),
+                pat[1].as_str(),
+                pat[0].as_str(),
+            ];
+            let matches_pat = |dt_types: &[String; 4]| -> bool {
+                dt_types == &pat
+                    || (dt_types[0] == rev_pat[0]
+                        && dt_types[1] == rev_pat[1]
+                        && dt_types[2] == rev_pat[2]
+                        && dt_types[3] == rev_pat[3])
+            };
+            if funct == 9 {
+                let mut out: Vec<Vec<f64>> = Vec::new();
+                for dt in &self.dihedral_types {
+                    if dt.function == funct && matches_pat(&dt.types) {
+                        out.push(dt.params.clone());
+                    }
+                }
+                out
+            } else {
+                self.dihedral_types
+                    .iter()
+                    .rev()
+                    .find(|dt| dt.function == funct && matches_pat(&dt.types))
+                    .map(|dt| vec![dt.params.clone()])
+                    .unwrap_or_default()
+            }
+        };
+
+        for mol in self.templates.values_mut() {
+            let mut resolved_terms = Vec::with_capacity(mol.terms.len());
+            for term in std::mem::take(&mut mol.terms) {
+                if !term.params.is_empty() {
+                    resolved_terms.push(term);
+                    continue;
+                }
+                let Some(funct) = term.function else {
+                    resolved_terms.push(term);
+                    continue;
+                };
+                match term.kind.as_str() {
+                    "bonds" => {
+                        let a0 = &mol.atoms[term.atoms[0] - 1].atom_type;
+                        let a1 = &mol.atoms[term.atoms[1] - 1].atom_type;
+                        let b0 = btype_of(a0);
+                        let b1 = btype_of(a1);
+                        let params = lookup_bond(&b0, &b1, funct)
+                            .or_else(|| lookup_bond(a0, a1, funct))
+                            .ok_or_else(|| {
+                                format!(
+                                    "{}:{}: no matching [ bondtypes ] for ({b0}, {b1}, funct={funct})",
+                                    term.source.file, term.source.line
+                                )
+                            })?;
+                        resolved_terms.push(Term { params, ..term });
+                    }
+                    "angles" => {
+                        let a0 = &mol.atoms[term.atoms[0] - 1].atom_type;
+                        let a1 = &mol.atoms[term.atoms[1] - 1].atom_type;
+                        let a2 = &mol.atoms[term.atoms[2] - 1].atom_type;
+                        let b0 = btype_of(a0);
+                        let b1 = btype_of(a1);
+                        let b2 = btype_of(a2);
+                        let params = lookup_angle(&b0, &b1, &b2, funct)
+                            .or_else(|| lookup_angle(a0, a1, a2, funct))
+                            .ok_or_else(|| {
+                                format!(
+                                    "{}:{}: no matching [ angletypes ] for ({b0}, {b1}, {b2}, funct={funct})",
+                                    term.source.file, term.source.line
+                                )
+                            })?;
+                        resolved_terms.push(Term { params, ..term });
+                    }
+                    "dihedrals" => {
+                        let a: [&str; 4] = std::array::from_fn(|k| {
+                            mol.atoms[term.atoms[k] - 1].atom_type.as_str()
+                        });
+                        let b: [String; 4] = std::array::from_fn(|k| btype_of(a[k]));
+                        let b_refs: [&str; 4] = std::array::from_fn(|k| b[k].as_str());
+                        let mut matches = lookup_dihedral(b_refs, funct);
+                        if matches.is_empty() {
+                            matches = lookup_dihedral(a, funct);
+                        }
+                        if matches.is_empty() {
+                            return Err(format!(
+                                "{}:{}: no matching [ dihedraltypes ] for ({}, {}, {}, {}, funct={funct})",
+                                term.source.file, term.source.line, b[0], b[1], b[2], b[3]
+                            ));
+                        }
+                        for p in matches {
+                            resolved_terms.push(Term {
+                                kind: term.kind.clone(),
+                                atoms: term.atoms.clone(),
+                                function: term.function,
+                                params: p,
+                                source: term.source.clone(),
+                            });
+                        }
+                    }
+                    "pairs" => {
+                        let a0 = &mol.atoms[term.atoms[0] - 1].atom_type;
+                        let a1 = &mol.atoms[term.atoms[1] - 1].atom_type;
+                        let has_pt = self.pair_types.iter().any(|pt| {
+                            pt.function == funct
+                                && ((pt.types[0] == *a0 && pt.types[1] == *a1)
+                                    || (pt.types[0] == *a1 && pt.types[1] == *a0))
+                        });
+                        if !has_pt && !defaults.gen_pairs {
+                            return Err(format!(
+                                "{}:{}: unresolved [ pairs ] ({a0}, {a1}) with gen-pairs=no and no matching [ pairtypes ]",
+                                term.source.file, term.source.line
+                            ));
+                        }
+                        resolved_terms.push(term);
+                    }
+                    _ => resolved_terms.push(term),
+                }
+            }
+            mol.terms = resolved_terms;
+        }
+
         Ok(Topology {
-            defaults: self.defaults.ok_or("missing [defaults]")?,
-            system: self.system.ok_or("missing [system]")?,
+            defaults,
+            system,
             atom_types: self.atom_types,
+            nonbond_params: self.nonbond_params,
+            pair_types: self.pair_types,
+            bond_types: self.bond_types,
+            angle_types: self.angle_types,
+            dihedral_types: self.dihedral_types,
             templates: self.templates,
             blocks: self.blocks,
             files: self.files,
@@ -846,5 +1265,69 @@ mod tests {
         assert!(hal.terms.iter().any(|t| t.kind == "position_restraints" && t.function == Some(1) && t.params == vec![1000.0, 1000.0, 500.0]));
         assert!(hal.terms.iter().any(|t| t.kind == "virtual_sites2" && t.function == Some(2) && t.atoms == vec![5, 1, 4]));
         assert!(hal.terms.iter().any(|t| t.kind == "virtual_sites4" && t.function == Some(2) && t.atoms == vec![6, 1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn parses_comb_rule1_and_forcefield_type_tables_with_wildcard_dihedrals() {
+        let top_txt = "\
+[ defaults ]
+1 1 yes 0.5 0.8333
+[ atomtypes ]
+CA CA 12.011 0.0 A 2.42e-3 3.40e-6
+CB CB 12.011 0.0 A 1.80e-3 2.10e-6
+[ nonbond_params ]
+CA CB 1 3.10e-3 4.50e-6
+[ pairtypes ]
+CA CB 1 1.50e-3 2.00e-6
+[ bondtypes ]
+CA CB 1 0.140 350000.0
+[ angletypes ]
+CA CB CA 1 120.0 500.0
+CB CA CB 1 118.0 450.0
+[ dihedraltypes ]
+X CA CB X 9 180.0 10.0 2
+CA CB CA CB 9 0.0 99.0 3
+CA CB CA CB 9 180.0 11.0 1
+";
+        let mol = "\
+[moleculetype]
+MOL 3
+[atoms]
+1 CA 1 MOL C1 1 -0.1 12.011
+2 CB 1 MOL C2 1  0.2 12.011
+3 CA 1 MOL C3 1 -0.1 12.011
+4 CB 1 MOL C4 1  0.0 12.011
+[bonds]
+1 2 1
+2 3 1
+3 4 1
+[angles]
+1 2 3 1
+2 3 4 1
+[dihedrals]
+1 2 3 4 9
+[pairs]
+1 4 1
+";
+        let end = "[system]\nProbe\n[molecules]\nMOL 1\n";
+        let parsed = Inputs::new(&format!("{top_txt}#include \"mol.itp\"\n{end}"), mol)
+            .parse()
+            .unwrap();
+        assert_eq!(parsed.defaults.comb_rule, 1);
+        assert!((parsed.atom_types["CA"].c6 - 2.42e-3).abs() < 1e-15);
+        assert_eq!(parsed.nonbond_params.len(), 1);
+        assert_eq!(parsed.pair_types.len(), 1);
+        let m = &parsed.templates["MOL"];
+        let bonds: Vec<_> = m.terms.iter().filter(|t| t.kind == "bonds").collect();
+        assert_eq!(bonds.len(), 3);
+        assert_eq!(bonds[0].params, vec![0.140, 350000.0]);
+        let angles: Vec<_> = m.terms.iter().filter(|t| t.kind == "angles").collect();
+        assert_eq!(angles[0].params, vec![120.0, 500.0]);
+        assert_eq!(angles[1].params, vec![118.0, 450.0]);
+        // Exact match CA-CB-CA-CB should beat X-CA-CB-X and expand both mult=3 and mult=1 terms
+        let dihs: Vec<_> = m.terms.iter().filter(|t| t.kind == "dihedrals").collect();
+        assert_eq!(dihs.len(), 2);
+        assert_eq!(dihs[0].params, vec![0.0, 99.0, 3.0]);
+        assert_eq!(dihs[1].params, vec![180.0, 11.0, 1.0]);
     }
 }

@@ -50,6 +50,8 @@ pub struct FullTopology {
     pub exclusions: Vec<Vec<usize>>,
     pub excl_set: HashSet<(usize, usize)>,
     pub lj_pairs: Vec<NbPair>,
+    pub lj_pair_matrix: Vec<[f64; 2]>,
+    pub lj_pair_14_c6_c12: Vec<[f64; 2]>,
     pub coul_14_scales: HashMap<(usize, usize), f64>,
     pub bonded: Vec<BondedTerm>,
     pub constraints: Vec<BondConstraint>,
@@ -80,7 +82,8 @@ impl FullTopology {
     }
 
     /// GROMACS-aligned average LJ dispersion coefficient `<C6>` (kJ/mol * nm^6) over all
-    /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` for `comb_rule` 2 or 3.
+    /// unexcluded ordered atom pairs `(i != j, (i, j) not excluded)` for `comb_rule` 1, 2, or 3
+    /// including any `[ nonbond_params ]` cross-overrides in `lj_pair_matrix`.
     pub fn avg_c6(&self) -> f64 {
         let n = self.atom_type_ids.len();
         if n < 2 || self.atom_types.is_empty() {
@@ -92,19 +95,25 @@ impl FullTopology {
             counts[tid] += 1;
         }
         let mut c6_mat = vec![0.0f64; nt * nt];
-        for ti in 0..nt {
-            let ai = &self.atom_types[ti];
-            for tj in 0..nt {
-                let aj = &self.atom_types[tj];
-                let sig = if self.comb_rule == 3 {
-                    (ai.sigma * aj.sigma).sqrt()
-                } else {
-                    0.5 * (ai.sigma + aj.sigma)
-                };
-                let eps = (ai.epsilon * aj.epsilon).sqrt();
-                let s2 = sig * sig;
-                let s6 = s2 * s2 * s2;
-                c6_mat[ti * nt + tj] = 4.0 * eps * s6;
+        if self.lj_pair_matrix.len() == nt * nt {
+            for (dst, pair) in c6_mat.iter_mut().zip(&self.lj_pair_matrix) {
+                *dst = pair[0];
+            }
+        } else {
+            for ti in 0..nt {
+                let ai = &self.atom_types[ti];
+                for tj in 0..nt {
+                    let aj = &self.atom_types[tj];
+                    let sig = if self.comb_rule == 3 {
+                        (ai.sigma * aj.sigma).sqrt()
+                    } else {
+                        0.5 * (ai.sigma + aj.sigma)
+                    };
+                    let eps = (ai.epsilon * aj.epsilon).sqrt();
+                    let s2 = sig * sig;
+                    let s6 = s2 * s2 * s2;
+                    c6_mat[ti * nt + tj] = 4.0 * eps * s6;
+                }
             }
         }
         let mut sum_all = 0.0;
@@ -167,13 +176,17 @@ impl FullTopology {
         }
 
         let mut lj_pairs = Vec::new();
-        for p in &self.lj_pairs {
+        let mut lj_pair_14_c6_c12 = Vec::new();
+        for (idx, p) in self.lj_pairs.iter().enumerate() {
             if let (Some(na), Some(nb)) = (old_to_new[p.atoms[0]], old_to_new[p.atoms[1]]) {
                 let (a, b) = if na < nb { (na, nb) } else { (nb, na) };
                 lj_pairs.push(NbPair {
                     atoms: [a, b],
                     parameters: p.parameters,
                 });
+                if let Some(&c) = self.lj_pair_14_c6_c12.get(idx) {
+                    lj_pair_14_c6_c12.push(c);
+                }
             }
         }
 
@@ -260,6 +273,8 @@ impl FullTopology {
             exclusions,
             excl_set,
             lj_pairs,
+            lj_pair_matrix: self.lj_pair_matrix.clone(),
+            lj_pair_14_c6_c12,
             coul_14_scales,
             bonded,
             constraints,
@@ -543,7 +558,18 @@ pub fn evaluate_full(
         cutoff: cfg.lj_cutoff_nm,
         modifier: cfg.lj_modifier,
     };
-    let nb_out = molecular::evaluate_with_comb_rule(cell, &nb_in, topo.comb_rule)?;
+    let nb_out = if topo.lj_pair_matrix.len() == topo.atom_types.len() * topo.atom_types.len()
+        && topo.lj_pair_14_c6_c12.len() == topo.lj_pairs.len()
+    {
+        molecular::evaluate_with_pair_matrix(
+            cell,
+            &nb_in,
+            &topo.lj_pair_matrix,
+            &topo.lj_pair_14_c6_c12,
+        )?
+    } else {
+        molecular::evaluate_with_comb_rule(cell, &nb_in, topo.comb_rule)?
+    };
     energies.lj_sr = nb_out.regular.energy;
     energies.lj_14 = nb_out.special.energy;
     for (dst, (f_reg, f_sp)) in forces

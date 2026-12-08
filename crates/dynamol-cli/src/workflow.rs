@@ -20,14 +20,14 @@ struct WorkflowPlan {
     device: String,
     #[serde(default = "default_true")]
     fast: bool,
-    #[serde(default = "default_cutoff")]
-    cutoff_nm: f64,
-    #[serde(default = "default_dispcorr")]
-    dispcorr: String,
-    #[serde(default = "default_grid")]
-    spme_grid: [usize; 3],
-    #[serde(default = "default_zfac")]
-    ewald_zfac: f64,
+    #[serde(default)]
+    cutoff_nm: Option<f64>,
+    #[serde(default)]
+    dispcorr: Option<String>,
+    #[serde(default)]
+    spme_grid: Option<[usize; 3]>,
+    #[serde(default)]
+    ewald_zfac: Option<f64>,
     #[serde(default = "default_true")]
     enable_3dc: bool,
     #[serde(default = "default_true")]
@@ -38,14 +38,20 @@ struct WorkflowPlan {
     wall_density: f64,
     #[serde(default = "default_wall_linpot")]
     wall_r_linpot: f64,
-    #[serde(default = "default_nstlist")]
-    nstlist: usize,
+    #[serde(default)]
+    nstlist: Option<usize>,
     #[serde(default = "default_nstcouple")]
     nstcouple: usize,
     #[serde(default = "default_true")]
     traj_compressed: bool,
     #[serde(default = "default_traj_format")]
     traj_format: String,
+    #[serde(default)]
+    mdp: Option<String>,
+    #[serde(default)]
+    constraints: Option<String>,
+    #[serde(default)]
+    hmr: Option<f64>,
     stages: Vec<StageSpec>,
 }
 
@@ -67,13 +73,19 @@ struct StageSpec {
     #[serde(default)]
     ref_gro: Option<String>,
     #[serde(default)]
-    steps: u64,
-    #[serde(default = "default_dt")]
-    dt_ps: f64,
-    #[serde(default = "default_stride")]
-    stride: u64,
+    steps: Option<u64>,
+    #[serde(default)]
+    dt_ps: Option<f64>,
+    #[serde(default)]
+    stride: Option<u64>,
     #[serde(default)]
     lincs: bool,
+    #[serde(default)]
+    constraints: Option<String>,
+    #[serde(default)]
+    hmr: Option<f64>,
+    #[serde(default)]
+    mdp: Option<String>,
     #[serde(default)]
     temp_k: Option<f64>,
     #[serde(default)]
@@ -96,6 +108,8 @@ struct StageSpec {
     evap_every: u64,
     #[serde(default)]
     evap_template: Option<String>,
+    #[serde(default)]
+    evap_templates: Vec<String>,
     #[serde(default = "default_min_step")]
     minimize_step_nm: f64,
     #[serde(default)]
@@ -230,15 +244,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             continue;
         }
 
+        let has_mdp = st.mdp.as_deref().or(plan.mdp.as_deref()).is_some();
+        let st_steps_val = st.steps.unwrap_or(0);
         // Expand annealing segments into sequential sub-runs sharing the stage prefix
-        let sub_runs: Vec<(Option<f64>, Option<f64>, u64)> = if st.kind == "annealing" && !st.segments.is_empty() {
-            st.segments
-                .iter()
-                .map(|seg| (Some(seg.temp_start_k), Some(seg.temp_end_k), seg.steps))
-                .collect()
-        } else {
-            vec![(st.temp_k, st.temp_end_k, st.steps)]
-        };
+        let sub_runs: Vec<(Option<f64>, Option<f64>, Option<u64>)> =
+            if st.kind == "annealing" && !st.segments.is_empty() {
+                st.segments
+                    .iter()
+                    .map(|seg| (Some(seg.temp_start_k), Some(seg.temp_end_k), Some(seg.steps)))
+                    .collect()
+            } else {
+                vec![(
+                    st.temp_k,
+                    st.temp_end_k,
+                    if st.steps.is_some() || !has_mdp {
+                        Some(st_steps_val)
+                    } else {
+                        None
+                    },
+                )]
+            };
 
         let mut last_val = Value::Null;
         let mut last_seg_thermo: Vec<Value> = Vec::new();
@@ -276,27 +301,49 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 cur_gro.display().to_string(),
                 "--top".into(),
                 cur_top.display().to_string(),
-                "--cutoff".into(),
-                plan.cutoff_nm.to_string(),
-                "--dispcorr".into(),
-                plan.dispcorr.clone(),
-                "--spme-grid".into(),
-                format!("{},{},{}", plan.spme_grid[0], plan.spme_grid[1], plan.spme_grid[2]),
-                "--ewald-zfac".into(),
-                plan.ewald_zfac.to_string(),
-                "--nstlist".into(),
-                plan.nstlist.to_string(),
                 "--nstcouple".into(),
                 plan.nstcouple.to_string(),
-                "--dt".into(),
-                st.dt_ps.to_string(),
-                "--stride".into(),
-                st.stride.to_string(),
                 "--checkpoint-out".into(),
                 seg_cpt_out.display().to_string(),
                 "--traj-out".into(),
                 seg_traj_out.display().to_string(),
             ]);
+            if let Some(mdp_path) = st.mdp.as_deref().or(plan.mdp.as_deref()) {
+                cmd.push("--mdp".into());
+                cmd.push(mdp_path.to_string());
+            }
+            if let Some(rc) = plan.cutoff_nm.or_else(|| (!has_mdp).then(default_cutoff)) {
+                cmd.push("--cutoff".into());
+                cmd.push(rc.to_string());
+            }
+            if let Some(dc) = plan
+                .dispcorr
+                .clone()
+                .or_else(|| (!has_mdp).then(default_dispcorr))
+            {
+                cmd.push("--dispcorr".into());
+                cmd.push(dc);
+            }
+            if let Some(g) = plan.spme_grid.or_else(|| (!has_mdp).then(default_grid)) {
+                cmd.push("--spme-grid".into());
+                cmd.push(format!("{},{},{}", g[0], g[1], g[2]));
+            }
+            if let Some(zf) = plan.ewald_zfac.or_else(|| (!has_mdp).then(default_zfac)) {
+                cmd.push("--ewald-zfac".into());
+                cmd.push(zf.to_string());
+            }
+            if let Some(nl) = plan.nstlist.or_else(|| (!has_mdp).then(default_nstlist)) {
+                cmd.push("--nstlist".into());
+                cmd.push(nl.to_string());
+            }
+            if let Some(dt) = st.dt_ps.or_else(|| (!has_mdp).then(default_dt)) {
+                cmd.push("--dt".into());
+                cmd.push(dt.to_string());
+            }
+            if let Some(strd) = st.stride.or_else(|| (!has_mdp).then(default_stride)) {
+                cmd.push("--stride".into());
+                cmd.push(strd.to_string());
+            }
             if plan.device == "cuda" {
                 cmd.push(if plan.fast { "--fast".into() } else { "--deterministic".into() });
             }
@@ -323,16 +370,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             if st.kind == "minimize" {
                 cmd.push("--minimize-steps".into());
-                cmd.push(seg_steps.to_string());
+                cmd.push(seg_steps.unwrap_or(0).to_string());
                 cmd.push("--minimize-step-nm".into());
                 cmd.push(st.minimize_step_nm.to_string());
                 cmd.push("--steps".into());
                 cmd.push("0".into());
             } else {
-                cmd.push("--steps".into());
-                cmd.push(seg_steps.to_string());
-                if st.lincs {
+                if let Some(s_val) = seg_steps {
+                    cmd.push("--steps".into());
+                    cmd.push(s_val.to_string());
+                }
+                if let Some(cm) = st.constraints.as_deref().or(plan.constraints.as_deref()) {
+                    cmd.push("--constraints".into());
+                    cmd.push(cm.to_string());
+                } else if st.lincs {
                     cmd.push("--lincs".into());
+                }
+                if let Some(hmr_factor) = st.hmr.or(plan.hmr) {
+                    cmd.push("--hmr".into());
+                    cmd.push(hmr_factor.to_string());
                 }
                 if let Some(tk) = t_start {
                     cmd.push("--temp".into());
@@ -364,9 +420,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     cmd.push(ez.to_string());
                     cmd.push("--evap-every".into());
                     cmd.push(st.evap_every.to_string());
-                    if let Some(ref et) = st.evap_template {
+                    let merged_evap = if !st.evap_templates.is_empty() {
+                        Some(st.evap_templates.join(","))
+                    } else {
+                        st.evap_template.clone()
+                    };
+                    if let Some(et) = merged_evap {
                         cmd.push("--evap-template".into());
-                        cmd.push(et.clone());
+                        cmd.push(et);
                     }
                 }
             }
@@ -381,7 +442,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if seg_idx == 0 {
                 stage_atoms_init = val["atoms_initial"].as_u64().unwrap_or(0);
             }
-            total_steps += seg_steps;
+            let seg_exec = seg_steps.unwrap_or_else(|| {
+                let w = val["wall_ms"].as_f64().unwrap_or(0.0);
+                let m = val["ms_per_step"].as_f64().unwrap_or(0.0);
+                if m > 0.0 {
+                    (w / m).round() as u64
+                } else {
+                    val["final_step"].as_u64().unwrap_or(0)
+                }
+            });
+            total_steps += seg_exec;
             total_evap += val["evaporation_events"].as_array().map_or(0, Vec::len);
             total_wall_ms += val["wall_ms"].as_f64().unwrap_or(0.0);
             max_vram = max_vram.max(val["peak_vram_mib"].as_f64().unwrap_or(0.0));
@@ -430,8 +500,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         } else {
             0.0
         };
-        let ns_per_day = if ms_per_step > 0.0 && st.kind != "minimize" {
-            (st.dt_ps / 1000.0) * (86_400_000.0 / ms_per_step)
+        let ns_per_day = if let Some(nsd) = last_val["ns_per_day"].as_f64() {
+            nsd
+        } else if ms_per_step > 0.0 && st.kind != "minimize" {
+            let dt_val = st.dt_ps.unwrap_or_else(default_dt);
+            (dt_val / 1000.0) * (86_400_000.0 / ms_per_step)
         } else {
             0.0
         };

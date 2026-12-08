@@ -11,6 +11,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
+
+def win_to_wsl(p: Path) -> str:
+    s = p.resolve().as_posix()
+    if len(s) >= 2 and s[1] == ":":
+        return f"/mnt/{s[0].lower()}{s[2:]}"
+    return s
+
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / ".cache/runs/m5-opv-158k"
 RUN = ROOT / ".cache/runs/round1-opv-239"
@@ -115,12 +123,13 @@ wall-ewald-zfac = 3
 
 
 def run_gmx():
-    sh = """#!/usr/bin/env bash
+    wsl_run = win_to_wsl(RUN)
+    sh = f"""#!/usr/bin/env bash
 set -euo pipefail
 root="$HOME/.local/share/dynamol-wsl"
 g="$root/experiments/m1-resident-20261128T114706Z/reference"
 export LD_LIBRARY_PATH="$g/gmx-double/lib:$g/gromacs/lib" GMXLIB="$g/gromacs/share/gromacs/top" GMX_MAXBACKUP=-1 OMP_NUM_THREADS=1
-work="/mnt/e/YDW/DynaMol/.cache/runs/round1-opv-239"
+work="{wsl_run}"
 cd "$work"
 exe="$g/gmx-double/bin/gmx_d"
 "$exe" grompp -f point.mdp -c frame.gro -p system.top -o ref.tpr -pp resolved.top >grompp.log 2>&1
@@ -130,7 +139,7 @@ printf '0\\n' | "$exe" traj -f ref.trr -s ref.tpr -of forces.xvg -fp -xvg none >
 """
     (RUN / "run_gmx.sh").write_text(sh, encoding="utf-8", newline="\n")
     subprocess.check_call(
-        ["wsl", "-d", "Ubuntu", "--", "bash", "/mnt/e/YDW/DynaMol/.cache/runs/round1-opv-239/run_gmx.sh"]
+        ["wsl", "-d", "Ubuntu", "--", "bash", f"{wsl_run}/run_gmx.sh"]
     )
 
     labels = []

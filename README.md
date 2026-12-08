@@ -2,21 +2,21 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.7.0 — $\sigma$-Hole / TIP5P Virtual Sites, Position Restraints, Async XTC & L3 Batch Screening)
+## Core Capabilities (v1.8.0 — Universal GROMACS Force Fields, `rerun`, 4 fs HMR/`all-bonds`, 15.8× Parallel `analyze` & `.mdp`)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
-  - Triclinic PBC, multi-type LJ (Lorentz–Berthelot `comb-rule = 2` & OPLS-AA geometric `comb-rule = 3`; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned `nrexcl` exclusion-pair `<C6>` energy & virial for `plain`/`shift`/`force-switch`, verified to `1e-10`–`1e-13 kJ/mol` on `N < 300` boxes), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling decoupled from exclusions (`LJ-14` & `Coulomb-14` for `nrexcl < 3`).
-  - Bonded force field & virtual sites: harmonic bonds (`bonds/1`), harmonic angles (`angles/1`), **CHARMM Urey–Bradley angles (`angles/5`)**, periodic proper (`dihedrals/1`, `dihedrals/9`), **Ryckaert–Bellemans (`dihedrals/3`)**, harmonic/periodic impropers (`dihedrals/2`, `dihedrals/4`), **`[ virtual_sites2 ]` (`funct = 1, 2`)**, **`[ virtual_sites3 ]` (`funct = 1, 2, 4`)**, and **`[ virtual_sites4 ]` (`funct = 2` `4fdn`)** (covering halogen $\sigma$-holes, TIP4P/2005, and 5-site TIP5P with exact chain-rule force redistribution & symmetrized virial transfer), plus anisotropic **`[ position_restraints ]` (`funct = 1`, `--ref-gro`)**; resilient against non-UTF-8 comments in `.top`/`.itp` files.
+  - Triclinic PBC, multi-type LJ (combination rules `1` `C6/C12`, `2` Lorentz–Berthelot, and `3` geometric; **`[ nonbond_params ]` pairwise overrides**; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned `nrexcl` exclusion-pair `<C6>` energy & virial), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`[ pairtypes ]` & `[ nonbond_params ]` fallback for omitted parameters).
+  - Bonded force field & virtual sites: `[ bondtypes ]`, `[ angletypes ]`, `[ dihedraltypes ]` (wildcard `X`, bidirectional matching, multi-term `funct = 9`) auto-lookup alongside harmonic bonds (`bonds/1`), harmonic/Urey–Bradley angles (`angles/1, 5`), proper/RB/improper dihedrals (`dihedrals/1, 2, 3, 4, 9`), **`[ virtual_sites2/3/4 ]`**, and **`[ position_restraints ]` (`funct = 1`, `--ref-gro`)**.
   - Long-range electrostatics: 3D Smooth Particle Mesh Ewald (**SPME**, 4th-order B-spline, `ewald-rtol` aligned with GROMACS 2026.3).
   - Constraints & Ensembles: **LINCS** (`[ constraints ] funct = 1` + H-bonds), analytical **SETTLE**, **Leap-frog**, **V-rescale** thermostat, **C-rescale** barostat (3D isotropic, 2D semi-isotropic XY-only `--semiisotropic`, **1D Z-only NPzT `--semiisotropic-z`** with fixed XY area for planar bilayers/membranes, and full 3×3 **anisotropic** triclinic tensor coupling with symplectic $\mathbf{M}^{-T}$ velocity rescaling + `pressure_diag_bar`), and checksummed atomic checkpoints.
   - 2D Thin-Film Physics: **Yeh–Berkowitz `3dc`** dipole correction (`ewald-zfac`) and dual **9-3 Z-walls** (`wall-r-linpot`, 0.05 nm hard safety guard).
   - **M4 Solvent Evaporation**: transactional whole-molecule absorption-zone removal with stable atom/molecule IDs, multi-segment solvent tracking, thermodynamic accounting, and atomic rollback.
 - **CUDA GPU Backend (`dynamol-cuda`, optional `--features cuda`)**:
   - M1 8×8 spatial-tiled LJ engine (241 ns/day on RTX 5060 Ti, +18–21.5% over GROMACS 2026.3 CUDA on 100k LJ, 191.87 MiB dynamic VRAM, 1M-step NVE + RDF verified).
-  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` checkerboard half-list warp-per-cluster neighbor list & 8×8 2D-column Z-sorted spatial cluster tiling with `__shfl_sync` broadcast, `float4` Ewald table loads, GPU displacement Verlet guard, register-only star + 32-iter coupled GPU LINCS, analytical **GPU SETTLE**, **`[ virtual_sites2/3/4 ]`**, **`[ position_restraints ]`**, **double-buffered pinned-host async `.xtc`/`.dmtj` streaming**, `DispCorr = EnerPres`, `3dc`, dual 9-3 Z-walls, GPU V-rescale & isotropic / XY-semi-isotropic / **Z-only NPzT (`--semiisotropic-z`)** / anisotropic C-rescale, and GPU M4 evaporation probe) achieving **`64.17 ns/day @ 2 fs, r_cut = 1.2 nm`** on 83,930-atom dense dry bulk with live `.xtc` streaming (`stride = 500`) within **`1.35 GiB`** VRAM (`1.18e-9` rel. error on 216-water TIP5P and `1.68e-8 kJ/mol` on triclinic `posres` vs. `gmx_d`).
-- **Workflow Orchestrator, Compressed Trajectories & Scientific Export (`dynamol-io`, `dynamol-cli`)**:
-  - `dynamol workflow <plan.json> [--resume]`: declarative multi-stage MD pipelines (`minimize → NVT → isotropic/semi-isotropic/NPzT/anisotropic NPT → M4 evaporation → multi-segment thermal annealing`) with per-stage checkpoints, crash resume, direct `.xtc` or `.dmtj` streaming (`"traj_format": "xtc"`), runnable templates in `examples/`, and JSON/Markdown reports.
-  - Native `.dmtj` v1/v2 & pure-Rust GROMACS `.xtc` reader/writer (`XtcWriter` verified error-free by `gmx_d check`), `dynamol export`, `dynamol analyze --top ... --thermo ... --blocks 5 --eq-skip 0.2 --csv-dir` (generating all 9 Chapter 4 CSVs including $\rho_i(z)$, selective $\pi$-$\pi$ RDF, D:A Interaction Energy breakdown, Bondi `FVR`, MSD/$D$, Herman's $P_2$, `block_statistics.csv` with Flyvbjerg–Petersen SEM & interfacial tension $\gamma$, and interface/bulk time series), plus one-click multi-system PLY batch pipeline (`Binary` + `BT1..BT4`) & 300-DPI figure scripts (`verification/run_ply_opv_pipeline.py`, `verification/plot_opv_morphology.py`, `verification/plot_opv_screening.py`).
+  - M2/M3A/M3B GPU-resident full-force-field engine (`--device cuda --fast` checkerboard 8×8 spatial cluster tiling, pre-scaled `float4` pairwise LJ/[`nonbond_params`] tables, `float4` Ewald table loads, GPU displacement Verlet guard, register-only star + adaptive CSR coupled GPU LINCS, GPU SETTLE, `[ virtual_sites2/3/4 ]`, `[ position_restraints ]`, double-buffered pinned-host async `.xtc`/`.dmtj` streaming, `DispCorr = EnerPres`, `3dc`, dual 9-3 Z-walls, GPU V-rescale & isotropic / XY-semi-isotropic / Z-only NPzT / anisotropic C-rescale, and co-solvent M4 evaporation) achieving `1,387.6 MiB` VRAM, `0` displacement rebuilds, and `2.842 ms/step` NB-stream kernel time (`121.6 ns/day` un-contended kernel bound @ `4 fs` `--hmr 3.0`, `r_cut = 1.2 nm`, `64³` SPME; `94.66–106.92 ns/day` wall-clock under concurrent host GPU load) on 83,930-atom `PM6:HDO:BT1`.
+- **Workflow Orchestrator, Trajectory `rerun`, `.mdp` Adapter & Parallel `analyze` (`dynamol-io`, `dynamol-cli`)**:
+  - `dynamol run --hmr 3.0 --constraints <h-bonds|all-bonds> --mdp <file.mdp>` and `dynamol rerun <traj.xtc|dmtj> --gro <ref.gro> --top <new.top>` (`--thermo`, `--print-forces`, `--csv-dir`), matching `gmx_d mdrun -rerun` to `4.94e-7 kJ/mol`.
+  - `dynamol analyze` accelerated with `rayon` frame parallelism & packed Cell-list spatial indexing (`171.32 s -> 10.873 s` on 84k OPV, `15.8×` speedup, `5.56–8.30 s` on 11-frame screening trajectories, `max_rel = 1.76e-11`) generating all 9 Chapter 4 CSVs, Flyvbjerg–Petersen SEM `block_statistics.csv`, and batch PLY screening plots (`Binary` + `BT1..BT4`).
 
 ## Quickstart
 
@@ -47,6 +47,17 @@ cargo run --release -p dynamol-cli --features cuda -- run \
   --evap-z 4.8 --evap-template CF \
   --traj-out evap.dmtj --checkpoint-out state.cpt
 
+# High-throughput 4 fs HMR MD using a GROMACS .mdp file
+cargo run --release -p dynamol-cli --features cuda -- run \
+  --device cuda --fast \
+  --gro frame.gro --top system.top --mdp md.mdp \
+  --hmr 3.0 --dt 0.004 --constraints h-bonds \
+  --steps 10000 --stride 500 --traj-out prod_4fs.xtc
+
+# Trajectory energy / force / virial re-evaluation against a new topology
+cargo run --release -p dynamol-cli --features cuda -- rerun \
+  prod_4fs.xtc --gro frame.gro --top new_params.top --device cuda --csv-dir rerun_csv
+
 # Run a declarative multi-stage OPV workflow (see examples/workflow_binary_opv.json & examples/workflow_ternary_opv.json)
 cargo run --release -p dynamol-cli --features cuda -- workflow examples/workflow_binary_opv.json --resume
 
@@ -69,6 +80,7 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 - Physics specification: [PHYSICS_SPEC.md](PHYSICS_SPEC.md)
 - Acceptance criteria: [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md)
 - Failure ledger (`OPEN = 0`): [docs/FAILURE_LEDGER.md](docs/FAILURE_LEDGER.md)
+- v1.8.0 Release & Verification Report: [docs/2026-12-08_DynaMol_v1_8_0_Release_Report.md](docs/2026-12-08_DynaMol_v1_8_0_Release_Report.md)
 - v1.7.0 Release & Verification Report: [docs/2026-12-08_DynaMol_v1_7_0_Release_Report.md](docs/2026-12-08_DynaMol_v1_7_0_Release_Report.md)
 - v1.1.0 Release & Verification Report: [docs/2026-12-07_DynaMol_v1_1_0_Release_Report.md](docs/2026-12-07_DynaMol_v1_1_0_Release_Report.md)
 - v1.6 Physics Audit Report: [docs/2026-12-07_v1_6_Physics_Audit_Report.md](docs/2026-12-07_v1_6_Physics_Audit_Report.md)
@@ -77,7 +89,7 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 - v1.4 Binary vs. Ternary OPV Report: [docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md](docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md)
 - v1.5 Dense-Bulk Acceleration, `DispCorr` & 5-Isomer Screening Report: [docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md](docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md)
 
-## Known Scope (v1.7.0)
+## Known Scope (v1.8.0)
 
 - **Triclinic 2D Slab Constraint**: Full 3D reduced triclinic cells (`|bx|<=0.5ax`, `|cx|<=0.5ax`, `|cy|<=0.5by`) are supported on both CPU and CUDA; 2D slab `3dc` and Z-walls additionally require `c` perpendicular to the XY plane (`cx = cy = 0`, hexagonal `bx != 0` allowed).
 - **Barostat Scope**: 3D isotropic, 2D semi-isotropic XY-only (`--semiisotropic`), and full 3×3 anisotropic triclinic (`--anisotropic`) C-rescale barostats are supported across CPU and CUDA (`--3dc` and `--z-walls` disallow `--anisotropic`).

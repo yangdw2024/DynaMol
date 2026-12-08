@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DynaMol v1.7.0 — Zero-Hardcoding One-Click PLY Binary / Multi-Isomer OPV Production & Auto-Plotting Workflow
+DynaMol v1.8.0 — Zero-Hardcoding One-Click PLY Binary / Multi-Isomer OPV Production & Auto-Plotting Workflow
 
 Runs an end-to-end, source-read-only scientific benchmark and Chapter 4 L3 statistical
 analysis workflow inside an isolated `.cache/runs/` working directory:
@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -575,38 +576,51 @@ def run_one_system(
     wf_path = sys_work / f"{sys_key}_workflow.json"
     summary_path = sys_work / f"{sys_key}_workflow_summary.json"
     stages = []
+    constraints_mode = args.constraints
+    hmr_factor = args.hmr
+    if args.ultra_fast:
+        if hmr_factor is None:
+            hmr_factor = 3.0
+        if constraints_mode is None:
+            constraints_mode = "h-bonds"
     if args.steps_eq > 0:
-        stages.append(
-            {
-                "name": "npt_anneal_equil",
-                "kind": "npt",
-                "steps": args.steps_eq,
-                "dt_ps": args.dt_ps,
-                "stride": max(args.steps_eq, 1),
-                "lincs": True,
-                "temp_k": args.temp_anneal_k,
-                "temp_end_k": args.temp_k,
-                "tau_t_ps": 0.2,
-                "pressure_bar": 1.0,
-                "semiisotropic_z": args.semiisotropic_z,
-                "tau_p_ps": 2.0,
-            }
-        )
-    stages.append(
-        {
-            "name": "npt_production",
+        eq_stage = {
+            "name": "npt_anneal_equil",
             "kind": "npt",
-            "steps": args.steps_prod,
+            "steps": args.steps_eq,
             "dt_ps": args.dt_ps,
-            "stride": args.stride,
+            "stride": max(args.steps_eq, 1),
             "lincs": True,
-            "temp_k": args.temp_k,
+            "temp_k": args.temp_anneal_k,
+            "temp_end_k": args.temp_k,
             "tau_t_ps": 0.2,
             "pressure_bar": 1.0,
             "semiisotropic_z": args.semiisotropic_z,
             "tau_p_ps": 2.0,
         }
-    )
+        if constraints_mode is not None:
+            eq_stage["constraints"] = constraints_mode
+        if hmr_factor is not None:
+            eq_stage["hmr"] = hmr_factor
+        stages.append(eq_stage)
+    prod_spec = {
+        "name": "npt_production",
+        "kind": "npt",
+        "steps": args.steps_prod,
+        "dt_ps": args.dt_ps,
+        "stride": args.stride,
+        "lincs": True,
+        "temp_k": args.temp_k,
+        "tau_t_ps": 0.2,
+        "pressure_bar": 1.0,
+        "semiisotropic_z": args.semiisotropic_z,
+        "tau_p_ps": 2.0,
+    }
+    if constraints_mode is not None:
+        prod_spec["constraints"] = constraints_mode
+    if hmr_factor is not None:
+        prod_spec["hmr"] = hmr_factor
+    stages.append(prod_spec)
 
     wf_spec = {
         "name": f"ply_opv_{sys_key}",
@@ -626,6 +640,12 @@ def run_one_system(
         "traj_format": "xtc",
         "stages": stages,
     }
+    if args.mdp is not None:
+        wf_spec["mdp"] = str(args.mdp.resolve())
+    if constraints_mode is not None:
+        wf_spec["constraints"] = constraints_mode
+    if hmr_factor is not None:
+        wf_spec["hmr"] = hmr_factor
     wf_path.write_text(json.dumps(wf_spec, indent=2), encoding="utf-8")
 
     print(f"[{sys_key}] Running dynamol workflow ({label})...")
@@ -666,7 +686,9 @@ def run_one_system(
     ]
     if thermo_path.is_file():
         an_cmd.extend(["--thermo", str(thermo_path)])
+    t_an0 = time.perf_counter()
     an_out = subprocess.check_output(an_cmd, text=True)
+    analyze_sec = time.perf_counter() - t_an0
     (sys_work / f"{sys_key}_analyze.json").write_text(an_out, encoding="utf-8")
     an_json = json.loads(an_out)
     gmx_chk = try_gmx_check_xtc(xtc_path) if args.check_xtc_with_gmx else {"available": False}
@@ -712,6 +734,7 @@ def run_one_system(
         "xtc_bytes": xtc_path.stat().st_size,
         "gmx_check": gmx_chk,
         "csv_dir": str(csv_dir),
+        "analyze_sec": round(analyze_sec, 3),
         "ns_per_day": prod_stage.get("ns_per_day"),
         "peak_vram_mib": prod_stage.get("peak_vram_mib"),
         "density_g_cm3": float(dens_blk.get("mean", 0.0)),
@@ -854,7 +877,7 @@ def render_batch_chapter4_6panel(
     ax.set_title("F. Bulk Density ($\\pm$SEM) & Throughput", loc="left", fontweight="bold")
 
     fig.suptitle(
-        "DynaMol v1.7.0 Chapter 4 Multi-System OPV Screening (Block-Averaged L3 Statistics)",
+        "DynaMol v1.8.0 Chapter 4 Multi-System OPV Screening (Block-Averaged L3 Statistics)",
         fontsize=12,
         fontweight="bold",
     )
@@ -891,6 +914,10 @@ def main() -> int:
     ap.add_argument("--semiisotropic-z", action="store_true", help="Use NPzT (--semiisotropic-z)")
     ap.add_argument("--slab-3dc-walls", action="store_true", help="Enable 3dc + z-walls slab geometry")
     ap.add_argument("--dt-ps", type=float, default=0.002)
+    ap.add_argument("--hmr", type=float, default=None, help="Hydrogen mass repartitioning factor (e.g. 3.0 for 4 fs)")
+    ap.add_argument("--constraints", choices=["none", "h-bonds", "all-bonds"], default=None, help="Bond constraint mode")
+    ap.add_argument("--mdp", type=Path, default=None, help="Optional GROMACS .mdp parameter adapter file")
+    ap.add_argument("--ultra-fast", action="store_true", help="Enable 4 fs HMR (3.0) + h-bonds ultra-fast preset if dt_ps>=0.004")
     ap.add_argument("--steps-eq", type=int, default=200)
     ap.add_argument("--steps-prod", type=int, default=500)
     ap.add_argument("--stride", type=int, default=100)

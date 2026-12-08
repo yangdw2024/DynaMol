@@ -102,8 +102,15 @@ fn image(cell: Cell, d: Vec3) -> Vec3 {
 
 // Combined polynomial correction for the two signed LJ powers.
 // Stores the radial-force coefficients and the constant energy shift.
-struct Potential {
-    lj: Lj,
+#[derive(Clone, Copy)]
+enum LjKernel {
+    SigmaEps { sig2: f64, eps: f64 },
+    C6C12 { c6: f64, c12: f64 },
+}
+
+pub(crate) struct Potential {
+    pub(crate) lj: Lj,
+    kernel: LjKernel,
     start: f64,
     a: f64,
     b: f64,
@@ -111,10 +118,14 @@ struct Potential {
 }
 
 impl Potential {
-    fn new(lj: Lj) -> Self {
+    pub(crate) fn new(lj: Lj) -> Self {
         let rc = lj.cutoff;
         let mut p = Self {
             lj,
+            kernel: LjKernel::SigmaEps {
+                sig2: lj.sigma * lj.sigma,
+                eps: lj.epsilon,
+            },
             start: rc,
             a: 0.0,
             b: 0.0,
@@ -143,13 +154,63 @@ impl Potential {
         p
     }
 
-    fn value(&self, r2: f64) -> (f64, f64) {
+    pub(crate) fn from_c6_c12(c6: f64, c12: f64, cutoff: f64, modifier: Modifier) -> Self {
+        let rc = cutoff;
+        let lj = Lj {
+            sigma: 0.0,
+            epsilon: 0.0,
+            cutoff,
+            modifier,
+        };
+        let mut p = Self {
+            lj,
+            kernel: LjKernel::C6C12 { c6, c12 },
+            start: rc,
+            a: 0.0,
+            b: 0.0,
+            shift: 0.0,
+        };
+        if matches!(modifier, Modifier::Plain) {
+            return p;
+        }
+        let rc6 = rc.powi(6);
+        let u12 = c12 / (rc6 * rc6);
+        let u6 = -c6 / rc6;
+        p.shift = u12 + u6;
+        if let Modifier::ForceSwitch { start } = modifier {
+            p.start = start;
+            let w = rc - start;
+            for (n, u) in [(12.0, u12), (6.0, u6)] {
+                let f = n * u / rc;
+                let slope = -(n + 1.0) * f / rc;
+                p.a += (w * slope - 3.0 * f) / (w * w);
+                p.b += (2.0 * f - w * slope) / w.powi(3);
+            }
+            p.shift -= p.a * w.powi(3) / 3.0 + p.b * w.powi(4) / 4.0;
+        }
+        p
+    }
+
+    pub(crate) fn value(&self, r2: f64) -> (f64, f64) {
         let r = r2.sqrt();
-        let q = (self.lj.sigma * self.lj.sigma / r2).powi(3);
-        let u6 = 4.0 * self.lj.epsilon * q;
         let x = (r - self.start).max(0.0);
-        let u = u6 * (q - 1.0) - self.shift - x.powi(3) * (self.a / 3.0 + x * self.b / 4.0);
-        let factor = 6.0 * u6 * (2.0 * q - 1.0) / r2 + x * x * (self.a + x * self.b) / r;
+        let (u_base, f_base) = match self.kernel {
+            LjKernel::SigmaEps { sig2, eps } => {
+                let q = (sig2 / r2).powi(3);
+                let u6 = 4.0 * eps * q;
+                (u6 * (q - 1.0), 6.0 * u6 * (2.0 * q - 1.0) / r2)
+            }
+            LjKernel::C6C12 { c6, c12 } => {
+                let inv_r2 = 1.0 / r2;
+                let inv_r6 = inv_r2 * inv_r2 * inv_r2;
+                (
+                    (c12 * inv_r6 - c6) * inv_r6,
+                    (12.0 * c12 * inv_r6 - 6.0 * c6) * inv_r6 * inv_r2,
+                )
+            }
+        };
+        let u = u_base - self.shift - x.powi(3) * (self.a / 3.0 + x * self.b / 4.0);
+        let factor = f_base + x * x * (self.a + x * self.b) / r;
         (u, factor)
     }
 }

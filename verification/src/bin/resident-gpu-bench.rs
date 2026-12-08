@@ -102,6 +102,8 @@ fn run_all(mini_dir: &std::path::Path, full_dir: &std::path::Path) -> Result<(),
                         sigma: p.sigma_nm,
                         epsilon: p.epsilon_kj_mol,
                         fudge_qq,
+                        c6: p.c6_kj_mol_nm6,
+                        c12: p.c12_kj_mol_nm12,
                     });
                     excl_lists[a as usize].push(b);
                     excl_lists[b as usize].push(a);

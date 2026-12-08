@@ -7,6 +7,7 @@ mod minimize;
 mod molecular;
 mod molecular_nve;
 mod nve;
+mod rerun;
 mod run;
 mod workflow;
 use std::{env, path::Path, process::ExitCode};
@@ -21,6 +22,7 @@ USAGE:
 CORE SUBCOMMANDS:
   run             Run full-force-field MD on CPU (f64) or CUDA (--device cuda --fast|--deterministic)
   resume          Resume MD bit-exactly from a checksummed atomic checkpoint (--checkpoint-in)
+  rerun           Recompute frame-by-frame energies, forces, and virials on .xtc or .dmtj trajectories
   workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
   analyze         Compute OPV observables from .dmtj or .xtc (IE, FVR, rho(z), selective pi-pi RDF, MSD/D, P2)
   export          Export .dmtj or GROMACS .xtc trajectories to .gro / .pdb / .xtc for GROMACS / MolNova / VMD
@@ -66,6 +68,9 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "resume") {
         return run::run_cli(true, &args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "rerun") {
+        return rerun::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "molecular-point") {
         return molecular::run(molecular::Operation::Point, &args[1..]);

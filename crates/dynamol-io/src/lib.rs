@@ -1,5 +1,6 @@
 //! Read-only import for the explicit subset of GROMACS molecular inputs.
 pub mod gro;
+pub mod mdp;
 pub mod normalize;
 pub mod top;
 pub mod traj;

@@ -18,7 +18,30 @@ jobs:
         run: cargo test --release --workspace --exclude dynamol-cuda --locked
       - name: Clippy (strict)
         run: cargo clippy --release --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings
-      - name: Python L1 & Ewald verification
+      - name: Python L1, Ewald & syntax verification
         run: |
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
+          python3 -B -m py_compile verification/*.py
+      - name: Repository hygiene & zero-hardcoding guard
+        run: |
+          python3 - <<'EOF'
+          import pathlib, re, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          drive_pat = re.compile(
+              r"(?<![A-Za-z])[CDE]:\\\\|(?<![A-Za-z])[CDE]:/(?:Users|YDW|Program)|/mnt/[cde]/",
+              re.IGNORECASE,
+          )
+          bad = []
+          for rel in files:
+              if rel.startswith(("crates/", ".github/")) or (rel.startswith("verification/") and rel.endswith(".py")):
+                  p = pathlib.Path(rel)
+                  if p.suffix in {".rs", ".cu", ".py", ".toml", ".yml", ".yaml"}:
+                      txt = p.read_text(encoding="utf-8", errors="replace")
+                      if drive_pat.search(txt):
+                          bad.append(rel)
+          if bad:
+              print("ERROR: hardcoded local drive paths found in:", bad, file=sys.stderr)
+              sys.exit(1)
+          print(f"Hygiene OK across {len(files)} tracked files")
+          EOF

@@ -14,6 +14,7 @@
 use dynamol_core::Cell;
 use dynamol_cpu::spme::{SpmeParams, erfc_f64};
 use dynamol_io::traj::read_trajectory_strided;
+use rayon::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
@@ -38,8 +39,6 @@ struct FrameTopology {
     atom_is_heavy: Vec<bool>,
     atom_is_selected: Vec<bool>,
     atom_charges: Vec<f64>,
-    atom_sigmas: Vec<f64>,
-    atom_epsilons: Vec<f64>,
     atom_vdw_radii: Vec<f64>,
     mol_spans: Vec<MolSpan>,
     orient_spans: Vec<usize>,
@@ -48,7 +47,15 @@ struct FrameTopology {
     mol_counts_by_tmpl: BTreeMap<String, usize>,
     total_sel_atoms: usize,
     used_fallback_heavy_sel: bool,
-    comb_rule: u8,
+    tmpl_names: Vec<String>,
+    atom_tmpl_id: Vec<usize>,
+    mol_tmpl_id: Vec<usize>,
+    atom_type_id: Vec<usize>,
+    n_tmpls: usize,
+    n_types: usize,
+    pair_c6: Vec<f64>,
+    pair_c12: Vec<f64>,
+    pair_keys: Vec<String>,
 }
 
 impl FrameTopology {
@@ -63,8 +70,6 @@ impl FrameTopology {
         let mut atom_is_heavy = Vec::<bool>::new();
         let mut atom_is_selected = Vec::<bool>::new();
         let mut atom_charges = Vec::<f64>::new();
-        let mut atom_sigmas = Vec::<f64>::new();
-        let mut atom_epsilons = Vec::<f64>::new();
         let mut atom_vdw_radii = Vec::<f64>::new();
         let mut mol_spans = Vec::<MolSpan>::new();
         let mut orient_spans = Vec::<usize>::new();
@@ -74,12 +79,88 @@ impl FrameTopology {
         let mut total_sel_atoms = 0usize;
         let mut used_fallback_heavy_sel = false;
 
+        let mut tmpl_set = BTreeSet::<String>::new();
+        for (bname, bcount) in blocks {
+            if *bcount > 0 && top.templates.contains_key(bname) {
+                tmpl_set.insert(bname.clone());
+            }
+        }
+        let tmpl_names: Vec<String> = tmpl_set.into_iter().collect();
+        let tmpl_to_id: BTreeMap<&str, usize> = tmpl_names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), i))
+            .collect();
+        let n_tmpls = tmpl_names.len();
+        let mut pair_keys = vec![String::new(); n_tmpls * n_tmpls];
+        for i in 0..n_tmpls {
+            for j in i..n_tmpls {
+                pair_keys[i * n_tmpls + j] = ordered_pair_key(&tmpl_names[i], &tmpl_names[j]);
+            }
+        }
+
+        let mut type_names: Vec<String> = top.atom_types.keys().cloned().collect();
+        type_names.sort();
+        let mut type_to_id: BTreeMap<String, usize> = type_names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i))
+            .collect();
+        let dummy_type_id = type_names.len();
+        let n_types = type_names.len() + 1;
+        let comb_rule = top.defaults.comb_rule as u8;
+        let mut pair_c6 = vec![0.0f64; n_types * n_types];
+        let mut pair_c12 = vec![0.0f64; n_types * n_types];
+        for (i, ni) in type_names.iter().enumerate() {
+            let ai = &top.atom_types[ni];
+            for (j, nj) in type_names.iter().enumerate() {
+                let aj = &top.atom_types[nj];
+                let (c6, c12) = if comb_rule == 1 {
+                    ((ai.c6 * aj.c6).sqrt(), (ai.c12 * aj.c12).sqrt())
+                } else {
+                    let sig = if comb_rule == 3 {
+                        (ai.sigma * aj.sigma).sqrt()
+                    } else {
+                        0.5 * (ai.sigma + aj.sigma)
+                    };
+                    let eps = (ai.epsilon * aj.epsilon).sqrt();
+                    if sig > 0.0 && eps > 0.0 {
+                        let s6 = sig.powi(6);
+                        let c6v = 4.0 * eps * s6;
+                        (c6v, c6v * s6)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                };
+                pair_c6[i * n_types + j] = c6;
+                pair_c12[i * n_types + j] = c12;
+            }
+        }
+        for nb in &top.nonbond_params {
+            if let (Some(&ti), Some(&tj)) =
+                (type_to_id.get(&nb.types[0]), type_to_id.get(&nb.types[1]))
+            {
+                pair_c6[ti * n_types + tj] = nb.c6;
+                pair_c12[ti * n_types + tj] = nb.c12;
+                pair_c6[tj * n_types + ti] = nb.c6;
+                pair_c12[tj * n_types + ti] = nb.c12;
+            }
+        }
+
+        let mut atom_tmpl_id = Vec::<usize>::new();
+        let mut mol_tmpl_id = Vec::<usize>::new();
+        let mut atom_type_id = Vec::<usize>::new();
+
         let mut off = 0usize;
         let mut mol_idx = 0usize;
         for (bname, bcount) in blocks {
+            if *bcount == 0 {
+                continue;
+            }
             let Some(tmpl) = top.templates.get(bname) else {
                 continue;
             };
+            let tid = tmpl_to_id[bname.as_str()];
             let n_m = tmpl.atoms.len();
             let masses: Vec<f64> = tmpl.atoms.iter().map(|a| a.mass).collect();
             let total_mass: f64 = masses.iter().sum();
@@ -96,17 +177,18 @@ impl FrameTopology {
                     let res_ok = sel_res_set.is_empty()
                         || sel_res_set.contains(&a.residue.to_ascii_lowercase());
                     let is_sel = type_ok && res_ok;
-                    let (sig, eps) = top
+                    let (sig, _eps) = top
                         .atom_types
                         .get(&a.atom_type)
                         .map_or((0.0, 0.0), |at| (at.sigma, at.epsilon));
+                    let at_id = *type_to_id.entry(a.atom_type.clone()).or_insert(dummy_type_id);
                     atom_templates.push(bname.clone());
+                    atom_tmpl_id.push(tid);
+                    atom_type_id.push(at_id);
                     atom_mol_id.push(mol_idx);
                     atom_is_heavy.push(is_h);
                     atom_is_selected.push(is_sel);
                     atom_charges.push(a.charge);
-                    atom_sigmas.push(sig);
-                    atom_epsilons.push(eps);
                     atom_vdw_radii.push(bondi_radius_nm(a.mass, sig));
                     if is_h {
                         *heavy_counts_by_tmpl.entry(bname.clone()).or_insert(0) += 1;
@@ -127,6 +209,7 @@ impl FrameTopology {
                     total_mass,
                     heavy_offsets: heavy_offsets.clone(),
                 });
+                mol_tmpl_id.push(tid);
                 *mol_counts_by_tmpl.entry(bname.clone()).or_insert(0) += 1;
                 off += n_m;
                 mol_idx += 1;
@@ -150,8 +233,6 @@ impl FrameTopology {
             atom_is_heavy,
             atom_is_selected,
             atom_charges,
-            atom_sigmas,
-            atom_epsilons,
             atom_vdw_radii,
             mol_spans,
             orient_spans,
@@ -160,7 +241,15 @@ impl FrameTopology {
             mol_counts_by_tmpl,
             total_sel_atoms,
             used_fallback_heavy_sel,
-            comb_rule: top.defaults.comb_rule as u8,
+            tmpl_names,
+            atom_tmpl_id,
+            mol_tmpl_id,
+            atom_type_id,
+            n_tmpls,
+            n_types,
+            pair_c6,
+            pair_c12,
+            pair_keys,
         }
     }
 }
@@ -579,106 +668,374 @@ fn linear_slope(xs: &[f64], ys: &[f64]) -> f64 {
     if den > 1e-30 { num / den } else { 0.0 }
 }
 
-/// Iterates over all unordered atom pairs (a < b) within `rmax` using an O(N) fractional-space
-/// cell list (supporting arbitrary orthogonal and triclinic boxes) when each perpendicular height
-/// accommodates >= 3 cells and N > 400; otherwise exact O(N^2).
-fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
+#[derive(Clone, Copy)]
+struct PairEvalParams {
+    pair_cutoff: f64,
+    ie_cutoff: f64,
+    rdf_rmax: f64,
+    dr: f64,
+    rdf_bins: usize,
+    ie_beta: f64,
+    ie_coul_shift: f64,
+    ie_inv_rc6: f64,
+}
+
+#[derive(Clone, Copy)]
+struct PackedAtom {
+    pos: [f64; 3],
+    q: f64,
+    orig: usize,
+    mol_id: usize,
+    tmpl_id: usize,
+    type_id: usize,
+    is_heavy: bool,
+    is_sel: bool,
+}
+
+struct FramePairAccum {
+    n_tmpls: usize,
+    rdf_bins: usize,
+    close_contacts_04nm: u64,
+    rdf_counts: Vec<f64>,
+    sel_rdf_all: Vec<f64>,
+    inter_contacts: Vec<u64>,
+    ie_lj: Vec<f64>,
+    ie_coul: Vec<f64>,
+    sel_rdf_pairs: Vec<f64>,
+    atom_hetero_hit: Vec<bool>,
+    mol_hetero_hit: Vec<bool>,
+}
+
+impl FramePairAccum {
+    fn new(n_atoms: usize, n_mols: usize, n_tmpls: usize, rdf_bins: usize) -> Self {
+        let np = n_tmpls * n_tmpls;
+        Self {
+            n_tmpls,
+            rdf_bins,
+            close_contacts_04nm: 0,
+            rdf_counts: vec![0.0f64; rdf_bins],
+            sel_rdf_all: vec![0.0f64; rdf_bins],
+            inter_contacts: vec![0u64; np],
+            ie_lj: vec![0.0f64; np],
+            ie_coul: vec![0.0f64; np],
+            sel_rdf_pairs: vec![0.0f64; np * rdf_bins],
+            atom_hetero_hit: vec![false; n_atoms],
+            mol_hetero_hit: vec![false; n_mols],
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.close_contacts_04nm += other.close_contacts_04nm;
+        for (dst, src) in self.rdf_counts.iter_mut().zip(&other.rdf_counts) {
+            *dst += *src;
+        }
+        for (dst, src) in self.sel_rdf_all.iter_mut().zip(&other.sel_rdf_all) {
+            *dst += *src;
+        }
+        for (dst, src) in self.inter_contacts.iter_mut().zip(&other.inter_contacts) {
+            *dst += *src;
+        }
+        for (dst, src) in self.ie_lj.iter_mut().zip(&other.ie_lj) {
+            *dst += *src;
+        }
+        for (dst, src) in self.ie_coul.iter_mut().zip(&other.ie_coul) {
+            *dst += *src;
+        }
+        for (dst, src) in self.sel_rdf_pairs.iter_mut().zip(&other.sel_rdf_pairs) {
+            *dst += *src;
+        }
+        for (dst, src) in self.atom_hetero_hit.iter_mut().zip(&other.atom_hetero_hit) {
+            *dst |= *src;
+        }
+        for (dst, src) in self.mol_hetero_hit.iter_mut().zip(&other.mol_hetero_hit) {
+            *dst |= *src;
+        }
+    }
+}
+
+#[inline(always)]
+fn record_pair(
+    a: &PackedAtom,
+    b: &PackedAtom,
+    r2: f64,
+    ft_opt: Option<&FrameTopology>,
+    params: &PairEvalParams,
+    acc: &mut FramePairAccum,
+) {
+    let r = r2.sqrt();
+    if r < 0.40 {
+        acc.close_contacts_04nm += 1;
+        if ft_opt.is_some() && a.tmpl_id != b.tmpl_id {
+            let p_idx = a.tmpl_id.min(b.tmpl_id) * acc.n_tmpls + a.tmpl_id.max(b.tmpl_id);
+            acc.inter_contacts[p_idx] += 1;
+            if a.is_heavy && b.is_heavy {
+                acc.atom_hetero_hit[a.orig] = true;
+                acc.atom_hetero_hit[b.orig] = true;
+                acc.mol_hetero_hit[a.mol_id] = true;
+                acc.mol_hetero_hit[b.mol_id] = true;
+            }
+        }
+    }
+    if let Some(ft) = ft_opt
+        && r < params.ie_cutoff
+        && r > 1e-6
+        && a.mol_id != b.mol_id
+    {
+        let p_idx = a.tmpl_id.min(b.tmpl_id) * acc.n_tmpls + a.tmpl_id.max(b.tmpl_id);
+        let t_idx = a.type_id * ft.n_types + b.type_id;
+        let c6 = ft.pair_c6[t_idx];
+        let c12 = ft.pair_c12[t_idx];
+        let e_lj = if c6 != 0.0 || c12 != 0.0 {
+            let inv_r2 = 1.0 / r2;
+            let inv_r6 = inv_r2 * inv_r2 * inv_r2;
+            (c12 * inv_r6 - c6) * inv_r6 - (c12 * params.ie_inv_rc6 - c6) * params.ie_inv_rc6
+        } else {
+            0.0
+        };
+        let qq = K_FELEC * a.q * b.q;
+        let e_coul = if qq != 0.0 {
+            qq * (erfc_f64(params.ie_beta * r) / r - params.ie_coul_shift)
+        } else {
+            0.0
+        };
+        acc.ie_lj[p_idx] += e_lj;
+        acc.ie_coul[p_idx] += e_coul;
+    }
+    if r < params.rdf_rmax {
+        let bin = ((r / params.dr).floor() as usize).min(params.rdf_bins - 1);
+        acc.rdf_counts[bin] += 2.0;
+        if ft_opt.is_some() && a.is_sel && b.is_sel && a.mol_id != b.mol_id {
+            acc.sel_rdf_all[bin] += 2.0;
+            let p_idx = a.tmpl_id.min(b.tmpl_id) * acc.n_tmpls + a.tmpl_id.max(b.tmpl_id);
+            let w = if a.tmpl_id == b.tmpl_id { 2.0 } else { 1.0 };
+            acc.sel_rdf_pairs[p_idx * acc.rdf_bins + bin] += w;
+        }
+    }
+}
+
+/// Evaluates all unordered atom pairs `(a < b)` within `params.pair_cutoff` using a contiguous
+/// packed fractional-space cell grid with an orthogonal fast path.
+fn compute_frame_pairs(
     positions: &[[f64; 3]],
     cell: Cell,
-    rmax: f64,
-    mut f: F,
-) {
+    ft_opt: Option<&FrameTopology>,
+    params: &PairEvalParams,
+    parallel_slabs: bool,
+) -> FramePairAccum {
     let n = positions.len();
+    let (n_mols, n_tmpls) = ft_opt.map_or((0, 0), |ft| (ft.mol_spans.len(), ft.n_tmpls));
+    let mut acc = FramePairAccum::new(n, n_mols, n_tmpls, params.rdf_bins);
+    if n < 2 {
+        return acc;
+    }
+
+    let make_packed = |idx: usize| -> PackedAtom {
+        if let Some(ft) = ft_opt {
+            PackedAtom {
+                pos: positions[idx],
+                q: ft.atom_charges[idx],
+                orig: idx,
+                mol_id: ft.atom_mol_id[idx],
+                tmpl_id: ft.atom_tmpl_id[idx],
+                type_id: ft.atom_type_id[idx],
+                is_heavy: ft.atom_is_heavy[idx],
+                is_sel: ft.atom_is_selected[idx],
+            }
+        } else {
+            PackedAtom {
+                pos: positions[idx],
+                q: 0.0,
+                orig: idx,
+                mol_id: 0,
+                tmpl_id: 0,
+                type_id: 0,
+                is_heavy: false,
+                is_sel: false,
+            }
+        }
+    };
+
     let [hx, hy, hz] = cell_perp_heights(cell);
+    let rmax = params.pair_cutoff;
     let rmax2 = rmax * rmax;
     let cx = (hx / rmax).floor() as usize;
     let cy = (hy / rmax).floor() as usize;
     let cz = (hz / rmax).floor() as usize;
+    let is_ortho = cell.tilt.iter().all(|&t| t.abs() <= 1e-12);
+    let [lx, ly, lz] = cell.diagonal;
+    let inv_lx = 1.0 / lx;
+    let inv_ly = 1.0 / ly;
+    let inv_lz = 1.0 / lz;
+
     if n <= 400 || cx < 3 || cy < 3 || cz < 3 {
-        for a in 0..n {
-            let pa = positions[a];
-            for (b, pb) in positions.iter().enumerate().skip(a + 1) {
-                let d = mic_cell(cell, [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]]);
-                let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        let packed: Vec<PackedAtom> = (0..n).map(make_packed).collect();
+        for i in 0..n {
+            let a = &packed[i];
+            for b in &packed[(i + 1)..] {
+                let r2 = if is_ortho {
+                    let mut dx = a.pos[0] - b.pos[0];
+                    let mut dy = a.pos[1] - b.pos[1];
+                    let mut dz = a.pos[2] - b.pos[2];
+                    dx -= lx * (dx * inv_lx).round();
+                    dy -= ly * (dy * inv_ly).round();
+                    dz -= lz * (dz * inv_lz).round();
+                    dx * dx + dy * dy + dz * dz
+                } else {
+                    let d = mic_cell(
+                        cell,
+                        [
+                            a.pos[0] - b.pos[0],
+                            a.pos[1] - b.pos[1],
+                            a.pos[2] - b.pos[2],
+                        ],
+                    );
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                };
                 if r2 < rmax2 {
-                    f(a, b, r2.sqrt());
+                    record_pair(a, b, r2, ft_opt, params, &mut acc);
                 }
             }
         }
-        return;
+        return acc;
     }
 
     let n_cells = cx * cy * cz;
-    let mut cells: Vec<Vec<usize>> = vec![Vec::new(); n_cells];
     let cxf = cx as f64;
     let cyf = cy as f64;
     let czf = cz as f64;
+    let mut atom_cell = vec![0usize; n];
+    let mut cell_counts = vec![0usize; n_cells];
     for (idx, p) in positions.iter().enumerate() {
-        let s = cell.fractional(*p);
-        let ix = (((s[0] - s[0].floor()) * cxf).floor() as usize).min(cx - 1);
-        let iy = (((s[1] - s[1].floor()) * cyf).floor() as usize).min(cy - 1);
-        let iz = (((s[2] - s[2].floor()) * czf).floor() as usize).min(cz - 1);
-        cells[(ix * cy + iy) * cz + iz].push(idx);
+        let (ix, iy, iz) = if is_ortho {
+            let fx = p[0] * inv_lx;
+            let fy = p[1] * inv_ly;
+            let fz = p[2] * inv_lz;
+            (
+                (((fx - fx.floor()) * cxf).floor() as usize).min(cx - 1),
+                (((fy - fy.floor()) * cyf).floor() as usize).min(cy - 1),
+                (((fz - fz.floor()) * czf).floor() as usize).min(cz - 1),
+            )
+        } else {
+            let s = cell.fractional(*p);
+            (
+                (((s[0] - s[0].floor()) * cxf).floor() as usize).min(cx - 1),
+                (((s[1] - s[1].floor()) * cyf).floor() as usize).min(cy - 1),
+                (((s[2] - s[2].floor()) * czf).floor() as usize).min(cz - 1),
+            )
+        };
+        let cid = (ix * cy + iy) * cz + iz;
+        atom_cell[idx] = cid;
+        cell_counts[cid] += 1;
     }
 
-    for ix in 0..cx {
+    let mut cell_off = vec![0usize; n_cells + 1];
+    for c in 0..n_cells {
+        cell_off[c + 1] = cell_off[c] + cell_counts[c];
+    }
+    let mut write_pos = cell_off[..n_cells].to_vec();
+    let dummy = PackedAtom {
+        pos: [0.0; 3],
+        q: 0.0,
+        orig: 0,
+        mol_id: 0,
+        tmpl_id: 0,
+        type_id: 0,
+        is_heavy: false,
+        is_sel: false,
+    };
+    let mut packed = vec![dummy; n];
+    for (idx, &cid) in atom_cell.iter().enumerate() {
+        let wp = write_pos[cid];
+        write_pos[cid] = wp + 1;
+        packed[wp] = make_packed(idx);
+    }
+
+    let eval_slab = |ix: usize, local: &mut FramePairAccum| {
+        let nx_arr = [
+            if ix == 0 { cx - 1 } else { ix - 1 },
+            ix,
+            if ix + 1 == cx { 0 } else { ix + 1 },
+        ];
         for iy in 0..cy {
+            let ny_arr = [
+                if iy == 0 { cy - 1 } else { iy - 1 },
+                iy,
+                if iy + 1 == cy { 0 } else { iy + 1 },
+            ];
             for iz in 0..cz {
                 let cid = (ix * cy + iy) * cz + iz;
-                let list_a = &cells[cid];
-                if list_a.is_empty() {
+                let s_a = cell_off[cid];
+                let e_a = cell_off[cid + 1];
+                if s_a == e_a {
                     continue;
                 }
-                for dx_c in [-1isize, 0, 1] {
-                    let nx = ((ix as isize + dx_c).rem_euclid(cx as isize)) as usize;
-                    for dy_c in [-1isize, 0, 1] {
-                        let ny = ((iy as isize + dy_c).rem_euclid(cy as isize)) as usize;
-                        for dz_c in [-1isize, 0, 1] {
-                            let nz = ((iz as isize + dz_c).rem_euclid(cz as isize)) as usize;
+                let list_a = &packed[s_a..e_a];
+                let nz_arr = [
+                    if iz == 0 { cz - 1 } else { iz - 1 },
+                    iz,
+                    if iz + 1 == cz { 0 } else { iz + 1 },
+                ];
+                for &nx in &nx_arr {
+                    for &ny in &ny_arr {
+                        for &nz in &nz_arr {
                             let ncid = (nx * cy + ny) * cz + nz;
                             if ncid < cid {
                                 continue;
                             }
-                            let list_b = &cells[ncid];
-                            if list_b.is_empty() {
+                            let s_b = cell_off[ncid];
+                            let e_b = cell_off[ncid + 1];
+                            if s_b == e_b {
                                 continue;
                             }
                             if ncid == cid {
                                 for i in 0..list_a.len() {
-                                    let a = list_a[i];
-                                    let pa = positions[a];
-                                    for &b in &list_a[(i + 1)..] {
-                                        let pb = positions[b];
-                                        let d = mic_cell(
-                                            cell,
-                                            [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]],
-                                        );
-                                        let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                                    let a = &list_a[i];
+                                    let ap = a.pos;
+                                    for b in &list_a[(i + 1)..] {
+                                        let bp = b.pos;
+                                        let r2 = if is_ortho {
+                                            let mut dx = ap[0] - bp[0];
+                                            let mut dy = ap[1] - bp[1];
+                                            let mut dz = ap[2] - bp[2];
+                                            dx -= lx * (dx * inv_lx).round();
+                                            dy -= ly * (dy * inv_ly).round();
+                                            dz -= lz * (dz * inv_lz).round();
+                                            dx * dx + dy * dy + dz * dz
+                                        } else {
+                                            let d = mic_cell(
+                                                cell,
+                                                [ap[0] - bp[0], ap[1] - bp[1], ap[2] - bp[2]],
+                                            );
+                                            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                                        };
                                         if r2 < rmax2 {
-                                            if a < b {
-                                                f(a, b, r2.sqrt());
-                                            } else {
-                                                f(b, a, r2.sqrt());
-                                            }
+                                            record_pair(a, b, r2, ft_opt, params, local);
                                         }
                                     }
                                 }
                             } else {
-                                for &a in list_a {
-                                    let pa = positions[a];
-                                    for &b in list_b {
-                                        let pb = positions[b];
-                                        let d = mic_cell(
-                                            cell,
-                                            [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]],
-                                        );
-                                        let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                                let list_b = &packed[s_b..e_b];
+                                for a in list_a {
+                                    let ap = a.pos;
+                                    for b in list_b {
+                                        let bp = b.pos;
+                                        let r2 = if is_ortho {
+                                            let mut dx = ap[0] - bp[0];
+                                            let mut dy = ap[1] - bp[1];
+                                            let mut dz = ap[2] - bp[2];
+                                            dx -= lx * (dx * inv_lx).round();
+                                            dy -= ly * (dy * inv_ly).round();
+                                            dz -= lz * (dz * inv_lz).round();
+                                            dx * dx + dy * dy + dz * dz
+                                        } else {
+                                            let d = mic_cell(
+                                                cell,
+                                                [ap[0] - bp[0], ap[1] - bp[1], ap[2] - bp[2]],
+                                            );
+                                            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                                        };
                                         if r2 < rmax2 {
-                                            if a < b {
-                                                f(a, b, r2.sqrt());
-                                            } else {
-                                                f(b, a, r2.sqrt());
-                                            }
+                                            record_pair(a, b, r2, ft_opt, params, local);
                                         }
                                     }
                                 }
@@ -688,7 +1045,26 @@ fn for_each_pair_within<F: FnMut(usize, usize, f64)>(
                 }
             }
         }
+    };
+
+    if parallel_slabs {
+        let slab_accs: Vec<FramePairAccum> = (0..cx)
+            .into_par_iter()
+            .map(|ix| {
+                let mut local = FramePairAccum::new(n, n_mols, n_tmpls, params.rdf_bins);
+                eval_slab(ix, &mut local);
+                local
+            })
+            .collect();
+        for sa in &slab_accs {
+            acc.merge(sa);
+        }
+    } else {
+        for ix in 0..cx {
+            eval_slab(ix, &mut acc);
+        }
     }
+    acc
 }
 
 #[derive(Debug, Clone, Default)]
@@ -980,109 +1356,89 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // mol_id -> (template, prev_raw_com, cur_unwrapped_com, per-frame unwrapped positions indexed by msd_times slot)
     type MsdTrack = (String, [f64; 3], [f64; 3], Vec<[f64; 3]>);
     let mut msd_tracks: BTreeMap<u64, MsdTrack> = BTreeMap::new();
-    let mut msd_first_ver: Option<u64> = None;
 
     let last_lz = frames.last().unwrap().cell.diagonal[2];
     let dz = last_lz / (z_bins as f64);
 
-    for f in frames {
+    // Pre-populate per-version FrameTopology cache sequentially once before parallel frame analysis.
+    if let Some(ref top) = top_opt {
+        for f in frames {
+            let n = f.positions.len();
+            let cache_key = (f.topology_version, n);
+            ft_cache.entry(cache_key).or_insert_with(|| {
+                let resolved_blocks = version_blocks
+                    .get(&f.topology_version)
+                    .cloned()
+                    .filter(|blks| {
+                        let nat: usize = blks
+                            .iter()
+                            .map(|(nm, cnt)| top.templates.get(nm).map_or(0, |t| t.atoms.len()) * (*cnt))
+                            .sum();
+                        nat == n
+                    })
+                    .or_else(|| infer_evaporated_blocks(top, &base_blocks, n));
+                resolved_blocks.map(|blks| {
+                    FrameTopology::from_blocks(top, &blks, &sel_type_set, &sel_res_set)
+                })
+            });
+        }
+    }
+    let msd_first_ver: Option<u64> = frames.iter().find_map(|f| {
+        let key = (f.topology_version, f.positions.len());
+        ft_cache
+            .get(&key)
+            .and_then(|v| v.as_ref())
+            .map(|_| f.topology_version)
+    });
+
+    let eval_params = PairEvalParams {
+        pair_cutoff,
+        ie_cutoff,
+        rdf_rmax,
+        dr,
+        rdf_bins,
+        ie_beta,
+        ie_coul_shift,
+        ie_inv_rc6: ie_cutoff.powi(-6),
+    };
+
+    struct PerFrameOut {
+        frame_z_prof: Vec<f64>,
+        z_by_tmpl: Vec<Vec<f64>>,
+        z_stats_by_tmpl: Vec<(f64, f64, u64, [u64; 3])>,
+        num_density: Option<f64>,
+        mass_density: Option<f64>,
+        fvr_tup: Option<(u64, f64, f64, f64, f64)>,
+        frame_orient: Vec<(u64, u64, u64, f64, u64)>,
+        pair_acc: FramePairAccum,
+        raw_coms: Option<Vec<[f64; 3]>>,
+    }
+
+    let parallel_slabs = frames.len() < 4;
+    let process_frame = |f: &dynamol_io::traj::TrajFrame| -> PerFrameOut {
         let [lx, ly, lz] = f.cell.diagonal;
         let vol = lx * ly * lz;
         let n = f.positions.len();
-        if vol > 0.0 && n > 0 {
-            all_rdf_norm_sum += (n as f64) * ((n as f64) / vol);
-        }
         let slab_vol = lx * ly * (lz / (z_bins as f64));
+        let ft_opt: Option<&FrameTopology> = ft_cache
+            .get(&(f.topology_version, n))
+            .and_then(|v| v.as_ref());
 
-        // Resolve per-frame topology (supports M4 multi-version evaporation trajectories!)
-        let cache_key = (f.topology_version, n);
-        if let Some(ref top) = top_opt
-            && !ft_cache.contains_key(&cache_key)
-        {
-            let resolved_blocks = version_blocks
-                .get(&f.topology_version)
-                .cloned()
-                .filter(|blks| {
-                    let nat: usize = blks
-                        .iter()
-                        .map(|(nm, cnt)| top.templates.get(nm).map_or(0, |t| t.atoms.len()) * (*cnt))
-                        .sum();
-                    nat == n
-                })
-                .or_else(|| infer_evaporated_blocks(top, &base_blocks, n));
-            let ft_val = resolved_blocks.map(|blks| {
-                FrameTopology::from_blocks(top, &blks, &sel_type_set, &sel_res_set)
-            });
-            ft_cache.insert(cache_key, ft_val);
-        }
-        let ft_opt: Option<&FrameTopology> = ft_cache.get(&cache_key).and_then(|v| v.as_ref());
-        let has_tmpl = ft_opt.is_some();
-        if let Some(ft) = ft_opt {
-            tmpl_frames += 1;
-            let n_sel_f = ft.total_sel_atoms as f64;
-            if n_sel_f > 0.0 {
-                sel_all_norm_sum += n_sel_f * (n_sel_f / vol);
-            }
-            let tnames: Vec<&String> = ft.sel_counts_by_tmpl.keys().collect();
-            for i_t in 0..tnames.len() {
-                for j_t in i_t..tnames.len() {
-                    let a = tnames[i_t];
-                    let b = tnames[j_t];
-                    let na = *ft.sel_counts_by_tmpl.get(a).unwrap_or(&0) as f64;
-                    let nb = *ft.sel_counts_by_tmpl.get(b).unwrap_or(&0) as f64;
-                    if na > 0.0 && nb > 0.0 {
-                        let pkey = ordered_pair_key(a, b);
-                        *sel_pair_norm_sum.entry(pkey).or_insert(0.0) += na * (nb / vol);
-                    }
-                }
-            }
-            let mnames: Vec<&String> = ft.mol_counts_by_tmpl.keys().collect();
-            for i_m in 0..mnames.len() {
-                for j_m in i_m..mnames.len() {
-                    let a = mnames[i_m];
-                    let b = mnames[j_m];
-                    let ma = *ft.mol_counts_by_tmpl.get(a).unwrap_or(&0);
-                    let mb = *ft.mol_counts_by_tmpl.get(b).unwrap_or(&0);
-                    if ma > 0 && mb > 0 {
-                        let pkey = ordered_pair_key(a, b);
-                        *ie_min_mol_sum.entry(pkey).or_insert(0.0) += ma.min(mb) as f64;
-                    }
-                }
-            }
-        }
-
-        let mut frame_inter: BTreeMap<String, u64> = BTreeMap::new();
-        let mut frame_ie: BTreeMap<String, (f64, f64)> = BTreeMap::new();
         let mut frame_z_prof = vec![0.0f64; z_bins];
-        if vol > 0.0 {
-            num_density_series.push((n as f64) / vol);
-            if let Some(ft) = ft_opt {
-                let tot_mass_amu: f64 = ft.mol_spans.iter().map(|sp| sp.total_mass).sum();
-                mass_density_series.push((tot_mass_amu / vol) * 1.660_539_066_60e-3);
-            }
-        }
-        let mut atom_hetero_hit = if has_tmpl { vec![false; n] } else { Vec::new() };
-        let mut mol_hetero_hit = match ft_opt {
-            Some(ft) => vec![false; ft.mol_spans.len()],
-            None => Vec::new(),
-        };
+        let n_tmpls = ft_opt.map_or(0, |ft| ft.n_tmpls);
+        let mut z_tmpl = vec![vec![0.0f64; z_bins]; n_tmpls];
+        let mut z_stats = vec![(0.0, 0.0, 0u64, [0u64; 3]); n_tmpls];
 
         for (idx, p) in f.positions.iter().enumerate() {
             let z_wrap = p[2].rem_euclid(lz);
             let zb = ((z_wrap / lz) * (z_bins as f64))
                 .floor()
                 .clamp(0.0, (z_bins - 1) as f64) as usize;
-            z_counts[zb] += 1.0 / slab_vol;
             frame_z_prof[zb] += 1.0 / slab_vol;
             if let Some(ft) = ft_opt {
-                let tname = &ft.atom_templates[idx];
-                let entry = z_by_tmpl
-                    .entry(tname.clone())
-                    .or_insert_with(|| vec![0.0f64; z_bins]);
-                entry[zb] += 1.0 / slab_vol;
-                let st = z_stats_by_tmpl
-                    .entry(tname.clone())
-                    .or_insert((0.0, 0.0, 0, [0; 3]));
+                let tid = ft.atom_tmpl_id[idx];
+                z_tmpl[tid][zb] += 1.0 / slab_vol;
+                let st = &mut z_stats[tid];
                 st.0 += z_wrap;
                 st.1 += z_wrap * z_wrap;
                 st.2 += 1;
@@ -1097,91 +1453,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
-        for_each_pair_within(&f.positions, f.cell, pair_cutoff, |a, b, r| {
-            if r < 0.40 {
-                close_contacts_04nm += 1;
-                if let Some(ft) = ft_opt
-                    && ft.atom_templates[a] != ft.atom_templates[b]
-                {
-                    let key = ordered_pair_key(&ft.atom_templates[a], &ft.atom_templates[b]);
-                    *inter_contacts.entry(key.clone()).or_insert(0) += 1;
-                    *frame_inter.entry(key).or_insert(0) += 1;
-                    if ft.atom_is_heavy[a] && ft.atom_is_heavy[b] {
-                        atom_hetero_hit[a] = true;
-                        atom_hetero_hit[b] = true;
-                        mol_hetero_hit[ft.atom_mol_id[a]] = true;
-                        mol_hetero_hit[ft.atom_mol_id[b]] = true;
-                    }
-                }
-            }
-            if let Some(ft) = ft_opt
-                && r < ie_cutoff
-                && r > 1e-6
-                && ft.atom_mol_id[a] != ft.atom_mol_id[b]
-            {
-                let key = ordered_pair_key(&ft.atom_templates[a], &ft.atom_templates[b]);
-                let sig = if ft.comb_rule == 3 {
-                    (ft.atom_sigmas[a] * ft.atom_sigmas[b]).sqrt()
-                } else {
-                    0.5 * (ft.atom_sigmas[a] + ft.atom_sigmas[b])
-                };
-                let eps = (ft.atom_epsilons[a] * ft.atom_epsilons[b]).sqrt();
-                let mut e_lj = 0.0;
-                if eps > 0.0 && sig > 0.0 {
-                    let sr = sig / r;
-                    let sr6 = sr.powi(6);
-                    let src = sig / ie_cutoff;
-                    let src6 = src.powi(6);
-                    e_lj = 4.0 * eps * (sr6 * (sr6 - 1.0) - src6 * (src6 - 1.0));
-                }
-                let qq = K_FELEC * ft.atom_charges[a] * ft.atom_charges[b];
-                let e_coul = if qq != 0.0 {
-                    qq * (erfc_f64(ie_beta * r) / r - ie_coul_shift)
-                } else {
-                    0.0
-                };
-                let entry = ie_acc.entry(key.clone()).or_insert((0.0, 0.0));
-                entry.0 += e_lj;
-                entry.1 += e_coul;
-                let fe = frame_ie.entry(key).or_insert((0.0, 0.0));
-                fe.0 += e_lj;
-                fe.1 += e_coul;
-            }
-            if r < rdf_rmax {
-                let bin = ((r / dr).floor() as usize).min(rdf_bins - 1);
-                rdf_counts[bin] += 2.0;
-                if let Some(ft) = ft_opt
-                    && ft.atom_is_selected[a]
-                    && ft.atom_is_selected[b]
-                    && ft.atom_mol_id[a] != ft.atom_mol_id[b]
-                {
-                    sel_rdf_all[bin] += 2.0;
-                    let key = ordered_pair_key(&ft.atom_templates[a], &ft.atom_templates[b]);
-                    let w = if ft.atom_templates[a] == ft.atom_templates[b] {
-                        2.0
-                    } else {
-                        1.0
-                    };
-                    sel_rdf_pairs
-                        .entry(key)
-                        .or_insert_with(|| vec![0.0f64; rdf_bins])[bin] += w;
-                }
-            }
-        });
+        let num_density = (vol > 0.0).then_some((n as f64) / vol);
+        let mass_density = if vol > 0.0 {
+            ft_opt.map(|ft| {
+                let tot_mass_amu: f64 = ft.mol_spans.iter().map(|sp| sp.total_mass).sum();
+                (tot_mass_amu / vol) * 1.660_539_066_60e-3
+            })
+        } else {
+            None
+        };
 
-        let mut frame_orient: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
-        let mut frame_atom_iface = serde_json::Map::new();
-        let mut frame_atom_bulk = serde_json::Map::new();
-        let mut frame_mol_iface = serde_json::Map::new();
-        let mut frame_mol_bulk = serde_json::Map::new();
-        let mut frame_partner_share = serde_json::Map::new();
-        let mut frame_mol_counts = serde_json::Map::new();
-        let mut frame_fvr = None;
+        let pair_acc = compute_frame_pairs(&f.positions, f.cell, ft_opt, &eval_params, parallel_slabs);
 
+        let mut frame_orient = vec![(0u64, 0u64, 0u64, 0.0f64, 0u64); n_tmpls];
+        let mut fvr_tup = None;
+        let mut raw_coms = None;
         if let Some(ft) = ft_opt {
-            for (tname, &mc) in &ft.mol_counts_by_tmpl {
-                frame_mol_counts.insert(tname.clone(), json!(mc));
-            }
             let (bvol, fvol, fvr_val) = compute_fvr_frame(
                 &f.positions,
                 &ft.atom_vdw_radii,
@@ -1189,84 +1476,227 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 fvr_spacing,
                 fvr_probe_nm,
             );
-            fvr_records.push((f.step, f.time_ps, bvol, fvol, fvr_val));
-            frame_fvr = Some(fvr_val);
+            fvr_tup = Some((f.step, f.time_ps, bvol, fvol, fvr_val));
 
             for &midx in &ft.orient_spans {
                 let sp = &ft.mol_spans[midx];
                 let cos_t = mol_plane_normal_cos_theta(&f.positions, sp, f.cell);
                 let angle_deg = cos_t.acos().to_degrees();
-                let oa = orient_acc
-                    .entry(sp.template.clone())
-                    .or_insert((0, 0, 0, 0.0, 0));
-                let fo = frame_orient
-                    .entry(sp.template.clone())
-                    .or_insert((0, 0, 0, 0.0, 0));
+                let fo = &mut frame_orient[ft.mol_tmpl_id[midx]];
                 if angle_deg <= 30.0 {
-                    oa.0 += 1;
                     fo.0 += 1;
                 } else if angle_deg < 60.0 {
-                    oa.1 += 1;
                     fo.1 += 1;
                 } else {
-                    oa.2 += 1;
                     fo.2 += 1;
                 }
-                oa.3 += cos_t * cos_t;
-                oa.4 += 1;
                 fo.3 += cos_t * cos_t;
                 fo.4 += 1;
             }
-            for (tname, &(ff, tf, ef, sc2, cnt)) in &frame_orient {
-                if cnt > 0 {
-                    let cf = cnt as f64;
-                    let p2 = 0.5 * (3.0 * (sc2 / cf) - 1.0);
+
+            let has_mids = version_mol_ids
+                .get(&f.topology_version)
+                .is_some_and(|ids| ids.len() == ft.mol_spans.len())
+                || msd_first_ver == Some(f.topology_version);
+            if has_mids {
+                raw_coms = Some(
+                    ft.mol_spans
+                        .iter()
+                        .map(|sp| mol_com_mic(&f.positions, sp, f.cell))
+                        .collect(),
+                );
+            }
+        }
+
+        PerFrameOut {
+            frame_z_prof,
+            z_by_tmpl: z_tmpl,
+            z_stats_by_tmpl: z_stats,
+            num_density,
+            mass_density,
+            fvr_tup,
+            frame_orient,
+            pair_acc,
+            raw_coms,
+        }
+    };
+
+    let per_frames: Vec<PerFrameOut> = if frames.len() >= 4 {
+        frames.par_iter().map(process_frame).collect()
+    } else {
+        frames.iter().map(process_frame).collect()
+    };
+
+    for (f, pf) in frames.iter().zip(per_frames) {
+        let [lx, ly, lz] = f.cell.diagonal;
+        let vol = lx * ly * lz;
+        let n = f.positions.len();
+        if vol > 0.0 && n > 0 {
+            all_rdf_norm_sum += (n as f64) * ((n as f64) / vol);
+        }
+        let ft_opt: Option<&FrameTopology> = ft_cache
+            .get(&(f.topology_version, n))
+            .and_then(|v| v.as_ref());
+        let has_tmpl = ft_opt.is_some();
+
+        for (dst, &src) in z_counts.iter_mut().zip(&pf.frame_z_prof) {
+            *dst += src;
+        }
+        if let Some(nr) = pf.num_density {
+            num_density_series.push(nr);
+        }
+        if let Some(mr) = pf.mass_density {
+            mass_density_series.push(mr);
+        }
+        close_contacts_04nm += pf.pair_acc.close_contacts_04nm;
+        for (dst, &src) in rdf_counts.iter_mut().zip(&pf.pair_acc.rdf_counts) {
+            *dst += src;
+        }
+        for (dst, &src) in sel_rdf_all.iter_mut().zip(&pf.pair_acc.sel_rdf_all) {
+            *dst += src;
+        }
+
+        let mut frame_inter: BTreeMap<String, u64> = BTreeMap::new();
+        let mut frame_atom_iface = serde_json::Map::new();
+        let mut frame_atom_bulk = serde_json::Map::new();
+        let mut frame_mol_iface = serde_json::Map::new();
+        let mut frame_mol_bulk = serde_json::Map::new();
+        let mut frame_partner_share = serde_json::Map::new();
+        let mut frame_mol_counts = serde_json::Map::new();
+        let mut frame_fvr = None;
+        let mut fo_json = serde_json::Map::new();
+        let mut p2_json = serde_json::Map::new();
+
+        if let Some(ft) = ft_opt {
+            tmpl_frames += 1;
+            let n_sel_f = ft.total_sel_atoms as f64;
+            if n_sel_f > 0.0 {
+                sel_all_norm_sum += n_sel_f * (n_sel_f / vol);
+            }
+
+            for ti in 0..ft.n_tmpls {
+                let tname = &ft.tmpl_names[ti];
+                let zb_dst = z_by_tmpl
+                    .entry(tname.clone())
+                    .or_insert_with(|| vec![0.0f64; z_bins]);
+                for (d, &s) in zb_dst.iter_mut().zip(&pf.z_by_tmpl[ti]) {
+                    *d += s;
+                }
+                let st_src = pf.z_stats_by_tmpl[ti];
+                let st_dst = z_stats_by_tmpl
+                    .entry(tname.clone())
+                    .or_insert((0.0, 0.0, 0, [0; 3]));
+                st_dst.0 += st_src.0;
+                st_dst.1 += st_src.1;
+                st_dst.2 += st_src.2;
+                st_dst.3[0] += st_src.3[0];
+                st_dst.3[1] += st_src.3[1];
+                st_dst.3[2] += st_src.3[2];
+
+                let fo = pf.frame_orient[ti];
+                if fo.4 > 0 {
+                    let oa = orient_acc
+                        .entry(tname.clone())
+                        .or_insert((0, 0, 0, 0.0, 0));
+                    oa.0 += fo.0;
+                    oa.1 += fo.1;
+                    oa.2 += fo.2;
+                    oa.3 += fo.3;
+                    oa.4 += fo.4;
+                    let cf = fo.4 as f64;
+                    let ff_frac = (fo.0 as f64) / cf;
+                    let tf_frac = (fo.1 as f64) / cf;
+                    let ef_frac = (fo.2 as f64) / cf;
+                    let p2 = 0.5 * (3.0 * (fo.3 / cf) - 1.0);
                     orient_series
                         .entry(tname.clone())
                         .or_default()
-                        .push(((ff as f64) / cf, (tf as f64) / cf, (ef as f64) / cf, p2));
+                        .push((ff_frac, tf_frac, ef_frac, p2));
+                    fo_json.insert(tname.clone(), json!(ff_frac));
+                    p2_json.insert(tname.clone(), json!(p2));
                 }
-            }
-            let mnames: Vec<&String> = ft.mol_counts_by_tmpl.keys().collect();
-            for i_m in 0..mnames.len() {
-                for j_m in i_m..mnames.len() {
-                    let a = mnames[i_m];
-                    let b = mnames[j_m];
-                    let ma = *ft.mol_counts_by_tmpl.get(a).unwrap_or(&0);
-                    let mb = *ft.mol_counts_by_tmpl.get(b).unwrap_or(&0);
+
+                for tj in ti..ft.n_tmpls {
+                    let p_idx = ti * ft.n_tmpls + tj;
+                    let pkey = &ft.pair_keys[p_idx];
+                    let a_nm = &ft.tmpl_names[ti];
+                    let b_nm = &ft.tmpl_names[tj];
+
+                    let na = *ft.sel_counts_by_tmpl.get(a_nm).unwrap_or(&0) as f64;
+                    let nb = *ft.sel_counts_by_tmpl.get(b_nm).unwrap_or(&0) as f64;
+                    if na > 0.0 && nb > 0.0 {
+                        *sel_pair_norm_sum.entry(pkey.clone()).or_insert(0.0) += na * (nb / vol);
+                    }
+                    let ma = *ft.mol_counts_by_tmpl.get(a_nm).unwrap_or(&0);
+                    let mb = *ft.mol_counts_by_tmpl.get(b_nm).unwrap_or(&0);
                     if ma > 0 && mb > 0 {
-                        let pkey = ordered_pair_key(a, b);
-                        let (elj, ec) = frame_ie.get(&pkey).copied().unwrap_or((0.0, 0.0));
+                        *ie_min_mol_sum.entry(pkey.clone()).or_insert(0.0) += ma.min(mb) as f64;
+                    }
+
+                    let ic = pf.pair_acc.inter_contacts[p_idx];
+                    if ic > 0 {
+                        *inter_contacts.entry(pkey.clone()).or_insert(0) += ic;
+                        frame_inter.insert(pkey.clone(), ic);
+                    }
+
+                    let elj = pf.pair_acc.ie_lj[p_idx];
+                    let ec = pf.pair_acc.ie_coul[p_idx];
+                    if elj != 0.0 || ec != 0.0 {
+                        let entry = ie_acc.entry(pkey.clone()).or_insert((0.0, 0.0));
+                        entry.0 += elj;
+                        entry.1 += ec;
+                    }
+                    if ma > 0 && mb > 0 {
                         let etot = elj + ec;
                         let epm = etot / (ma.min(mb) as f64);
-                        ie_series.entry(pkey).or_default().push((elj, ec, etot, epm));
+                        ie_series
+                            .entry(pkey.clone())
+                            .or_default()
+                            .push((elj, ec, etot, epm));
+                    }
+
+                    let rdf_slice =
+                        &pf.pair_acc.sel_rdf_pairs[p_idx * rdf_bins..(p_idx + 1) * rdf_bins];
+                    if rdf_slice.iter().any(|&v| v > 0.0) {
+                        let dst = sel_rdf_pairs
+                            .entry(pkey.clone())
+                            .or_insert_with(|| vec![0.0f64; rdf_bins]);
+                        for (d, &s) in dst.iter_mut().zip(rdf_slice) {
+                            *d += s;
+                        }
                     }
                 }
             }
 
-            let mut heavy_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
-            for (idx, &hit) in atom_hetero_hit.iter().enumerate() {
+            for (tname, &mc) in &ft.mol_counts_by_tmpl {
+                frame_mol_counts.insert(tname.clone(), json!(mc));
+            }
+            if let Some(ftup) = pf.fvr_tup {
+                fvr_records.push(ftup);
+                frame_fvr = Some(ftup.4);
+            }
+
+            let mut heavy_hit_by_tmpl = vec![0usize; ft.n_tmpls];
+            for (idx, &hit) in pf.pair_acc.atom_hetero_hit.iter().enumerate() {
                 if hit {
-                    *heavy_hit_by_tmpl
-                        .entry(ft.atom_templates[idx].clone())
-                        .or_insert(0) += 1;
+                    heavy_hit_by_tmpl[ft.atom_tmpl_id[idx]] += 1;
                 }
             }
-            let mut mol_hit_by_tmpl: BTreeMap<String, usize> = BTreeMap::new();
-            for (midx, sp) in ft.mol_spans.iter().enumerate() {
-                if mol_hetero_hit[midx] {
-                    *mol_hit_by_tmpl.entry(sp.template.clone()).or_insert(0) += 1;
+            let mut mol_hit_by_tmpl = vec![0usize; ft.n_tmpls];
+            for (midx, &hit) in pf.pair_acc.mol_hetero_hit.iter().enumerate() {
+                if hit {
+                    mol_hit_by_tmpl[ft.mol_tmpl_id[midx]] += 1;
                 }
             }
             for (tname, &h_tot) in &ft.heavy_counts_by_tmpl {
-                let h_hit = *heavy_hit_by_tmpl.get(tname).unwrap_or(&0);
-                let frac = (h_hit as f64) / (h_tot.max(1) as f64);
+                let ti = ft.tmpl_names.binary_search(tname).unwrap();
+                let frac = (heavy_hit_by_tmpl[ti] as f64) / (h_tot.max(1) as f64);
                 frame_atom_iface.insert(tname.clone(), json!(frac));
                 frame_atom_bulk.insert(tname.clone(), json!(1.0 - frac));
             }
             for (tname, &m_tot) in &ft.mol_counts_by_tmpl {
-                let m_hit = *mol_hit_by_tmpl.get(tname).unwrap_or(&0);
-                let frac = (m_hit as f64) / (m_tot.max(1) as f64);
+                let ti = ft.tmpl_names.binary_search(tname).unwrap();
+                let frac = (mol_hit_by_tmpl[ti] as f64) / (m_tot.max(1) as f64);
                 frame_mol_iface.insert(tname.clone(), json!(frac));
                 frame_mol_bulk.insert(tname.clone(), json!(1.0 - frac));
             }
@@ -1291,23 +1721,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 frame_partner_share.insert(tname.clone(), json!(pm));
             }
 
-            let first_v = *msd_first_ver.get_or_insert(f.topology_version);
-            let frame_mol_ids: Option<Vec<u64>> = version_mol_ids
-                .get(&f.topology_version)
-                .filter(|ids| ids.len() == ft.mol_spans.len())
-                .cloned()
-                .or_else(|| {
-                    (f.topology_version == first_v).then(|| (0..ft.mol_spans.len() as u64).collect())
-                });
-            if let Some(mids) = frame_mol_ids {
-                let raw_coms: Vec<[f64; 3]> = ft
-                    .mol_spans
-                    .iter()
-                    .map(|sp| mol_com_mic(&f.positions, sp, f.cell))
-                    .collect();
+            if let Some(raw_coms) = pf.raw_coms {
+                let frame_mol_ids: Vec<u64> = version_mol_ids
+                    .get(&f.topology_version)
+                    .filter(|ids| ids.len() == ft.mol_spans.len())
+                    .cloned()
+                    .unwrap_or_else(|| (0..ft.mol_spans.len() as u64).collect());
                 let is_first_msd_frame = msd_times.is_empty();
                 msd_times.push(f.time_ps);
-                for (m_i, &mid) in mids.iter().enumerate() {
+                for (m_i, &mid) in frame_mol_ids.iter().enumerate() {
                     let r_cur = raw_coms[m_i];
                     if is_first_msd_frame {
                         msd_tracks.insert(
@@ -1338,18 +1760,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
-        z_frame_profiles.push(frame_z_prof);
-        let mut fo_json = serde_json::Map::new();
-        let mut p2_json = serde_json::Map::new();
-        for (tname, &(face_cnt, _, _, sum_c2, cnt)) in &frame_orient {
-            if cnt > 0 {
-                fo_json.insert(tname.clone(), json!((face_cnt as f64) / (cnt as f64)));
-                p2_json.insert(
-                    tname.clone(),
-                    json!(0.5 * (3.0 * (sum_c2 / (cnt as f64)) - 1.0)),
-                );
-            }
-        }
+        z_frame_profiles.push(pf.frame_z_prof);
         let frame_mass_rho = if has_tmpl && vol > 0.0 {
             mass_density_series.last().copied()
         } else {
@@ -2203,5 +2614,198 @@ mod tests {
         let eq = BlockStats::from_series(&data, Some(5), 0.2);
         assert_eq!(eq.n_samples, 12);
         assert!((eq.mean - 9.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fast_parallel_cell_list_matches_naive_reference_on_ortho_and_triclinic() {
+        use super::{
+            FrameTopology, K_FELEC, PairEvalParams, compute_frame_pairs, compute_fvr_frame,
+            mic_cell,
+        };
+        use dynamol_core::Cell;
+        use dynamol_cpu::spme::erfc_f64;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let top_src = "\
+[ defaults ]
+1 2 yes 0.5 0.8333333
+[ atomtypes ]
+CA   6 12.011 0.0 A 0.340 0.360
+HA   1  1.008 0.0 A 0.260 0.060
+[ nonbond_params ]
+CA CA 1 0.0020 0.0000030
+[ moleculetype ]
+MolA 1
+[ atoms ]
+1 CA 1 MLA C1 1  0.15 12.011
+2 HA 1 MLA H1 1 -0.15  1.008
+[ moleculetype ]
+MolB 1
+[ atoms ]
+1 CA 1 MLB C2 1 -0.20 12.011
+2 HA 1 MLB H2 1  0.20  1.008
+[ system ]
+Mix
+[ molecules ]
+MolA 120
+MolB 120
+";
+        let tmp_top = std::env::temp_dir().join(format!(
+            "dynamol-analyze-test-{}.top",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_top, top_src).unwrap();
+        let top = dynamol_io::top::read_top(&tmp_top).unwrap();
+        let _ = std::fs::remove_file(&tmp_top);
+        let blocks = vec![("MolA".to_string(), 120usize), ("MolB".to_string(), 120usize)];
+        let sel_types = BTreeSet::from(["ca".to_string()]);
+        let sel_res = BTreeSet::new();
+        let ft = FrameTopology::from_blocks(&top, &blocks, &sel_types, &sel_res);
+        let n = ft.atom_charges.len();
+        assert_eq!(n, 480);
+
+        let params = PairEvalParams {
+            pair_cutoff: 1.0,
+            ie_cutoff: 1.0,
+            rdf_rmax: 1.0,
+            dr: 0.02,
+            rdf_bins: 50,
+            ie_beta: 3.1234,
+            ie_coul_shift: erfc_f64(3.1234 * 1.0) / 1.0,
+            ie_inv_rc6: 1.0_f64.powi(-6),
+        };
+
+        let cells = [
+            Cell {
+                diagonal: [3.6, 3.8, 4.0],
+                tilt: [0.0, 0.0, 0.0],
+            },
+            Cell {
+                diagonal: [3.8, 3.7, 4.1],
+                tilt: [0.55, 0.35, -0.40],
+            },
+        ];
+
+        for &cell in &cells {
+            let mut pos = Vec::with_capacity(n);
+            let mut seed = 0x1234_5678_9abc_def0u64;
+            let mut next_u = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+            };
+            for _ in 0..n {
+                let f = [next_u(), next_u(), next_u()];
+                pos.push(cell.cartesian(f));
+            }
+
+            // Naive O(N^2) reference matching original pre-refactor logic
+            let mut ref_close = 0u64;
+            let mut ref_rdf = vec![0.0f64; params.rdf_bins];
+            let mut ref_sel_all = vec![0.0f64; params.rdf_bins];
+            let mut ref_sel_pairs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            let mut ref_inter: BTreeMap<String, u64> = BTreeMap::new();
+            let mut ref_ie: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+            let mut ref_atom_hit = vec![false; n];
+            let mut ref_mol_hit = vec![false; ft.mol_spans.len()];
+            for a in 0..n {
+                for b in (a + 1)..n {
+                    let d = mic_cell(
+                        cell,
+                        [
+                            pos[a][0] - pos[b][0],
+                            pos[a][1] - pos[b][1],
+                            pos[a][2] - pos[b][2],
+                        ],
+                    );
+                    let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                    if r2 >= params.pair_cutoff * params.pair_cutoff {
+                        continue;
+                    }
+                    let r = r2.sqrt();
+                    let ka = &ft.atom_templates[a];
+                    let kb = &ft.atom_templates[b];
+                    let pkey = if ka <= kb {
+                        format!("{ka}--{kb}")
+                    } else {
+                        format!("{kb}--{ka}")
+                    };
+                    if r < 0.40 {
+                        ref_close += 1;
+                        if ka != kb {
+                            *ref_inter.entry(pkey.clone()).or_insert(0) += 1;
+                            if ft.atom_is_heavy[a] && ft.atom_is_heavy[b] {
+                                ref_atom_hit[a] = true;
+                                ref_atom_hit[b] = true;
+                                ref_mol_hit[ft.atom_mol_id[a]] = true;
+                                ref_mol_hit[ft.atom_mol_id[b]] = true;
+                            }
+                        }
+                    }
+                    if r < params.ie_cutoff && r > 1e-6 && ft.atom_mol_id[a] != ft.atom_mol_id[b] {
+                        let t_idx = ft.atom_type_id[a] * ft.n_types + ft.atom_type_id[b];
+                        let c6 = ft.pair_c6[t_idx];
+                        let c12 = ft.pair_c12[t_idx];
+                        let inv_r2 = 1.0 / r2;
+                        let inv_r6 = inv_r2 * inv_r2 * inv_r2;
+                        let e_lj = (c12 * inv_r6 - c6) * inv_r6
+                            - (c12 * params.ie_inv_rc6 - c6) * params.ie_inv_rc6;
+                        let qq = K_FELEC * ft.atom_charges[a] * ft.atom_charges[b];
+                        let e_coul = if qq != 0.0 {
+                            qq * (erfc_f64(params.ie_beta * r) / r - params.ie_coul_shift)
+                        } else {
+                            0.0
+                        };
+                        let ent = ref_ie.entry(pkey.clone()).or_insert((0.0, 0.0));
+                        ent.0 += e_lj;
+                        ent.1 += e_coul;
+                    }
+                    if r < params.rdf_rmax {
+                        let bin = ((r / params.dr).floor() as usize).min(params.rdf_bins - 1);
+                        ref_rdf[bin] += 2.0;
+                        if ft.atom_is_selected[a]
+                            && ft.atom_is_selected[b]
+                            && ft.atom_mol_id[a] != ft.atom_mol_id[b]
+                        {
+                            ref_sel_all[bin] += 2.0;
+                            let w = if ka == kb { 2.0 } else { 1.0 };
+                            ref_sel_pairs
+                                .entry(pkey)
+                                .or_insert_with(|| vec![0.0; params.rdf_bins])[bin] += w;
+                        }
+                    }
+                }
+            }
+
+            for parallel_slabs in [false, true] {
+                let fast = compute_frame_pairs(&pos, cell, Some(&ft), &params, parallel_slabs);
+                assert_eq!(fast.close_contacts_04nm, ref_close);
+                assert_eq!(fast.rdf_counts, ref_rdf);
+                assert_eq!(fast.sel_rdf_all, ref_sel_all);
+                assert_eq!(fast.atom_hetero_hit, ref_atom_hit);
+                assert_eq!(fast.mol_hetero_hit, ref_mol_hit);
+                for ti in 0..ft.n_tmpls {
+                    for tj in ti..ft.n_tmpls {
+                        let p_idx = ti * ft.n_tmpls + tj;
+                        let pkey = &ft.pair_keys[p_idx];
+                        assert_eq!(
+                            fast.inter_contacts[p_idx],
+                            *ref_inter.get(pkey).unwrap_or(&0)
+                        );
+                        let (rlj, rc) = ref_ie.get(pkey).copied().unwrap_or((0.0, 0.0));
+                        assert!((fast.ie_lj[p_idx] - rlj).abs() < 1e-12 * rlj.abs().max(1.0));
+                        assert!((fast.ie_coul[p_idx] - rc).abs() < 1e-12 * rc.abs().max(1.0));
+                        let fast_bins =
+                            &fast.sel_rdf_pairs[p_idx * params.rdf_bins..(p_idx + 1) * params.rdf_bins];
+                        if let Some(rbins) = ref_sel_pairs.get(pkey) {
+                            assert_eq!(fast_bins, rbins.as_slice());
+                        } else {
+                            assert!(fast_bins.iter().all(|&v| v == 0.0));
+                        }
+                    }
+                }
+            }
+            let (_, _, fvr) = compute_fvr_frame(&pos, &ft.atom_vdw_radii, cell, 0.1, 0.0);
+            assert!(fvr > 0.0 && fvr < 1.0);
+        }
     }
 }

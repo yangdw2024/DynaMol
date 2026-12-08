@@ -22,3 +22,4 @@ dynamol-core = { path = "../dynamol-core" }
 dynamol-cpu = { path = "../dynamol-cpu" }
 dynamol-oracle = { path = "../dynamol-oracle" }
 dynamol-cuda = { path = "../dynamol-cuda", optional = true }
+rayon = "1"

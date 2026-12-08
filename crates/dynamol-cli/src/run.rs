@@ -52,14 +52,38 @@ struct GpuRunStats {
     evap_d2h_skipped: u64,
 }
 
-fn build_full_topology(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConstraintMode {
+    None,
+    HBonds,
+    AllBonds,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TopologyBuildOptions {
+    pub constraint_mode: ConstraintMode,
+    pub hmr_factor: Option<f64>,
+}
+
+impl Default for TopologyBuildOptions {
+    fn default() -> Self {
+        Self {
+            constraint_mode: ConstraintMode::None,
+            hmr_factor: None,
+        }
+    }
+}
+
+pub(crate) fn build_full_topology_with_options(
     model: &dynamol_io::Model,
     wall_type_name: Option<&str>,
     ref_positions: &[[f64; 3]],
+    opts: TopologyBuildOptions,
 ) -> Result<FullTopology, String> {
     let n = model.gro.atoms.len();
     let mut type_index = BTreeMap::<String, usize>::new();
     let mut atom_types = Vec::<AtomType>::new();
+    let mut raw_types = Vec::<&dynamol_io::top::AtomType>::new();
     for (name, at) in &model.top.atom_types {
         let idx = atom_types.len();
         type_index.insert(name.clone(), idx);
@@ -67,6 +91,35 @@ fn build_full_topology(
             sigma: at.sigma,
             epsilon: at.epsilon,
         });
+        raw_types.push(at);
+    }
+    let nt = atom_types.len();
+    let comb_rule = model.top.defaults.comb_rule;
+    let mut lj_pair_matrix = vec![[0.0f64; 2]; nt * nt];
+    for ti in 0..nt {
+        let ai = raw_types[ti];
+        for tj in 0..nt {
+            let aj = raw_types[tj];
+            let (c6, c12) = if comb_rule == 1 {
+                ((ai.c6 * aj.c6).sqrt(), (ai.c12 * aj.c12).sqrt())
+            } else {
+                let sig = if comb_rule == 3 {
+                    (ai.sigma * aj.sigma).sqrt()
+                } else {
+                    0.5 * (ai.sigma + aj.sigma)
+                };
+                let eps = (ai.epsilon * aj.epsilon).sqrt();
+                (4.0 * eps * sig.powi(6), 4.0 * eps * sig.powi(12))
+            };
+            lj_pair_matrix[ti * nt + tj] = [c6, c12];
+        }
+    }
+    for nb in &model.top.nonbond_params {
+        if let (Some(&ti), Some(&tj)) = (type_index.get(&nb.types[0]), type_index.get(&nb.types[1]))
+        {
+            lj_pair_matrix[ti * nt + tj] = [nb.c6, nb.c12];
+            lj_pair_matrix[tj * nt + ti] = [nb.c6, nb.c12];
+        }
     }
     let wall_at = wall_type_name
         .and_then(|w| model.top.atom_types.get(w))
@@ -78,6 +131,7 @@ fn build_full_topology(
     let mut exclusions = vec![Vec::<usize>::new(); n];
     let mut excl_set = HashSet::<(usize, usize)>::new();
     let mut lj_pairs = Vec::<NbPair>::new();
+    let mut lj_pair_14_c6_c12 = Vec::<[f64; 2]>::new();
     let mut coul_14_scales = HashMap::<(usize, usize), f64>::new();
     let mut bonded = Vec::<BondedTerm>::new();
     let mut constraints = Vec::<BondConstraint>::new();
@@ -90,17 +144,99 @@ fn build_full_topology(
     let fudge_qq = model.top.defaults.fudge_qq;
     let mut offset = 0usize;
 
+    if let Some(factor) = opts.hmr_factor
+        && (!factor.is_finite() || factor < 1.0)
+    {
+        return Err(format!("invalid --hmr factor {factor} (must be >= 1.0)"));
+    }
+
     for block in &model.top.blocks {
         let tmpl = &model.top.templates[&block.name];
         let norm = &model.normalized[&block.name];
         let n_m = tmpl.atoms.len();
+        let orig_masses: Vec<f64> = tmpl.atoms.iter().map(|a| a.mass).collect();
+        let mut hmr_masses = orig_masses.clone();
+        if let Some(factor) = opts.hmr_factor {
+            let mut tmpl_settle = HashSet::<usize>::new();
+            let mut tmpl_vsite = HashSet::<usize>::new();
+            let mut tmpl_adj = vec![Vec::<usize>::new(); n_m];
+            for term in &tmpl.terms {
+                match (term.kind.as_str(), term.function) {
+                    ("settles", Some(1)) if !term.atoms.is_empty() => {
+                        let ow = term.atoms[0] - 1;
+                        tmpl_settle.insert(ow);
+                        tmpl_settle.insert(ow + 1);
+                        tmpl_settle.insert(ow + 2);
+                    }
+                    ("virtual_sites2" | "virtual_sites3" | "virtual_sites4", _)
+                        if !term.atoms.is_empty() =>
+                    {
+                        tmpl_vsite.insert(term.atoms[0] - 1);
+                    }
+                    ("bonds" | "constraints", Some(1)) if term.atoms.len() == 2 => {
+                        let a = term.atoms[0] - 1;
+                        let b = term.atoms[1] - 1;
+                        if !tmpl_adj[a].contains(&b) {
+                            tmpl_adj[a].push(b);
+                        }
+                        if !tmpl_adj[b].contains(&a) {
+                            tmpl_adj[b].push(a);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for h_idx in 0..n_m {
+                let mh = orig_masses[h_idx];
+                if mh > 0.0
+                    && mh < 1.5
+                    && !tmpl_settle.contains(&h_idx)
+                    && !tmpl_vsite.contains(&h_idx)
+                {
+                    let heavy_nbrs: Vec<usize> = tmpl_adj[h_idx]
+                        .iter()
+                        .copied()
+                        .filter(|&nb| {
+                            orig_masses[nb] >= 1.5
+                                && !tmpl_settle.contains(&nb)
+                                && !tmpl_vsite.contains(&nb)
+                        })
+                        .collect();
+                    if !heavy_nbrs.is_empty() {
+                        let dm = (factor - 1.0) * mh;
+                        hmr_masses[h_idx] += dm;
+                        let share = dm / (heavy_nbrs.len() as f64);
+                        for nb in heavy_nbrs {
+                            hmr_masses[nb] -= share;
+                        }
+                    }
+                }
+            }
+            for (idx_m, &m_hmr) in hmr_masses.iter().enumerate() {
+                if tmpl_vsite.contains(&idx_m) {
+                    if m_hmr != 0.0 {
+                        return Err(format!("HMR attempted to modify virtual site mass in {}", block.name));
+                    }
+                } else if m_hmr <= 0.0 {
+                    return Err(format!(
+                        "HMR factor {factor} produces non-positive heavy atom mass ({m_hmr:.4} amu) on atom {} of {}",
+                        idx_m + 1, block.name
+                    ));
+                }
+            }
+            let sum_orig: f64 = orig_masses.iter().sum();
+            let sum_hmr: f64 = hmr_masses.iter().sum();
+            if (sum_orig - sum_hmr).abs() > 1e-9 * sum_orig.max(1.0) {
+                return Err(format!("HMR total mass conservation failed in {}", block.name));
+            }
+        }
         for _ in 0..block.count {
-            for a in &tmpl.atoms {
+            for (local_idx, a) in tmpl.atoms.iter().enumerate() {
                 let tid = *type_index
                     .get(&a.atom_type)
                     .ok_or_else(|| format!("unknown atom type {}", a.atom_type))?;
                 atom_type_ids.push(tid);
-                masses.push(a.mass);
+                masses.push(hmr_masses[local_idx]);
                 charges.push(a.charge);
                 let (wsig, weps) = if let Some((ws, we)) = wall_at {
                     let at = &atom_types[tid];
@@ -141,6 +277,7 @@ fn build_full_topology(
                         epsilon: p.epsilon_kj_mol,
                     },
                 });
+                lj_pair_14_c6_c12.push([p.c6_kj_mol_nm6, p.c12_kj_mol_nm12]);
                 *coul_14_scales.entry((a, b)).or_insert(0.0) += fudge_qq;
             }
             for row in &mut exclusions[offset..(offset + n_m)] {
@@ -299,7 +436,7 @@ fn build_full_topology(
                 }
             }
 
-            // Bonded terms & H-bond constraints
+            // Bonded terms & LINCS constraints (using pre-HMR original masses for H-bond detection)
             for term in &tmpl.terms {
                 match (term.kind.as_str(), term.function) {
                     ("bonds", Some(1)) if term.atoms.len() == 2 && term.params.len() >= 2 => {
@@ -309,21 +446,30 @@ fn build_full_topology(
                         if explicit_pairs.contains(&key) {
                             continue;
                         }
-                        bonded.push(BondedTerm {
-                            atoms: vec![i, j],
-                            kind: BondedKind::Bond,
-                            potential: BondedPot::Bond {
-                                length_nm: term.params[0],
-                                k: term.params[1],
-                            },
-                        });
-                        // H-bond constraint candidate (mass < 1.5 amu, excluding SETTLE and vsite atoms)
-                        if (tmpl.atoms[term.atoms[0] - 1].mass < 1.5
-                            || tmpl.atoms[term.atoms[1] - 1].mass < 1.5)
-                            && !mol_settle_atoms.contains(&i)
-                            && !mol_settle_atoms.contains(&j)
-                            && !mol_vsite_atoms.contains(&i)
-                            && !mol_vsite_atoms.contains(&j)
+                        let touches_protected = mol_settle_atoms.contains(&i)
+                            || mol_settle_atoms.contains(&j)
+                            || mol_vsite_atoms.contains(&i)
+                            || mol_vsite_atoms.contains(&j);
+                        let is_h_bond = orig_masses[term.atoms[0] - 1] < 1.5
+                            || orig_masses[term.atoms[1] - 1] < 1.5;
+                        let is_constrained = !touches_protected
+                            && match opts.constraint_mode {
+                                ConstraintMode::None => false,
+                                ConstraintMode::HBonds => is_h_bond,
+                                ConstraintMode::AllBonds => true,
+                            };
+                        if !is_constrained {
+                            bonded.push(BondedTerm {
+                                atoms: vec![i, j],
+                                kind: BondedKind::Bond,
+                                potential: BondedPot::Bond {
+                                    length_nm: term.params[0],
+                                    k: term.params[1],
+                                },
+                            });
+                        }
+                        if !touches_protected
+                            && (is_h_bond || opts.constraint_mode == ConstraintMode::AllBonds)
                         {
                             constraints.push(BondConstraint {
                                 i,
@@ -456,6 +602,8 @@ fn build_full_topology(
         exclusions,
         excl_set,
         lj_pairs,
+        lj_pair_matrix,
+        lj_pair_14_c6_c12,
         coul_14_scales,
         bonded,
         constraints,
@@ -468,39 +616,179 @@ fn build_full_topology(
     })
 }
 
+pub(crate) struct CommonSimParams {
+    pub dt_ps: f64,
+    pub steps: u64,
+    pub stride: u64,
+    pub cutoff: f64,
+    pub lj_mod: Modifier,
+    pub use_force_switch: bool,
+    pub lj_rswitch: Option<f64>,
+    pub disp_corr: DispCorr,
+    pub enable_spme: bool,
+    pub spme_grid: [usize; 3],
+    pub spme_grid_explicit: bool,
+    pub fourier_spacing_nm: Option<f64>,
+    pub ewald_rtol: f64,
+    pub coul_shift: bool,
+    pub ewald_zfac: f64,
+    pub enable_3dc: bool,
+    pub enable_walls: bool,
+    pub wall_density: f64,
+    pub wall_r_linpot: f64,
+    pub wall_type: Option<String>,
+    pub constraint_mode: ConstraintMode,
+    pub lincs_order: usize,
+    pub lincs_order_explicit: bool,
+    pub lincs_iter: usize,
+    pub lincs_iter_explicit: bool,
+    pub hmr_factor: Option<f64>,
+    pub temp_ref_k: Option<f64>,
+    pub tau_t_ps: f64,
+    pub pressure_bar: Option<f64>,
+    pub baro_mode: BarostatMode,
+    pub tau_p_ps: f64,
+    pub compressibility: f64,
+    pub rng_seed: u64,
+    pub nstlist: usize,
+    pub minimize_steps: u64,
+    pub minimize_step_nm: f64,
+}
+
+impl Default for CommonSimParams {
+    fn default() -> Self {
+        Self {
+            dt_ps: 0.002,
+            steps: 0,
+            stride: 10,
+            cutoff: 1.2,
+            lj_mod: Modifier::PotentialShift,
+            use_force_switch: false,
+            lj_rswitch: None,
+            disp_corr: DispCorr::None,
+            enable_spme: true,
+            spme_grid: [32, 32, 32],
+            spme_grid_explicit: false,
+            fourier_spacing_nm: None,
+            ewald_rtol: 1e-5,
+            coul_shift: true,
+            ewald_zfac: 1.0,
+            enable_3dc: false,
+            enable_walls: false,
+            wall_density: 10.0,
+            wall_r_linpot: 0.2,
+            wall_type: None,
+            constraint_mode: ConstraintMode::None,
+            lincs_order: 4,
+            lincs_order_explicit: false,
+            lincs_iter: 1,
+            lincs_iter_explicit: false,
+            hmr_factor: None,
+            temp_ref_k: None,
+            tau_t_ps: 0.5,
+            pressure_bar: None,
+            baro_mode: BarostatMode::Isotropic,
+            tau_p_ps: 2.0,
+            compressibility: 4.5e-5,
+            rng_seed: 42,
+            nstlist: 10,
+            minimize_steps: 0,
+            minimize_step_nm: 0.001,
+        }
+    }
+}
+
+pub(crate) fn apply_mdp_to_params(
+    mdp: &dynamol_io::mdp::MdpConfig,
+    p: &mut CommonSimParams,
+) {
+    use dynamol_io::mdp::{MdpBarostatMode, MdpConstraintMode, MdpLjModifier};
+    if let Some(ref integ) = mdp.integrator
+        && integ == "steep"
+        && let Some(ns) = mdp.nsteps
+    {
+        p.minimize_steps = ns;
+        p.steps = 0;
+    } else if let Some(ns) = mdp.nsteps {
+        p.steps = ns;
+    }
+    if let Some(dt) = mdp.dt_ps { p.dt_ps = dt; }
+    if let Some(es) = mdp.em_step_nm { p.minimize_step_nm = es; }
+    if let Some(st) = mdp.stride { p.stride = st; }
+    if let Some(nl) = mdp.nstlist { p.nstlist = nl; }
+    if let Some(rc) = mdp.cutoff_nm { p.cutoff = rc; }
+    if let Some(lm) = mdp.lj_modifier {
+        match lm {
+            MdpLjModifier::Plain => { p.use_force_switch = false; p.lj_mod = Modifier::Plain; }
+            MdpLjModifier::PotentialShift => { p.use_force_switch = false; p.lj_mod = Modifier::PotentialShift; }
+            MdpLjModifier::ForceSwitch => { p.use_force_switch = true; }
+        }
+    }
+    if let Some(rs) = mdp.lj_rswitch_nm { p.lj_rswitch = Some(rs); }
+    if let Some(dc) = mdp.disp_corr_enerpres {
+        p.disp_corr = if dc { DispCorr::EnerPres } else { DispCorr::None };
+    }
+    if let Some(sp) = mdp.enable_spme { p.enable_spme = sp; }
+    if let Some(cs) = mdp.coul_shift { p.coul_shift = cs; }
+    if let Some(grid) = mdp.spme_grid {
+        p.spme_grid = grid;
+        p.spme_grid_explicit = true;
+    }
+    if let Some(fs) = mdp.fourier_spacing_nm { p.fourier_spacing_nm = Some(fs); }
+    if let Some(rt) = mdp.ewald_rtol { p.ewald_rtol = rt; }
+    if let Some(dc3) = mdp.enable_3dc { p.enable_3dc = dc3; }
+    if let Some(zf) = mdp.ewald_zfac { p.ewald_zfac = zf; }
+    if let Some(cm) = mdp.constraints {
+        p.constraint_mode = match cm {
+            MdpConstraintMode::None => ConstraintMode::None,
+            MdpConstraintMode::HBonds => ConstraintMode::HBonds,
+            MdpConstraintMode::AllBonds => ConstraintMode::AllBonds,
+        };
+    }
+    if let Some(lo) = mdp.lincs_order {
+        p.lincs_order = lo;
+        p.lincs_order_explicit = true;
+    }
+    if let Some(li) = mdp.lincs_iter {
+        p.lincs_iter = li;
+        p.lincs_iter_explicit = true;
+    }
+    if mdp.thermostat_enabled == Some(false) {
+        p.temp_ref_k = None;
+    } else if let Some(tr) = mdp.temp_ref_k {
+        p.temp_ref_k = Some(tr);
+    }
+    if let Some(tt) = mdp.tau_t_ps { p.tau_t_ps = tt; }
+    if mdp.barostat_enabled == Some(false) {
+        p.pressure_bar = None;
+    } else if let Some(pr) = mdp.pressure_bar {
+        p.pressure_bar = Some(pr);
+    }
+    if let Some(bm) = mdp.barostat_mode {
+        p.baro_mode = match bm {
+            MdpBarostatMode::Isotropic => BarostatMode::Isotropic,
+            MdpBarostatMode::SemiIsotropicXyOnly => BarostatMode::SemiIsotropicXyOnly,
+            MdpBarostatMode::SemiIsotropicZOnly => BarostatMode::SemiIsotropicZOnly,
+            MdpBarostatMode::Anisotropic => BarostatMode::Anisotropic,
+        };
+    }
+    if let Some(tp) = mdp.tau_p_ps { p.tau_p_ps = tp; }
+    if let Some(comp) = mdp.compressibility_bar_inv { p.compressibility = comp; }
+    if let Some(ew) = mdp.enable_walls { p.enable_walls = ew; }
+    if let Some(wd) = mdp.wall_density { p.wall_density = wd; }
+    if let Some(wr) = mdp.wall_r_linpot { p.wall_r_linpot = wr; }
+    if let Some(ref wt) = mdp.wall_type { p.wall_type = Some(wt.clone()); }
+    if let Some(sd) = mdp.rng_seed { p.rng_seed = sd; }
+}
+
 pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut gro: Option<PathBuf> = None;
     let mut ref_gro: Option<PathBuf> = None;
     let mut top: Option<PathBuf> = None;
+    let mut mdp_path: Option<PathBuf> = None;
     let mut cpt_in: Option<PathBuf> = None;
     let mut cpt_out: Option<PathBuf> = None;
-    let mut dt_ps = 0.002_f64;
-    let mut steps = 0_u64;
-    let mut stride = 10_u64;
-    let mut cutoff = 1.2_f64;
-    let mut lj_mod = Modifier::PotentialShift;
-    let mut use_force_switch = false;
-    let mut lj_rswitch: Option<f64> = None;
-    let mut disp_corr = DispCorr::None;
-    let mut enable_spme = true;
-    let mut spme_grid = [32usize, 32, 32];
-    let mut ewald_rtol = 1e-5_f64;
-    let mut coul_shift = true;
-    let mut ewald_zfac = 1.0_f64;
-    let mut enable_3dc = false;
-    let mut enable_walls = false;
-    let mut wall_density = 10.0_f64;
-    let mut wall_r_linpot = 0.2_f64;
-    let mut wall_type: Option<String> = None;
-    let mut use_lincs = false;
-    let mut temp_ref_k: Option<f64> = None;
-    let mut tau_t_ps = 0.5_f64;
-    let mut pressure_bar: Option<f64> = None;
-    let mut baro_mode = BarostatMode::Isotropic;
     let mut barostat_scale_vel = true;
-    let mut tau_p_ps = 2.0_f64;
-    let mut compressibility = 4.5e-5_f64;
-    let mut rng_seed = 42_u64;
     let mut print_forces = false;
     let mut traj_out: Option<PathBuf> = None;
     let mut traj_compressed = false;
@@ -508,14 +796,30 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut top_out: Option<PathBuf> = None;
     let mut evap_z: Option<f64> = None;
     let mut evap_every = 5_u64;
-    let mut evap_template = String::from("CF");
+    let mut evap_templates = Vec::<String>::new();
     let mut device = String::from("cpu");
     let mut gpu_fast = false;
-    let mut nstlist = 10_usize;
     let mut nstcouple = 1_usize;
     let mut temp_end_k: Option<f64> = None;
-    let mut minimize_steps = 0_u64;
-    let mut minimize_step_nm = 0.001_f64;
+
+    // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
+    let mut p = CommonSimParams::default();
+    let mut idx_scan = 0;
+    while idx_scan < args.len() {
+        if args[idx_scan] == "--mdp" {
+            let val = args
+                .get(idx_scan + 1)
+                .ok_or("missing value for --mdp")?;
+            mdp_path = Some(PathBuf::from(val));
+            idx_scan += 2;
+        } else {
+            idx_scan += 1;
+        }
+    }
+    if let Some(ref mp) = mdp_path {
+        let mdp = dynamol_io::mdp::read_mdp(mp)?;
+        apply_mdp_to_params(&mdp, &mut p);
+    }
 
     let mut i = 0;
     while i < args.len() {
@@ -526,27 +830,28 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| format!("missing value for {flag}"))
         };
         match flag {
+            "--mdp" => { i += 2; }
             "--gro" => { gro = Some(PathBuf::from(next(i)?)); i += 2; }
             "--ref-gro" => { ref_gro = Some(PathBuf::from(next(i)?)); i += 2; }
             "--top" => { top = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-in" => { cpt_in = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-out" => { cpt_out = Some(PathBuf::from(next(i)?)); i += 2; }
-            "--dt" => { dt_ps = next(i)?.parse().map_err(|_| "bad --dt")?; i += 2; }
-            "--steps" => { steps = next(i)?.parse().map_err(|_| "bad --steps")?; i += 2; }
-            "--stride" => { stride = next(i)?.parse().map_err(|_| "bad --stride")?; i += 2; }
-            "--cutoff" => { cutoff = next(i)?.parse().map_err(|_| "bad --cutoff")?; i += 2; }
+            "--dt" => { p.dt_ps = next(i)?.parse().map_err(|_| "bad --dt")?; i += 2; }
+            "--steps" => { p.steps = next(i)?.parse().map_err(|_| "bad --steps")?; i += 2; }
+            "--stride" => { p.stride = next(i)?.parse().map_err(|_| "bad --stride")?; i += 2; }
+            "--cutoff" => { p.cutoff = next(i)?.parse().map_err(|_| "bad --cutoff")?; i += 2; }
             "--lj-modifier" => {
                 match next(i)?.to_ascii_lowercase().as_str() {
                     "plain" | "none" => {
-                        use_force_switch = false;
-                        lj_mod = Modifier::Plain;
+                        p.use_force_switch = false;
+                        p.lj_mod = Modifier::Plain;
                     }
                     "shift" | "potential-shift" => {
-                        use_force_switch = false;
-                        lj_mod = Modifier::PotentialShift;
+                        p.use_force_switch = false;
+                        p.lj_mod = Modifier::PotentialShift;
                     }
                     "switch" | "force-switch" => {
-                        use_force_switch = true;
+                        p.use_force_switch = true;
                     }
                     other => return Err(format!("unknown --lj-modifier {other}")),
                 };
@@ -554,18 +859,18 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             }
             "--lj-rswitch" => {
                 let sw: f64 = next(i)?.parse().map_err(|_| "bad --lj-rswitch")?;
-                lj_rswitch = Some(sw);
+                p.lj_rswitch = Some(sw);
                 i += 2;
             }
             "--dispcorr" => {
-                disp_corr = match next(i)?.to_ascii_lowercase().as_str() {
+                p.disp_corr = match next(i)?.to_ascii_lowercase().as_str() {
                     "no" | "none" => DispCorr::None,
                     "enerpres" => DispCorr::EnerPres,
                     other => return Err(format!("unknown --dispcorr {other} (expected none|enerpres)")),
                 };
                 i += 2;
             }
-            "--no-spme" => { enable_spme = false; i += 1; }
+            "--no-spme" => { p.enable_spme = false; i += 1; }
             "--spme-grid" => {
                 let parts: Vec<usize> = next(i)?
                     .split(',')
@@ -574,29 +879,69 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 if parts.len() != 3 {
                     return Err("--spme-grid requires Nx,Ny,Nz".into());
                 }
-                spme_grid = [parts[0], parts[1], parts[2]];
+                p.spme_grid = [parts[0], parts[1], parts[2]];
+                p.spme_grid_explicit = true;
                 i += 2;
             }
-            "--ewald-rtol" => { ewald_rtol = next(i)?.parse().map_err(|_| "bad --ewald-rtol")?; i += 2; }
-            "--no-coul-shift" => { coul_shift = false; i += 1; }
-            "--ewald-zfac" => { ewald_zfac = next(i)?.parse().map_err(|_| "bad --ewald-zfac")?; i += 2; }
-            "--3dc" => { enable_3dc = true; i += 1; }
-            "--z-walls" => { enable_walls = true; i += 1; }
-            "--wall-density" => { wall_density = next(i)?.parse().map_err(|_| "bad --wall-density")?; i += 2; }
-            "--wall-r-linpot" => { wall_r_linpot = next(i)?.parse().map_err(|_| "bad --wall-r-linpot")?; i += 2; }
-            "--wall-type" => { wall_type = Some(next(i)?.to_string()); i += 2; }
-            "--lincs" => { use_lincs = true; i += 1; }
-            "--temp" => { temp_ref_k = Some(next(i)?.parse().map_err(|_| "bad --temp")?); i += 2; }
-            "--tau-t" => { tau_t_ps = next(i)?.parse().map_err(|_| "bad --tau-t")?; i += 2; }
-            "--pressure" => { pressure_bar = Some(next(i)?.parse().map_err(|_| "bad --pressure")?); i += 2; }
-            "--semiisotropic" => { baro_mode = BarostatMode::SemiIsotropicXyOnly; i += 1; }
-            "--semiisotropic-z" => { baro_mode = BarostatMode::SemiIsotropicZOnly; i += 1; }
-            "--anisotropic" => { baro_mode = BarostatMode::Anisotropic; i += 1; }
+            "--ewald-rtol" => { p.ewald_rtol = next(i)?.parse().map_err(|_| "bad --ewald-rtol")?; i += 2; }
+            "--no-coul-shift" => { p.coul_shift = false; i += 1; }
+            "--ewald-zfac" => { p.ewald_zfac = next(i)?.parse().map_err(|_| "bad --ewald-zfac")?; i += 2; }
+            "--3dc" => { p.enable_3dc = true; i += 1; }
+            "--z-walls" => { p.enable_walls = true; i += 1; }
+            "--wall-density" => { p.wall_density = next(i)?.parse().map_err(|_| "bad --wall-density")?; i += 2; }
+            "--wall-r-linpot" => { p.wall_r_linpot = next(i)?.parse().map_err(|_| "bad --wall-r-linpot")?; i += 2; }
+            "--wall-type" => { p.wall_type = Some(next(i)?.to_string()); i += 2; }
+            "--lincs" => {
+                if p.constraint_mode == ConstraintMode::None {
+                    p.constraint_mode = ConstraintMode::HBonds;
+                }
+                i += 1;
+            }
+            "--constraints" => {
+                p.constraint_mode = match next(i)?.to_ascii_lowercase().as_str() {
+                    "none" | "no" => ConstraintMode::None,
+                    "h-bonds" | "hbonds" => ConstraintMode::HBonds,
+                    "all-bonds" | "allbonds" => ConstraintMode::AllBonds,
+                    other => return Err(format!("unknown --constraints {other} (expected none|h-bonds|all-bonds)")),
+                };
+                i += 2;
+            }
+            "--lincs-order" => {
+                p.lincs_order = next(i)?.parse().map_err(|_| "bad --lincs-order")?;
+                p.lincs_order_explicit = true;
+                i += 2;
+            }
+            "--lincs-iter" => {
+                p.lincs_iter = next(i)?.parse().map_err(|_| "bad --lincs-iter")?;
+                p.lincs_iter_explicit = true;
+                i += 2;
+            }
+            "--hmr" => {
+                if let Some(nxt) = args.get(i + 1)
+                    && !nxt.starts_with('-')
+                    && let Ok(val) = nxt.parse::<f64>()
+                {
+                    if !val.is_finite() || val < 1.0 {
+                        return Err(format!("--hmr factor must be finite and >= 1.0, got {val}"));
+                    }
+                    p.hmr_factor = Some(val);
+                    i += 2;
+                } else {
+                    p.hmr_factor = Some(3.0);
+                    i += 1;
+                }
+            }
+            "--temp" => { p.temp_ref_k = Some(next(i)?.parse().map_err(|_| "bad --temp")?); i += 2; }
+            "--tau-t" => { p.tau_t_ps = next(i)?.parse().map_err(|_| "bad --tau-t")?; i += 2; }
+            "--pressure" => { p.pressure_bar = Some(next(i)?.parse().map_err(|_| "bad --pressure")?); i += 2; }
+            "--semiisotropic" => { p.baro_mode = BarostatMode::SemiIsotropicXyOnly; i += 1; }
+            "--semiisotropic-z" => { p.baro_mode = BarostatMode::SemiIsotropicZOnly; i += 1; }
+            "--anisotropic" => { p.baro_mode = BarostatMode::Anisotropic; i += 1; }
             "--barostat-scale-vel" => { barostat_scale_vel = true; i += 1; }
             "--no-barostat-scale-vel" => { barostat_scale_vel = false; i += 1; }
-            "--tau-p" => { tau_p_ps = next(i)?.parse().map_err(|_| "bad --tau-p")?; i += 2; }
-            "--compressibility" => { compressibility = next(i)?.parse().map_err(|_| "bad --compressibility")?; i += 2; }
-            "--seed" => { rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
+            "--tau-p" => { p.tau_p_ps = next(i)?.parse().map_err(|_| "bad --tau-p")?; i += 2; }
+            "--compressibility" => { p.compressibility = next(i)?.parse().map_err(|_| "bad --compressibility")?; i += 2; }
+            "--seed" => { p.rng_seed = next(i)?.parse().map_err(|_| "bad --seed")?; i += 2; }
             "--print-forces" => { print_forces = true; i += 1; }
             "--traj-out" => { traj_out = Some(PathBuf::from(next(i)?)); i += 2; }
             "--traj-compressed" => { traj_compressed = true; i += 1; }
@@ -604,25 +949,33 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--top-out" => { top_out = Some(PathBuf::from(next(i)?)); i += 2; }
             "--evap-z" => { evap_z = Some(next(i)?.parse().map_err(|_| "bad --evap-z")?); i += 2; }
             "--evap-every" => { evap_every = next(i)?.parse().map_err(|_| "bad --evap-every")?; i += 2; }
-            "--evap-template" => { evap_template = next(i)?.to_string(); i += 2; }
+            "--evap-template" => {
+                for part in next(i)?.split(',') {
+                    let s = part.trim();
+                    if !s.is_empty() {
+                        evap_templates.push(s.to_string());
+                    }
+                }
+                i += 2;
+            }
             "--device" => { device = next(i)?.to_ascii_lowercase(); i += 2; }
             "--fast" => { gpu_fast = true; i += 1; }
             "--deterministic" => { gpu_fast = false; i += 1; }
-            "--nstlist" => { nstlist = next(i)?.parse().map_err(|_| "bad --nstlist")?; i += 2; }
+            "--nstlist" => { p.nstlist = next(i)?.parse().map_err(|_| "bad --nstlist")?; i += 2; }
             "--nstcouple" => { nstcouple = next(i)?.parse().map_err(|_| "bad --nstcouple")?; i += 2; }
             "--temp-end" => { temp_end_k = Some(next(i)?.parse().map_err(|_| "bad --temp-end")?); i += 2; }
-            "--minimize-steps" => { minimize_steps = next(i)?.parse().map_err(|_| "bad --minimize-steps")?; i += 2; }
-            "--minimize-step-nm" => { minimize_step_nm = next(i)?.parse().map_err(|_| "bad --minimize-step-nm")?; i += 2; }
+            "--minimize-steps" => { p.minimize_steps = next(i)?.parse().map_err(|_| "bad --minimize-steps")?; i += 2; }
+            "--minimize-step-nm" => { p.minimize_step_nm = next(i)?.parse().map_err(|_| "bad --minimize-step-nm")?; i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
     }
 
-    if use_force_switch {
-        lj_mod = Modifier::ForceSwitch {
-            start: lj_rswitch.unwrap_or(cutoff * 0.8),
+    if p.use_force_switch {
+        p.lj_mod = Modifier::ForceSwitch {
+            start: p.lj_rswitch.unwrap_or(p.cutoff * 0.8),
         };
     }
-    if baro_mode == BarostatMode::Anisotropic && (enable_3dc || enable_walls) {
+    if p.baro_mode == BarostatMode::Anisotropic && (p.enable_3dc || p.enable_walls) {
         return Err(
             "--anisotropic barostat is incompatible with --3dc or --z-walls (use --semiisotropic instead)"
                 .into(),
@@ -632,15 +985,28 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let gro_path = gro.ok_or("missing --gro <frame.gro>")?;
     let top_path = top.ok_or("missing --top <system.top>")?;
     let resume_cpt = if is_resume {
-        let p = cpt_in.as_deref().ok_or("dynamol resume requires --checkpoint-in <file.cpt>")?;
-        Some(Checkpoint::load_verified(p)?)
-    } else if let Some(ref p) = cpt_in {
-        Some(Checkpoint::load_verified(p)?)
+        let path_c = cpt_in.as_deref().ok_or("dynamol resume requires --checkpoint-in <file.cpt>")?;
+        Some(Checkpoint::load_verified(path_c)?)
+    } else if let Some(ref path_c) = cpt_in {
+        Some(Checkpoint::load_verified(path_c)?)
     } else {
         None
     };
 
     let model = dynamol_io::load(&gro_path, &top_path)?;
+    if !p.spme_grid_explicit
+        && let Some(fs) = p.fourier_spacing_nm
+        && fs > 0.0
+    {
+        let diag = model.gro.cell.diagonal;
+        let z_ext = diag[2] * p.ewald_zfac;
+        let to_grid = |len: f64| -> usize {
+            let n = (len / fs).ceil() as usize;
+            let even = if n.is_multiple_of(2) { n } else { n + 1 };
+            even.max(8)
+        };
+        p.spme_grid = [to_grid(diag[0]), to_grid(diag[1]), to_grid(z_ext)];
+    }
     let positions: Vec<[f64; 3]> = model.gro.atoms.iter().map(|a| a.position).collect();
     let ref_positions: Vec<[f64; 3]> = if let Some(ref rg) = ref_gro {
         let rgro = dynamol_io::gro::read_gro(rg)?;
@@ -656,7 +1022,15 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     } else {
         positions.clone()
     };
-    let topo = build_full_topology(&model, wall_type.as_deref(), &ref_positions)?;
+    let topo = build_full_topology_with_options(
+        &model,
+        p.wall_type.as_deref(),
+        &ref_positions,
+        TopologyBuildOptions {
+            constraint_mode: p.constraint_mode,
+            hmr_factor: p.hmr_factor,
+        },
+    )?;
     let velocities: Vec<[f64; 3]> = model
         .gro
         .atoms
@@ -664,48 +1038,64 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         .map(|a| a.velocity.unwrap_or([0.0; 3]))
         .collect();
 
+    let use_lincs = p.constraint_mode != ConstraintMode::None;
+    let lincs_order = if p.lincs_order_explicit {
+        p.lincs_order
+    } else if p.constraint_mode == ConstraintMode::AllBonds {
+        6
+    } else {
+        4
+    };
+    let lincs_iter = if p.lincs_iter_explicit {
+        p.lincs_iter
+    } else if p.constraint_mode == ConstraintMode::AllBonds {
+        2
+    } else {
+        1
+    };
+
     let cfg = RunConfig {
-        dt_ps,
-        steps,
-        stride,
-        lj_cutoff_nm: cutoff,
-        lj_modifier: lj_mod,
-        disp_corr,
-        spme: if enable_spme {
+        dt_ps: p.dt_ps,
+        steps: p.steps,
+        stride: p.stride,
+        lj_cutoff_nm: p.cutoff,
+        lj_modifier: p.lj_mod,
+        disp_corr: p.disp_corr,
+        spme: if p.enable_spme {
             Some(SpmeParams {
-                cutoff,
-                ewald_rtol,
-                grid: spme_grid,
+                cutoff: p.cutoff,
+                ewald_rtol: p.ewald_rtol,
+                grid: p.spme_grid,
                 order: 4,
-                shift: coul_shift,
+                shift: p.coul_shift,
             })
         } else {
             None
         },
-        ewald_zfac,
-        enable_3dc,
-        z_walls: if enable_walls {
+        ewald_zfac: p.ewald_zfac,
+        enable_3dc: p.enable_3dc,
+        z_walls: if p.enable_walls {
             Some(ZWallConfig {
                 enable_bottom: true,
                 enable_top: true,
-                density_nm3: wall_density,
+                density_nm3: p.wall_density,
                 cutoff_nm: f64::INFINITY,
-                r_linpot_nm: wall_r_linpot,
+                r_linpot_nm: p.wall_r_linpot,
             })
         } else {
             None
         },
         use_lincs,
-        lincs_order: 4,
-        lincs_iter: 1,
-        temp_ref_k,
-        tau_t_ps,
-        pressure_bar,
-        barostat_mode: baro_mode,
+        lincs_order,
+        lincs_iter,
+        temp_ref_k: p.temp_ref_k,
+        tau_t_ps: p.tau_t_ps,
+        pressure_bar: p.pressure_bar,
+        barostat_mode: p.baro_mode,
         barostat_scale_vel,
-        tau_p_ps,
-        compressibility_bar_inv: compressibility,
-        rng_seed,
+        tau_p_ps: p.tau_p_ps,
+        compressibility_bar_inv: p.compressibility,
+        rng_seed: p.rng_seed,
     };
 
     let mut dyn_state_opt = if evap_z.is_some() {
@@ -737,14 +1127,24 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+    let evap_set: HashSet<String> = if evap_templates.is_empty() {
+        HashSet::from([String::from("CF")])
+    } else {
+        evap_templates.into_iter().collect()
+    };
     let evap_cfg_opt = evap_z.map(|z_abs| EvaporationConfig {
         z_absorb_nm: z_abs,
-        evaporable_templates: HashSet::from([evap_template]),
+        evaporable_templates: evap_set,
         max_removals_per_step: None,
         max_mol_charge_residual_e: 1e-4,
     });
 
     let t0 = Instant::now();
+    let nstlist = p.nstlist;
+    let steps = p.steps;
+    let dt_ps = p.dt_ps;
+    let minimize_steps = p.minimize_steps;
+    let minimize_step_nm = p.minimize_step_nm;
     let (summary, gpu_stats, traj_streamed): (dynamol_cpu::engine::RunSummary, GpuRunStats, bool) = match device.as_str() {
         "cpu" => {
             let s = match (&mut dyn_state_opt, &evap_cfg_opt) {
@@ -1000,7 +1400,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(feature = "cuda")]
-fn build_resident_gpu_engine(
+pub(crate) fn build_resident_gpu_engine(
     cell: dynamol_core::Cell,
     positions: &[dynamol_core::Vec3],
     velocities: &[dynamol_core::Vec3],
@@ -1109,7 +1509,7 @@ fn build_resident_gpu_engine(
 
     let mut pairs_14 = Vec::with_capacity(topo.lj_pairs.len());
     let mut seen_coul_14 = HashSet::<(usize, usize)>::new();
-    for p in &topo.lj_pairs {
+    for (idx, p) in topo.lj_pairs.iter().enumerate() {
         let (a, b) = if p.atoms[0] < p.atoms[1] {
             (p.atoms[0], p.atoms[1])
         } else {
@@ -1120,12 +1520,22 @@ fn build_resident_gpu_engine(
         } else {
             0.0
         };
+        let [c6, c12] = topo
+            .lj_pair_14_c6_c12
+            .get(idx)
+            .copied()
+            .unwrap_or_else(|| {
+                let s6 = p.parameters.sigma.powi(6);
+                [4.0 * p.parameters.epsilon * s6, 4.0 * p.parameters.epsilon * s6 * s6]
+            });
         pairs_14.push(Pair14Gpu {
             i: a as i32,
             j: b as i32,
             sigma: p.parameters.sigma,
             epsilon: p.parameters.epsilon,
             fudge_qq,
+            c6,
+            c12,
         });
     }
 
@@ -1234,6 +1644,15 @@ fn build_resident_gpu_engine(
         topo.comb_rule,
         lj_rswitch,
     )?;
+    if topo.lj_pair_matrix.len() == topo.atom_types.len() * topo.atom_types.len() {
+        let (pair_c6, pair_c12): (Vec<f64>, Vec<f64>) = topo
+            .lj_pair_matrix
+            .iter()
+            .map(|&[c6, c12]| (c6, c12))
+            .unzip();
+        eng.set_pair_matrix(&pair_c6, &pair_c12)?;
+    }
+    eng.set_lincs_params(cfg.lincs_order, cfg.lincs_iter)?;
     if !topo.posres.is_empty() {
         let posres_gpu: Vec<PosResGpu> = topo
             .posres
@@ -2138,4 +2557,110 @@ fn run_md_cuda(
             evap_d2h_skipped,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConstraintMode, TopologyBuildOptions, build_full_topology_with_options};
+
+    #[test]
+    fn hmr_conserves_molecule_mass_and_protects_settle_and_vsites() {
+        let top_src = "\
+[ defaults ]
+1 2 yes 0.5 0.83333333
+[ atomtypes ]
+c3  c3  6 12.011 0.0 A 0.340 0.360
+hc  hc  1  1.008 0.0 A 0.260 0.065
+OW  OW  8 15.9994 0.0 A 0.316 0.650
+HW  HW  1  1.008  0.0 A 0.000 0.000
+MW  MW  0  0.000  0.0 D 0.000 0.000
+[ moleculetype ]
+Eth 3
+[ atoms ]
+1 c3 1 ETH C1 1 0.0 12.011
+2 c3 1 ETH C2 1 0.0 12.011
+3 hc 1 ETH H1 1 0.0  1.008
+4 hc 1 ETH H2 1 0.0  1.008
+[ bonds ]
+1 2 1 0.153 250000
+1 3 1 0.109 300000
+2 4 1 0.109 300000
+[ moleculetype ]
+VSOL 2
+[ atoms ]
+1 OW 1 VSW OW  1  0.00 15.9994
+2 HW 1 VSW HW1 1  0.52  1.008
+3 HW 1 VSW HW2 1  0.52  1.008
+4 MW 1 VSW MW  1 -1.04  0.000
+[ bonds ]
+1 2 1 0.09572 450000
+1 3 1 0.09572 450000
+[ virtual_sites3 ]
+4 1 2 3 1 0.128 0.128
+[ moleculetype ]
+SOL 2
+[ atoms ]
+1 OW 1 SOL OW  1 -0.8476 15.9994
+2 HW 1 SOL HW1 1  0.4238  1.008
+3 HW 1 SOL HW2 1  0.4238  1.008
+[ settles ]
+1 1 0.1000 0.1633
+[ system ]
+Mix
+[ molecules ]
+Eth 1
+VSOL 1
+SOL 1
+";
+        let gro_src = "\
+Mix
+11
+    1ETH     C1    1   0.500   0.500   0.500
+    1ETH     C2    2   0.653   0.500   0.500
+    1ETH     H1    3   0.500   0.609   0.500
+    1ETH     H2    4   0.653   0.609   0.500
+    2VSW     OW    5   1.500   0.500   0.500
+    2VSW    HW1    6   1.596   0.500   0.500
+    2VSW    HW2    7   1.476   0.592   0.500
+    2VSW     MW    8   1.510   0.512   0.500
+    3SOL     OW    9   2.000   1.500   1.500
+    3SOL    HW1   10   2.100   1.500   1.500
+    3SOL    HW2   11   1.967   1.594   1.500
+   3.00000   3.00000   3.00000
+";
+        let pid = std::process::id();
+        let top_p = std::env::temp_dir().join(format!("dynamol-hmr-test-{pid}.top"));
+        let gro_p = std::env::temp_dir().join(format!("dynamol-hmr-test-{pid}.gro"));
+        std::fs::write(&top_p, top_src).unwrap();
+        std::fs::write(&gro_p, gro_src).unwrap();
+        let model = dynamol_io::load(&gro_p, &top_p).unwrap();
+        let _ = std::fs::remove_file(&top_p);
+        let _ = std::fs::remove_file(&gro_p);
+
+        let opts_ref = TopologyBuildOptions {
+            constraint_mode: ConstraintMode::HBonds,
+            hmr_factor: None,
+        };
+        let opts_hmr = TopologyBuildOptions {
+            constraint_mode: ConstraintMode::AllBonds,
+            hmr_factor: Some(3.0),
+        };
+        let ref_topo = build_full_topology_with_options(&model, None, &[], opts_ref).unwrap();
+        let hmr_topo = build_full_topology_with_options(&model, None, &[], opts_hmr).unwrap();
+
+        // Total Eth mass strictly conserved
+        let m_eth_ref: f64 = ref_topo.masses[0..4].iter().sum();
+        let m_eth_hmr: f64 = hmr_topo.masses[0..4].iter().sum();
+        assert!((m_eth_ref - m_eth_hmr).abs() < 1e-12);
+        // Eth H redistributed 3x; C reduced symmetrically
+        assert!((hmr_topo.masses[2] - 3.024).abs() < 1e-12);
+        assert!((hmr_topo.masses[0] - (12.011 - 2.016)).abs() < 1e-12);
+        // Virtual site MW stays 0.0; SOL (SETTLE) stays 1.008; all-bonds removes Eth C-C harmonic bond
+        assert_eq!(hmr_topo.masses[7], 0.0);
+        assert!((hmr_topo.masses[9] - 1.008).abs() < 1e-12);
+        assert!((hmr_topo.masses[10] - 1.008).abs() < 1e-12);
+        // Pre-HMR H-bonds in all-bonds are still detected (Eth 1-2,1-3,2-4 + VSOL 1-2,1-3)
+        assert_eq!(hmr_topo.constraints.len(), 5);
+        assert!(hmr_topo.bonded.is_empty());
+    }
 }

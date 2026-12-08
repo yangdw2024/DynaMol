@@ -169,15 +169,67 @@ impl LincsSystem {
             }
         }
 
-        // 2. Rotational lengthening correction iterations
-        for _ in 0..self.iterations {
+        // 2. Rotational lengthening correction iterations + adaptive coupled-ring convergence guard
+        let mut iter_done = 0usize;
+        let max_total_iters = self.iterations + 8;
+        loop {
+            if iter_done < self.iterations {
+                for (k, c) in self.constraints.iter().enumerate() {
+                    let d_new = mic_vec(cell, new_pos[c.i], new_pos[c.j]);
+                    let p2 = d_new[0] * d_new[0] + d_new[1] * d_new[1] + d_new[2] * d_new[2];
+                    let d2 = c.length * c.length;
+                    let arg = 2.0 * d2 - p2;
+                    if !arg.is_finite() || arg <= 0.0 {
+                        return Err(format!("LINCS bond {k} rotated > 90 deg (p2={p2}, d2={d2})"));
+                    }
+                    rhs[k] = self.s_diag[k] * (c.length - arg.sqrt());
+                }
+                self.solve_equations(&a_mat, &mut rhs, &mut sol);
+                for (k, c) in self.constraints.iter().enumerate() {
+                    let lam = self.s_diag[k] * sol[k];
+                    total_lagrange[k] += lam;
+                    let mi = self.inv_masses[c.i];
+                    let mj = self.inv_masses[c.j];
+                    for a in 0..3 {
+                        new_pos[c.i][a] -= mi * lam * b_vec[k][a];
+                        new_pos[c.j][a] += mj * lam * b_vec[k][a];
+                    }
+                }
+                iter_done += 1;
+                continue;
+            }
+            let mut max_rel = 0.0_f64;
+            let mut worst_k = 0usize;
+            for (k, c) in self.constraints.iter().enumerate() {
+                let d_new = mic_vec(cell, new_pos[c.i], new_pos[c.j]);
+                let r = (d_new[0] * d_new[0] + d_new[1] * d_new[1] + d_new[2] * d_new[2]).sqrt();
+                let rel = (r - c.length).abs() / c.length;
+                if !rel.is_finite() {
+                    return Err(format!("LINCS non-finite bond residual on bond {k}"));
+                }
+                if rel > max_rel {
+                    max_rel = rel;
+                    worst_k = k;
+                }
+            }
+            if max_rel <= 1e-6 {
+                break;
+            }
+            if iter_done >= max_total_iters {
+                if max_rel > 1e-3 {
+                    return Err(format!(
+                        "LINCS failed to converge on coupled bond {worst_k} (rel_err={max_rel:.3e})"
+                    ));
+                }
+                break;
+            }
             for (k, c) in self.constraints.iter().enumerate() {
                 let d_new = mic_vec(cell, new_pos[c.i], new_pos[c.j]);
                 let p2 = d_new[0] * d_new[0] + d_new[1] * d_new[1] + d_new[2] * d_new[2];
                 let d2 = c.length * c.length;
                 let arg = 2.0 * d2 - p2;
-                if arg <= 0.0 {
-                    return Err(format!("LINCS bond {k} rotated > 90 deg (p2={p2}, d2={d2})"));
+                if !arg.is_finite() || arg <= 0.0 {
+                    return Err(format!("LINCS bond {k} rotated > 90 deg during guard (p2={p2}, d2={d2})"));
                 }
                 rhs[k] = self.s_diag[k] * (c.length - arg.sqrt());
             }
@@ -192,6 +244,7 @@ impl LincsSystem {
                     new_pos[c.j][a] += mj * lam * b_vec[k][a];
                 }
             }
+            iter_done += 1;
         }
 
         // Constraint virial: F_k = -(lam_k / dt^2) * b_k on atom i, + on atom j
@@ -432,5 +485,69 @@ mod tests {
         }
         let drift = (ek_last - ek0).abs() / ek0;
         assert!(drift < 1e-5, "rigid rotor kinetic energy drift = {drift}");
+    }
+
+    #[test]
+    fn coupled_bicyclic_ring_all_bonds_converges_and_guards_large_rotation() {
+        let cell = Cell {
+            diagonal: [6.0, 6.0, 6.0],
+            tilt: [0.0; 3],
+        };
+        // Fused 6+6 naphthalene-like bicyclic ring (10 carbons + 2 outer hydrogens) with HMR-like masses
+        let a = 0.14_f64;
+        let sq3 = 3.0_f64.sqrt();
+        let old_pos = vec![
+            [2.0, 2.0, 2.0],
+            [2.0 + a, 2.0, 2.0],
+            [2.0 + 1.5 * a, 2.0 + 0.5 * sq3 * a, 2.0],
+            [2.0 + a, 2.0 + sq3 * a, 2.0],
+            [2.0, 2.0 + sq3 * a, 2.0],
+            [2.0 - 0.5 * a, 2.0 + 0.5 * sq3 * a, 2.0],
+            [2.0 + 2.5 * a, 2.0 + 0.5 * sq3 * a, 2.0],
+            [2.0 + 3.0 * a, 2.0, 2.0],
+            [2.0 + 2.5 * a, 2.0 - 0.5 * sq3 * a, 2.0],
+            [2.0 + 1.5 * a, 2.0 - 0.5 * sq3 * a, 2.0],
+            [2.0 - 1.59, 2.0 + 0.5 * sq3 * a, 2.0], // wait: let's put H at 0.109 nm from atom 5
+            [2.0 + 3.0 * a + 0.109, 2.0, 2.0],
+        ];
+        let mut old_pos = old_pos;
+        old_pos[10] = [2.0 - 0.5 * a - 0.109, 2.0 + 0.5 * sq3 * a, 2.0];
+        let masses = [
+            12.011, 12.011, 12.011, 12.011, 12.011, 9.995, 12.011, 9.995, 12.011, 12.011, 3.024,
+            3.024,
+        ];
+        let edges = [
+            (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0),
+            (2, 6), (6, 7), (7, 8), (8, 9), (9, 1),
+            (5, 10), (7, 11),
+        ];
+        let constraints: Vec<_> = edges
+            .iter()
+            .map(|&(i, j)| {
+                let d = mic_vec(cell, old_pos[i], old_pos[j]);
+                BondConstraint {
+                    i,
+                    j,
+                    length: (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(),
+                }
+            })
+            .collect();
+        let lincs = LincsSystem::new(constraints.clone(), &masses, 6, 1).unwrap();
+        let mut new_pos = old_pos.clone();
+        for (idx, p) in new_pos.iter_mut().enumerate() {
+            p[0] += 0.002 * ((idx % 3) as f64 - 1.0);
+            p[1] += 0.0015 * ((idx % 2) as f64 - 0.5);
+            p[2] += 0.001 * ((idx % 5) as f64 - 2.0);
+        }
+        lincs.constrain_positions(cell, &old_pos, &mut new_pos, 0.004).unwrap();
+        for c in &constraints {
+            let d = mic_vec(cell, new_pos[c.i], new_pos[c.j]);
+            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            assert!((r - c.length).abs() < 1e-6 * c.length, "ring residual too large");
+        }
+        // Fail-closed guard: >90 deg rotation must return Err
+        let mut bad_pos = old_pos.clone();
+        bad_pos[11] = [old_pos[7][0], old_pos[7][1] + 0.5, old_pos[7][2]];
+        assert!(lincs.constrain_positions(cell, &old_pos, &mut bad_pos, 0.004).is_err());
     }
 }

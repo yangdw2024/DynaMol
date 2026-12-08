@@ -75,26 +75,80 @@ pub fn resolve(top: &Topology) -> Result<BTreeMap<String, Molecule>, String> {
                 }
                 "pairs" => {
                     let atoms = [term.atoms[0] - 1, term.atoms[1] - 1];
-                    let (sigma, epsilon, origin) = if term.params.is_empty() {
-                        let a = &top.atom_types[&template.atoms[atoms[0]].atom_type];
-                        let b = &top.atom_types[&template.atoms[atoms[1]].atom_type];
-                        let sig = if top.defaults.comb_rule == 3 {
-                            (a.sigma * b.sigma).sqrt()
+                    let ta_name = &template.atoms[atoms[0]].atom_type;
+                    let tb_name = &template.atoms[atoms[1]].atom_type;
+                    let (sigma, epsilon, c6, c12, origin) = if term.params.is_empty() {
+                        if let Some(pt) = top.pair_types.iter().rev().find(|pt| {
+                            pt.function == term.function.unwrap_or(1)
+                                && ((pt.types[0] == *ta_name && pt.types[1] == *tb_name)
+                                    || (pt.types[0] == *tb_name && pt.types[1] == *ta_name))
+                        }) {
+                            (pt.sigma, pt.epsilon, pt.c6, pt.c12, PairOrigin::Generated)
+                        } else if let Some(nb) = top.nonbond_params.iter().rev().find(|nb| {
+                            nb.function == 1
+                                && ((nb.types[0] == *ta_name && nb.types[1] == *tb_name)
+                                    || (nb.types[0] == *tb_name && nb.types[1] == *ta_name))
+                        }) {
+                            if !top.defaults.gen_pairs {
+                                return Err(format!(
+                                    "{}:{}: unresolved [ pairs ] ({ta_name}, {tb_name}) with gen-pairs=no",
+                                    term.source.file, term.source.line
+                                ));
+                            }
+                            if top.defaults.comb_rule == 1 {
+                                let c6_val = nb.c6 * top.defaults.fudge_lj;
+                                let c12_val = nb.c12 * top.defaults.fudge_lj;
+                                let (sig, eps, _, _) =
+                                    crate::top::lj_from_raw(1, c6_val, c12_val);
+                                (sig, eps, c6_val, c12_val, PairOrigin::Generated)
+                            } else {
+                                let sig = nb.sigma;
+                                let eps = nb.epsilon * top.defaults.fudge_lj;
+                                let c6_val = 4.0 * eps * sig.powi(6);
+                                let c12_val = 4.0 * eps * sig.powi(12);
+                                (sig, eps, c6_val, c12_val, PairOrigin::Generated)
+                            }
                         } else {
-                            a.sigma / 2.0 + b.sigma / 2.0
-                        };
-                        (
-                            sig,
-                            (a.epsilon.sqrt() * b.epsilon.sqrt()) * top.defaults.fudge_lj,
-                            PairOrigin::Generated,
-                        )
+                            if !top.defaults.gen_pairs {
+                                return Err(format!(
+                                    "{}:{}: unresolved [ pairs ] ({ta_name}, {tb_name}) with gen-pairs=no",
+                                    term.source.file, term.source.line
+                                ));
+                            }
+                            let a = &top.atom_types[ta_name];
+                            let b = &top.atom_types[tb_name];
+                            if top.defaults.comb_rule == 1 {
+                                let c6_val = (a.c6 * b.c6).sqrt() * top.defaults.fudge_lj;
+                                let c12_val = (a.c12 * b.c12).sqrt() * top.defaults.fudge_lj;
+                                let (sig, eps, _, _) =
+                                    crate::top::lj_from_raw(1, c6_val, c12_val);
+                                (sig, eps, c6_val, c12_val, PairOrigin::Generated)
+                            } else {
+                                let sig = if top.defaults.comb_rule == 3 {
+                                    (a.sigma * b.sigma).sqrt()
+                                } else {
+                                    a.sigma / 2.0 + b.sigma / 2.0
+                                };
+                                let eps = (a.epsilon.sqrt() * b.epsilon.sqrt())
+                                    * top.defaults.fudge_lj;
+                                let c6_val = 4.0 * eps * sig.powi(6);
+                                let c12_val = 4.0 * eps * sig.powi(12);
+                                (sig, eps, c6_val, c12_val, PairOrigin::Generated)
+                            }
+                        }
                     } else {
-                        (term.params[0], term.params[1], PairOrigin::Explicit)
+                        let (sig, eps, c6_val, c12_val) = crate::top::lj_from_raw(
+                            top.defaults.comb_rule,
+                            term.params[0],
+                            term.params[1],
+                        );
+                        (sig, eps, c6_val, c12_val, PairOrigin::Explicit)
                     };
-                    let c6 = 4.0 * epsilon * sigma.powi(6);
-                    let c12 = 4.0 * epsilon * sigma.powi(12);
                     if ![sigma, epsilon, c6, c12].iter().all(|v| v.is_finite())
-                        || (sigma > 0.0 && epsilon > 0.0 && (c6 == 0.0 || c12 == 0.0))
+                        || (top.defaults.comb_rule != 1
+                            && sigma > 0.0
+                            && epsilon > 0.0
+                            && (c6 == 0.0 || c12 == 0.0))
                     {
                         return Err(format!(
                             "{}:{}: unrepresentable LJ-14 coefficients for {name} atoms {} {}",
@@ -200,9 +254,16 @@ mod tests {
                     particle_type: "A".into(),
                     sigma: 0.34,
                     epsilon: 0.4,
+                    c6: 4.0 * 0.4 * 0.34_f64.powi(6),
+                    c12: 4.0 * 0.4 * 0.34_f64.powi(12),
                     source: source.clone(),
                 },
             )]),
+            nonbond_params: Vec::new(),
+            pair_types: Vec::new(),
+            bond_types: Vec::new(),
+            angle_types: Vec::new(),
+            dihedral_types: Vec::new(),
             templates: BTreeMap::from([(
                 "M".into(),
                 top::Molecule {

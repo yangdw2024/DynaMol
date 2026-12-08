@@ -2,6 +2,27 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.8.0] - 2026-12-08
+
+Backward-compatible minor feature & performance release adding universal GROMACS force-field type-table lookup (`[ nonbond_params ]`, `[ pairtypes ]`, `[ bondtypes ]`, `[ angletypes ]`, `[ dihedraltypes ]` with wildcard `X` and multi-term `funct = 9`, plus `comb-rule = 1` `C6`/`C12` conversion), `dynamol rerun` trajectory energy/force/virial re-evaluation, 4 fs Hydrogen Mass Repartitioning (`--hmr`) & `--constraints all-bonds` with adaptive GPU CSR LINCS convergence guards, 15.8× parallel Cell-list acceleration in `dynamol analyze` (`< 20 s` on 84k OPV), and native `.mdp` import (`--mdp`) with multi-component co-solvent evaporation.
+
+### Added
+- **Universal GROMACS Force-Field Tables & `comb-rule = 1` (`dynamol-io`, `dynamol-cpu`, `dynamol-cuda`, `dynamol-cli`)**:
+  - Implemented `[ nonbond_params ]` pairwise LJ overrides (propagated into CPU `f64` and CUDA `f64`/`--fast` pairwise LJ lookup tables), `comb-rule = 1` (`C6/C12` $\leftrightarrow$ $\sigma/\varepsilon$) conversion, and omitted-parameter automatic lookup in `[ pairtypes ]`, `[ bondtypes ]`, `[ angletypes ]`, and `[ dihedraltypes ]` (including wildcard `X`, bidirectional `[a, b, c, d]` / `[d, c, b, a]` matching, and multi-term `funct = 9` dihedrals) in `top.rs` and `normalize.rs`.
+  - Verified against WSL `GROMACS 2026.3 double`: `comb-rule = 1` (`gmx_d U = 1277.554594 kJ/mol`: `cpu |dU| = 3.004e-7`, `cuda_f64 |dU| = 3.014e-7`, `cuda_fast |dU| = 8.051e-5 kJ/mol`) and `comb-rule = 2` (`gmx_d U = 1377.857226 kJ/mol`: `cpu |dU| = 1.799e-7`, `cuda_f64 |dU| = 1.788e-7`, `cuda_fast |dU| = 6.700e-5 kJ/mol`).
+- **Trajectory Re-Evaluation (`dynamol rerun`)** (`dynamol-cli`, `dynamol-io`):
+  - Added `dynamol rerun <traj.xtc|dmtj> --gro <ref.gro> --top <new.top>` supporting `--thermo`, `--print-forces`, `--csv-dir`, GROMACS-aligned single-precision XTC inverse-precision decoding (`xtc.rs`), automatic triclinic lattice reduction, and automatic GPU engine rebuild when box scale drifts beyond grid capacity.
+  - Verified 7 triclinic frames with swapped `.top` parameters against `gmx_d mdrun -rerun`: `cpu_f64 max|dU| = 4.942e-7 kJ/mol`, `cuda_f64 max|dU| = 4.947e-7 kJ/mol` (`last|dVir| = 1.586e-3 kJ/mol`), `cuda_fast max|dU| = 1.484e-4 kJ/mol`.
+- **4 fs Hydrogen Mass Repartitioning (`--hmr`) & `--constraints all-bonds`** (`dynamol-cli`, `dynamol-cuda`):
+  - Added `--constraints all-bonds` (`lincs_order = 6`, `lincs_iter = 2`) and `--hmr [factor]` (default `3.0`), redistributing heavy-atom mass to bonded hydrogens along `[ bonds ]`/`[ constraints ]` while preserving total molecule mass, COM/DOF, massless virtual sites, and equal-H `SETTLE` triangles.
+  - Upgraded GPU LINCS (`resident_m3.cu`, `resident.rs`) with `LincsCsrGpu` sparse Neumann/rotational projection, adaptive `+8` iteration convergence matching CPU `LincsSystem`, `ERR_LINCS_CONVERGENCE(32)` `1e-3` residual guard, and pre-scaled `d_lj_table` in `--fast` mode.
+  - Verified on mixed bicyclic + `VSOL` + `SETTLE` `all-bonds + --hmr 3.0 --dt 0.004` (`eff_dof = 50.0`, NVE drifts: `cpu_f64 = 0.0015`, `cuda_f64 = 0.0006`, `cuda_fast = 0.0022 kJ/mol`) and on 83,930-atom `PM6:HDO:BT1` (`r_cut = 1.2 nm`, `64³` SPME, `DispCorr = EnerPres`, streaming `.xtc`): peak VRAM `1,387.6 MiB` (`< 1,536 MiB`), `gpu_nb_disp_rebuilds = 0`, `21/21` frames passed `gmx_d check`, NVE `dE/KE = 0.0046`, kernel profile `sum_nb_stream = 2.842 ms/step` (`121.6 ns/day` un-contended kernel bound; measured wall-clock `94.66 ns/day` while sharing GPU 0 with an active external `gmx` job and `106.92 ns/day` under lighter load).
+- **`dynamol analyze` Parallel Cell-List Engine (`rayon`), `--mdp` Adapter & Co-Solvent Evaporation** (`dynamol-cli`, `dynamol-io`, `verification/`):
+  - Refactored `crates/dynamol-cli/src/analyze.rs` with dense template/atom-type integer indexing, packed Cell-list spatial neighbor search, and `rayon` frame parallelism (`< 1e-12` naive reference regression test), cutting 83,930-atom 21-frame 9-CSV analysis from `171.32 s` to `10.873 s` (`~15.8×` speedup, `max_rel = 1.759e-11`) and `10.857 s` (`rho_4fs = 1.1077` vs `rho_2fs = 1.1049 g/cm³`, `rel = 0.2558%`) in full verification.
+  - Added `--mdp <file.mdp>` CLI/workflow support (including `fourier-nx/ny/nz = 0` auto-grid handling and `MDP parity |dU| = 0.00e+00`) plus multi-component co-solvent (`CF,DIO`) evaporation (`6` molecules removed, split `_v0.xtc`/`_v1.xtc` + `.topo.json` verified) and isolated 5-system OPV 4 fs HMR screening (`Binary` + `BT1..BT4`, `analyze_sec = 5.563–8.298 s`, `34/34` read-only sources SHA-256 unchanged).
+- **CI Hardening (`ci.yml`) & `verification/verify_v1_8_0_features.py`**:
+  - Added CPU-only test/clippy CI workflow with Python syntax checks (`py_compile`) and zero-hardcoding path checks across `crates/`, `.github/`, and `verification/`.
+
 ## [1.7.0] - 2026-12-08
 
 Backward-compatible minor feature & performance release adding 2-body and 4-body virtual sites (`[ virtual_sites2 ] funct = 1, 2` for halogen $\sigma$-holes and `[ virtual_sites4 ] funct = 2` `4fdn` alongside full 5-site TIP5P water), triclinic `[ position_restraints ] funct = 1` (`--ref-gro` / workflow `ref_gro`), double-buffered CUDA pinned host memory & background `.xtc`/`.dmtj` streaming I/O, and L3 Flyvbjerg–Petersen block-averaging statistics with multi-system batch OPV screening (`Binary` + `BT1..BT4`).

@@ -47,6 +47,8 @@ pub struct Pair14Gpu {
     pub sigma: f64,
     pub epsilon: f64,
     pub fudge_qq: f64,
+    pub c6: f64,
+    pub c12: f64,
 }
 
 #[repr(C)]
@@ -265,6 +267,24 @@ unsafe extern "C" {
         n_posres: i32,
     ) -> i32;
 
+    fn dynamol_cuda_resident_set_pair_matrix(
+        ptr: *mut c_void,
+        h_pair_c6: *const f64,
+        h_pair_c12: *const f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_lincs_params(
+        ptr: *mut c_void,
+        order: i32,
+        iterations: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_frame(
+        ptr: *mut c_void,
+        h_pos: *const f64,
+        cell_params: *const f64,
+    ) -> i32;
+
     fn dynamol_cuda_resident_prepare_io(ptr: *mut c_void) -> i32;
 
     fn dynamol_cuda_resident_queue_pos_copy(ptr: *mut c_void, slot: i32) -> i32;
@@ -282,6 +302,11 @@ unsafe extern "C" {
 pub struct ResidentGpuEngine {
     ptr: *mut c_void,
     n_atoms: usize,
+    n_types: usize,
+    rc: f64,
+    enable_3dc: bool,
+    enable_walls: bool,
+    init_diag: [f64; 3],
     io_slot_in_flight: [bool; 2],
 }
 
@@ -596,6 +621,11 @@ impl ResidentGpuEngine {
         Ok(Self {
             ptr,
             n_atoms: n,
+            n_types: type_sig.len(),
+            rc,
+            enable_3dc,
+            enable_walls,
+            init_diag: cell.diagonal,
             io_slot_in_flight: [false; 2],
         })
     }
@@ -634,6 +664,11 @@ impl ResidentGpuEngine {
             return Err(format!("ResidentGpuEngine CUDA error status {st}"));
         }
         if err != 0 {
+            if (err & 32) != 0 {
+                return Err(format!(
+                    "ResidentGpuEngine LINCS convergence guard triggered (flags={err})"
+                ));
+            }
             return Err(format!(
                 "ResidentGpuEngine hardware safety guard triggered (flags={err})"
             ));
@@ -700,6 +735,11 @@ impl ResidentGpuEngine {
             return Err(format!("ResidentGpuEngine CUDA burst error status {st}"));
         }
         if err != 0 {
+            if (err & 32) != 0 {
+                return Err(format!(
+                    "ResidentGpuEngine LINCS convergence guard triggered (flags={err})"
+                ));
+            }
             return Err(format!(
                 "ResidentGpuEngine hardware safety guard triggered (flags={err})"
             ));
@@ -858,6 +898,102 @@ impl ResidentGpuEngine {
         let (mut total, mut disp) = (0u64, 0u64);
         unsafe { dynamol_cuda_resident_get_nb_stats(self.ptr, &mut total, &mut disp) };
         (total, disp)
+    }
+
+    pub fn set_pair_matrix(&mut self, pair_c6: &[f64], pair_c12: &[f64]) -> Result<(), String> {
+        let expected = self.n_types * self.n_types;
+        if pair_c6.len() != expected || pair_c12.len() != expected {
+            return Err(format!(
+                "ResidentGpuEngine::set_pair_matrix expected {expected} entries, got {} / {}",
+                pair_c6.len(),
+                pair_c12.len()
+            ));
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_pair_matrix(self.ptr, pair_c6.as_ptr(), pair_c12.as_ptr())
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_pair_matrix failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_lincs_params(&mut self, order: usize, iterations: usize) -> Result<(), String> {
+        if !(1..=12).contains(&order) || iterations < 1 {
+            return Err(format!(
+                "ResidentGpuEngine::set_lincs_params requires order in 1..=12 and iterations >= 1, got ({order}, {iterations})"
+            ));
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_lincs_params(self.ptr, order as i32, iterations as i32)
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_lincs_params failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_frame(&mut self, positions: &[Vec3], cell: Cell) -> Result<(), String> {
+        if positions.len() != self.n_atoms {
+            return Err(format!(
+                "ResidentGpuEngine::set_frame atom count mismatch: expected {}, got {}",
+                self.n_atoms,
+                positions.len()
+            ));
+        }
+        let cell = cell.reduced()?;
+        let [ax, by, cz] = cell.diagonal;
+        if !ax.is_finite() || ax <= 0.0 || !by.is_finite() || by <= 0.0 || !cz.is_finite() || cz <= 0.0 {
+            return Err(format!(
+                "ResidentGpuEngine::set_frame requires positive finite box lengths, got {:?}",
+                cell.diagonal
+            ));
+        }
+        let [bx, cx, cy] = cell.tilt;
+        if bx.abs() > 0.5 * ax + 1e-9 || cx.abs() > 0.5 * ax + 1e-9 || cy.abs() > 0.5 * by + 1e-9 {
+            return Err(format!(
+                "ResidentGpuEngine::set_frame triclinic cell violates skew bounds: diag={:?} tilt={:?}",
+                cell.diagonal, cell.tilt
+            ));
+        }
+        let h00 = 1.0 / ax;
+        let h11 = 1.0 / by;
+        let h01 = -bx / (ax * by);
+        let h12 = -cy / (by * cz);
+        let h02 = (bx * cy - by * cx) / (ax * by * cz);
+        let hx = 1.0 / (h00 * h00 + h01 * h01 + h02 * h02).sqrt();
+        let hy = 1.0 / (h11 * h11 + h12 * h12).sqrt();
+        let min_h = hx.min(hy).min(cz);
+        if 2.0 * self.rc >= min_h {
+            return Err(format!(
+                "ResidentGpuEngine::set_frame cutoff {} nm exceeds half min box height {min_h:.4} nm",
+                self.rc
+            ));
+        }
+        if (self.enable_3dc || self.enable_walls) && (cx.abs() > 1e-12 || cy.abs() > 1e-12) {
+            return Err("ResidentGpuEngine::set_frame 3dc/Z-walls require cx=cy=0".into());
+        }
+        if ax < 0.85 * self.init_diag[0]
+            || by < 0.85 * self.init_diag[1]
+            || cz < 0.85 * self.init_diag[2]
+            || ax > 1.25 * self.init_diag[0]
+            || by > 1.25 * self.init_diag[1]
+            || cz > 1.25 * self.init_diag[2]
+        {
+            return Err("ResidentGpuEngine::set_frame box drifted beyond initial grid capacity".into());
+        }
+        let mut pos_flat = Vec::with_capacity(self.n_atoms * 3);
+        for p in positions {
+            pos_flat.extend_from_slice(p);
+        }
+        let c = [ax, by, cz, bx, cx, cy];
+        let st = unsafe {
+            dynamol_cuda_resident_set_frame(self.ptr, pos_flat.as_ptr(), c.as_ptr())
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_frame failed with status {st}"));
+        }
+        Ok(())
     }
 
     pub fn set_position_restraints(&mut self, posres: &[PosResGpu]) -> Result<(), String> {

@@ -38,6 +38,40 @@ pub fn evaluate_with_comb_rule(
     evaluate_candidates(cell, input, &table, |i, out| grid.neighbors(i, out), None)
 }
 
+pub fn evaluate_with_pair_matrix(
+    cell: Cell,
+    input: &Input<'_>,
+    pair_c6_c12: &[[f64; 2]],
+    special_c6_c12: &[[f64; 2]],
+) -> Result<Output, String> {
+    let cell = input.validate(cell)?;
+    let nt = input.types.len();
+    if pair_c6_c12.len() != nt * nt || special_c6_c12.len() != input.pairs.len() {
+        return Err("invalid LJ pair matrix dimensions".into());
+    }
+    for &[c6, c12] in pair_c6_c12.iter().chain(special_c6_c12.iter()) {
+        if !c6.is_finite() || c6 < 0.0 || !c12.is_finite() || c12 < 0.0 {
+            return Err("invalid C6/C12 LJ pair coefficients".into());
+        }
+    }
+    let grid = Grid::new(cell, input.positions, input.cutoff);
+    let table: Vec<Potential> = pair_c6_c12
+        .iter()
+        .map(|&[c6, c12]| Potential::from_c6_c12(c6, c12, input.cutoff, input.modifier))
+        .collect();
+    let special_table: Vec<Potential> = special_c6_c12
+        .iter()
+        .map(|&[c6, c12]| Potential::from_c6_c12(c6, c12, input.cutoff, Modifier::Plain))
+        .collect();
+    evaluate_candidates(
+        cell,
+        input,
+        &table,
+        |i, out| grid.neighbors(i, out),
+        Some(&special_table),
+    )
+}
+
 /// Displacement-checked candidate rows for one fixed box and cutoff.
 /// Keep the entire grid halo at build time. The force loop applies the current
 /// minimum image and physical cutoff, including after a periodic crossing.
