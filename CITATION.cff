@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "DynaMol"
+version: "1.8.0"
+date-released: "2026-12-09"
+license: "MIT"
+repository-code: "https://github.com/yangdw2024/DynaMol"
+url: "https://github.com/yangdw2024/DynaMol"
+authors:
+  - family-names: "Yang"
+    given-names: "dw"
+    orcid: "https://orcid.org/0009-0006-6247-4924"
+abstract: "Clean-room Rust + CUDA classical molecular dynamics engine for OPV thin-film equilibration, solvent evaporation, and scientific verification against GROMACS."
+keywords:
+  - "molecular-dynamics"
+  - "cuda"
+  - "rust"
+  - "organic-photovoltaics"
+  - "gromacs"
+  - "computational-chemistry"
