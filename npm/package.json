@@ -1,0 +1,44 @@
+{
+  "name": "@yangdw2024/dynamol",
+  "version": "1.8.0",
+  "description": "Cross-platform Node.js CLI wrapper for the native Rust/CUDA DynaMol classical molecular dynamics engine.",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "bin": {
+    "dynamol": "bin/dynamol.js"
+  },
+  "files": [
+    "bin/",
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dynamol",
+    "molecular-dynamics",
+    "computational-chemistry",
+    "opv",
+    "gromacs",
+    "cuda",
+    "simulation",
+    "chemistry-cli"
+  ],
+  "author": "yangdw2024",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangdw2024/DynaMol.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yangdw2024/DynaMol/issues"
+  },
+  "homepage": "https://github.com/yangdw2024/DynaMol#readme",
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

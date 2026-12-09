@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: dynamol-windows-x86_64-cpu.zip
+            archive: zip
+          - os: ubuntu-latest
+            asset: dynamol-linux-x86_64-cpu.tar.gz
+            archive: tar
+          - os: macos-latest
+            asset: dynamol-macos-arm64-cpu.tar.gz
+            archive: tar
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
+      RAYON_NUM_THREADS: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build Release CLI Binary
+        run: cargo build --release -p dynamol-cli --locked
+      - name: Package Windows Archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path .cache/cargo_target/release/dynamol.exe, LICENSE, README.md -DestinationPath "dist/${{ matrix.asset }}" -Force
+      - name: Package Unix Archive
+        if: matrix.archive == 'tar'
+        run: |
+          mkdir -p dist/stage
+          cp .cache/cargo_target/release/dynamol dist/stage/dynamol
+          cp LICENSE README.md dist/stage/
+          tar -czf "dist/${{ matrix.asset }}" -C dist/stage dynamol LICENSE README.md
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish-release:
+    needs: build-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

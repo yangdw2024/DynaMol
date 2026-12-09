@@ -9,20 +9,32 @@ on:
 jobs:
   rust-cpu:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Build & test CPU workspace
         run: cargo test --release --workspace --exclude dynamol-cuda --locked
+      - name: Build release CLI binary
+        run: cargo build --release -p dynamol-cli --locked
       - name: Clippy (strict)
         run: cargo clippy --release --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings
-      - name: Python L1, Ewald & syntax verification
+      - name: Python L1, Ewald, PyPI & syntax verification
         run: |
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
-          python3 -B -m py_compile verification/*.py
+          python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py
+      - name: Verify npm wrapper package manifest & tarball
+        run: |
+          cd npm
+          npm pkg fix
+          npm pack --dry-run
       - name: Repository hygiene & zero-hardcoding guard
         run: |
           python3 - <<'EOF'
@@ -34,9 +46,11 @@ jobs:
           )
           bad = []
           for rel in files:
-              if rel.startswith(("crates/", ".github/")) or (rel.startswith("verification/") and rel.endswith(".py")):
+              if rel.startswith(("crates/", ".github/", "npm/", "packaging/")) or (
+                  rel.startswith("verification/") and rel.endswith(".py")
+              ):
                   p = pathlib.Path(rel)
-                  if p.suffix in {".rs", ".cu", ".py", ".toml", ".yml", ".yaml"}:
+                  if p.suffix in {".rs", ".cu", ".py", ".toml", ".yml", ".yaml", ".js", ".ts", ".json"}:
                       txt = p.read_text(encoding="utf-8", errors="replace")
                       if drive_pat.search(txt):
                           bad.append(rel)

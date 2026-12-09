@@ -5,11 +5,14 @@ edition.workspace = true
 license.workspace = true
 description.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [dependencies]
-dynamol-core = { path = "../dynamol-core" }
+dynamol-core = { version = "1.8.0", path = "../dynamol-core" }
 
 [dev-dependencies]
-dynamol-cpu = { path = "../dynamol-cpu" }
-dynamol-oracle = { path = "../dynamol-oracle" }
+dynamol-cpu = { version = "1.8.0", path = "../dynamol-cpu" }
+dynamol-oracle = { version = "1.8.0", path = "../dynamol-oracle" }
