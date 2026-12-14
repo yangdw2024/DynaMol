@@ -1,6 +1,7 @@
 //! Unified `dynamol run` and `dynamol resume` CLI commands for full-force-field CPU f64 & CUDA GPU MD.
 
 use dynamol_core::Modifier;
+use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::bonded::Potential as BondedPot;
@@ -9,7 +10,8 @@ use dynamol_cpu::engine::{
     EnergyBreakdown, EvalResult, RunSummary, StepRecord, dispersion_correction,
 };
 use dynamol_cpu::engine::{
-    BondedKind, BondedTerm, DispCorr, FullTopology, PositionRestraint, RunConfig, run_md,
+    BondedKind, BondedTerm, CmapTerm, DispCorr, FullTopology, PositionRestraint, RunConfig,
+    UmbrellaRestraint, run_md,
 };
 #[cfg(feature = "cuda")]
 use dynamol_cpu::ensemble::{CRescale, KB, KJ_MOL_NM3_TO_BAR, RngState};
@@ -31,8 +33,8 @@ use dynamol_cpu::vsite::{VSiteKind, VirtualSite};
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::{
-    HarmonicImproperGpu, LincsGpu, Pair14Gpu, PosResGpu, RbDihedralGpu, ResidentGpuEngine,
-    SettleGpu, UbAngleGpu, VSiteGpu,
+    CmapGpu, HarmonicImproperGpu, LincsGpu, Pair14Gpu, PosResGpu, RbDihedralGpu,
+    ResidentGpuEngine, SettleGpu, UbAngleGpu, VSiteGpu,
 };
 use dynamol_io::traj::{TrajFrame, TrajWriter};
 use dynamol_io::xtc::XtcWriter;
@@ -139,6 +141,11 @@ pub(crate) fn build_full_topology_with_options(
     let mut settles = Vec::<SettleConstraint>::new();
     let mut vsites = Vec::<VirtualSite>::new();
     let mut posres = Vec::<PositionRestraint>::new();
+    let mut cmaps = Vec::<CmapTerm>::new();
+    let mut cmap_grids = Vec::<CmapGrid>::with_capacity(model.top.cmap_types.len());
+    for ct in &model.top.cmap_types {
+        cmap_grids.push(CmapGrid::from_raw(ct.n_phi, ct.n_psi, &ct.grid)?);
+    }
     let mut wall_params = Vec::with_capacity(n);
 
     let fudge_qq = model.top.defaults.fudge_qq;
@@ -576,6 +583,22 @@ pub(crate) fn build_full_topology_with_options(
                             },
                         });
                     }
+                    ("cmap", Some(1)) if term.atoms.len() == 5 && !term.params.is_empty() => {
+                        let grid_idx = term.params[0].round() as usize;
+                        if grid_idx >= cmap_grids.len() {
+                            return Err(format!("invalid CMAP grid index {grid_idx}"));
+                        }
+                        cmaps.push(CmapTerm {
+                            atoms: [
+                                offset + term.atoms[0] - 1,
+                                offset + term.atoms[1] - 1,
+                                offset + term.atoms[2] - 1,
+                                offset + term.atoms[3] - 1,
+                                offset + term.atoms[4] - 1,
+                            ],
+                            grid_idx,
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -611,6 +634,9 @@ pub(crate) fn build_full_topology_with_options(
         settles,
         vsites,
         posres,
+        cmaps,
+        cmap_grids,
+        umbrella: None,
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
     })
@@ -801,6 +827,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut gpu_fast = false;
     let mut nstcouple = 1_usize;
     let mut temp_end_k: Option<f64> = None;
+    let mut pull_z: Option<f64> = None;
+    let mut pull_k: Option<f64> = None;
+    let mut pull_group: Option<String> = None;
+    let mut pull_ref: Option<String> = None;
+    let mut pmf_out: Option<PathBuf> = None;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
     let mut p = CommonSimParams::default();
@@ -833,6 +864,26 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--mdp" => { i += 2; }
             "--gro" => { gro = Some(PathBuf::from(next(i)?)); i += 2; }
             "--ref-gro" => { ref_gro = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--pull-z" => { pull_z = Some(next(i)?.parse().map_err(|_| "bad --pull-z")?); i += 2; }
+            "--pull-k" => { pull_k = Some(next(i)?.parse().map_err(|_| "bad --pull-k")?); i += 2; }
+            "--pull-group" => { pull_group = Some(next(i)?.to_string()); i += 2; }
+            "--pull-ref" => { pull_ref = Some(next(i)?.to_string()); i += 2; }
+            "--pmf-out" => { pmf_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--umbrella" => {
+                let parts: Vec<&str> = next(i)?.split(',').collect();
+                if parts.len() < 2 {
+                    return Err("usage: --umbrella <z0_nm>,<k_kj_mol_nm2>[,<group>[,<ref>]]".into());
+                }
+                pull_z = Some(parts[0].parse().map_err(|_| "bad --umbrella z0")?);
+                pull_k = Some(parts[1].parse().map_err(|_| "bad --umbrella k")?);
+                if let Some(g) = parts.get(2) && !g.is_empty() {
+                    pull_group = Some((*g).to_string());
+                }
+                if let Some(r) = parts.get(3) && !r.is_empty() {
+                    pull_ref = Some((*r).to_string());
+                }
+                i += 2;
+            }
             "--top" => { top = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-in" => { cpt_in = Some(PathBuf::from(next(i)?)); i += 2; }
             "--checkpoint-out" => { cpt_out = Some(PathBuf::from(next(i)?)); i += 2; }
@@ -1022,7 +1073,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     } else {
         positions.clone()
     };
-    let topo = build_full_topology_with_options(
+    let mut topo = build_full_topology_with_options(
         &model,
         p.wall_type.as_deref(),
         &ref_positions,
@@ -1031,6 +1082,80 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             hmr_factor: p.hmr_factor,
         },
     )?;
+    if let Some(z0_nm) = pull_z {
+        let k_umb = pull_k.unwrap_or(1000.0);
+        let resolve_group = |spec_opt: Option<&str>, default_first_mol: bool| -> Result<(Vec<usize>, Vec<f64>), String> {
+            let indices: Vec<usize> = match spec_opt {
+                Some(spec) => {
+                    let s = spec.trim();
+                    if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(".."))
+                        && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                    {
+                        if start == 0 || end < start || end > topo.masses.len() {
+                            return Err(format!("atom range {s} out of 1..={}", topo.masses.len()));
+                        }
+                        (start - 1..end).collect()
+                    } else if s.chars().all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace()) {
+                        let mut v = Vec::new();
+                        for tok in s.split(',') {
+                            let idx: usize = tok.trim().parse().map_err(|_| format!("bad atom index {tok}"))?;
+                            if idx == 0 || idx > topo.masses.len() {
+                                return Err(format!("atom index {idx} out of 1..={}", topo.masses.len()));
+                            }
+                            v.push(idx - 1);
+                        }
+                        v
+                    } else {
+                        let mut v = Vec::new();
+                        let mut off = 0usize;
+                        for block in &model.top.blocks {
+                            let tmpl = &model.top.templates[&block.name];
+                            let n_m = tmpl.atoms.len();
+                            for _ in 0..block.count {
+                                if block.name.eq_ignore_ascii_case(s) {
+                                    v.extend(off..off + n_m);
+                                }
+                                off += n_m;
+                            }
+                        }
+                        if v.is_empty() {
+                            return Err(format!("pull group template '{s}' matched 0 atoms"));
+                        }
+                        v
+                    }
+                }
+                None if default_first_mol => {
+                    if let Some(first_blk) = model.top.blocks.first() {
+                        let n_m = model.top.templates[&first_blk.name].atoms.len();
+                        (0..n_m).collect()
+                    } else {
+                        (0..topo.masses.len()).collect()
+                    }
+                }
+                None => Vec::new(),
+            };
+            if indices.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            let m_tot: f64 = indices.iter().map(|&idx| topo.masses[idx]).sum();
+            let weights: Vec<f64> = if m_tot > 0.0 {
+                indices.iter().map(|&idx| topo.masses[idx] / m_tot).collect()
+            } else {
+                vec![1.0 / (indices.len() as f64); indices.len()]
+            };
+            Ok((indices, weights))
+        };
+        let (group_a, weights_a) = resolve_group(pull_group.as_deref(), true)?;
+        let (group_b, weights_b) = resolve_group(pull_ref.as_deref(), false)?;
+        topo.umbrella = Some(UmbrellaRestraint {
+            group_a,
+            weights_a,
+            group_b,
+            weights_b,
+            z0_nm,
+            k_kj_mol_nm2: k_umb,
+        });
+    }
     let velocities: Vec<[f64; 3]> = model
         .gro
         .atoms
@@ -1340,6 +1465,89 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         })
         .collect();
 
+    if let Some(ref pmf_path) = pmf_out
+        && let Some(ref umb) = topo.umbrella
+    {
+        if let Some(parent) = pmf_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut w = BufWriter::new(File::create(pmf_path).map_err(|e| e.to_string())?);
+        writeln!(w, "step,time_ps,z_com_nm,z0_nm,u_umbrella_kj,force_z_kj_mol_nm")
+            .map_err(|e| e.to_string())?;
+        let mut dummy_f = vec![[0.0; 3]; topo.masses.len()];
+        let mut dummy_v = [[0.0; 3]; 3];
+        let mut pmf_wrote_traj = false;
+        if let Some(ref tp) = traj_out {
+            let mut seg_paths = Vec::new();
+            if tp.exists() {
+                seg_paths.push(tp.clone());
+            } else if let (Some(stem), Some(ext)) = (tp.file_stem().and_then(|s| s.to_str()), tp.extension().and_then(|s| s.to_str())) {
+                let parent = tp.parent().unwrap_or_else(|| Path::new("."));
+                for v in 0..64u64 {
+                    let cand = parent.join(format!("{stem}_v{v}.{ext}"));
+                    if cand.exists() {
+                        seg_paths.push(cand);
+                    } else if v > 0 {
+                        break;
+                    }
+                }
+            }
+            for seg in seg_paths {
+                pmf_wrote_traj = true;
+                dynamol_io::traj::for_each_trajectory_chunk(&seg, 1, 0, None, 32, |chunk| {
+                    for f in chunk {
+                        let max_a = umb.group_a.iter().chain(umb.group_b.iter()).copied().max().unwrap_or(0);
+                        if max_a >= f.positions.len() {
+                            continue;
+                        }
+                        if dummy_f.len() < f.positions.len() {
+                            dummy_f.resize(f.positions.len(), [0.0; 3]);
+                        }
+                        dummy_f.fill([0.0; 3]);
+                        dummy_v = [[0.0; 3]; 3];
+                        let (u_umb, z_cur) = dynamol_cpu::engine::evaluate_umbrella_restraint(
+                            f.cell,
+                            &f.positions,
+                            umb,
+                            &mut dummy_f,
+                            &mut dummy_v,
+                        )?;
+                        let fz = -umb.k_kj_mol_nm2 * (z_cur - umb.z0_nm);
+                        writeln!(
+                            w,
+                            "{},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                            f.step, f.time_ps, z_cur, umb.z0_nm, u_umb, fz
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        if !pmf_wrote_traj {
+            let max_a = umb.group_a.iter().chain(umb.group_b.iter()).copied().max().unwrap_or(0);
+            if max_a < summary.final_positions.len() {
+                let (u_umb, z_cur) = dynamol_cpu::engine::evaluate_umbrella_restraint(
+                    summary.final_cell,
+                    &summary.final_positions,
+                    umb,
+                    &mut dummy_f,
+                    &mut dummy_v,
+                )?;
+                let fz = -umb.k_kj_mol_nm2 * (z_cur - umb.z0_nm);
+                writeln!(
+                    w,
+                    "{},{:.6},{:.6},{:.6},{:.6},{:.6}",
+                    summary.final_step, summary.final_time_ps, z_cur, umb.z0_nm, u_umb, fz
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        w.flush().map_err(|e| e.to_string())?;
+    }
+
     let e = &summary.initial_eval.energies;
     let mut out = json!({
         "device": device,
@@ -1377,6 +1585,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "slab_3dc": e.slab_3dc,
             "z_walls": e.z_walls,
             "posres": e.posres,
+            "umbrella": e.umbrella,
             "total_potential": e.total_potential(),
         },
         "initial_virial_kj_mol": summary.initial_eval.virial,
@@ -1592,7 +1801,13 @@ pub(crate) fn build_resident_gpu_engine(
         None => (false, 0.0, 0.0),
     };
 
-    let remove_com_mode: u8 = if cfg.temp_ref_k.is_some() && topo.posres.is_empty() {
+    let remove_com_mode: u8 = if cfg.temp_ref_k.is_some()
+        && topo.posres.is_empty()
+        && topo
+            .umbrella
+            .as_ref()
+            .is_none_or(|u| !u.group_b.is_empty())
+    {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -1665,6 +1880,46 @@ pub(crate) fn build_resident_gpu_engine(
             })
             .collect();
         eng.set_position_restraints(&posres_gpu)?;
+    }
+    if !topo.cmaps.is_empty() {
+        let mut grid_offsets = Vec::with_capacity(topo.cmap_grids.len());
+        let mut flat_coeffs = Vec::<f64>::new();
+        for g in &topo.cmap_grids {
+            grid_offsets.push((flat_coeffs.len() / 16) as i32);
+            for c in &g.coeffs {
+                flat_coeffs.extend_from_slice(c);
+            }
+        }
+        let cmaps_gpu: Vec<CmapGpu> = topo
+            .cmaps
+            .iter()
+            .map(|cm| {
+                let g = &topo.cmap_grids[cm.grid_idx];
+                CmapGpu {
+                    i: cm.atoms[0] as i32,
+                    j: cm.atoms[1] as i32,
+                    k: cm.atoms[2] as i32,
+                    l: cm.atoms[3] as i32,
+                    m: cm.atoms[4] as i32,
+                    grid_offset: grid_offsets[cm.grid_idx],
+                    n_phi: g.n_phi as i32,
+                    n_psi: g.n_psi as i32,
+                }
+            })
+            .collect();
+        eng.set_cmaps(&cmaps_gpu, &flat_coeffs)?;
+    }
+    if let Some(ref umb) = topo.umbrella {
+        let ga: Vec<i32> = umb.group_a.iter().map(|&a| a as i32).collect();
+        let gb: Vec<i32> = umb.group_b.iter().map(|&a| a as i32).collect();
+        eng.set_umbrella(
+            &ga,
+            &umb.weights_a,
+            &gb,
+            &umb.weights_b,
+            umb.z0_nm,
+            umb.k_kj_mol_nm2,
+        )?;
     }
     Ok(eng)
 }
@@ -2024,7 +2279,13 @@ fn run_md_cuda(
         bath_energy_kj = cpt.bath_energy_kj;
     }
 
-    let com_mode: u8 = if cfg.temp_ref_k.is_some() && topo.posres.is_empty() {
+    let com_mode: u8 = if cfg.temp_ref_k.is_some()
+        && topo.posres.is_empty()
+        && topo
+            .umbrella
+            .as_ref()
+            .is_none_or(|u| !u.group_b.is_empty())
+    {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -2135,6 +2396,7 @@ fn run_md_cuda(
             slab_3dc: e0.slab_3dc,
             z_walls: e0.z_walls,
             posres: e0.posres,
+            umbrella: e0.umbrella,
         },
         forces: initial_forces,
         virial: vir0,

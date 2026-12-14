@@ -59,6 +59,7 @@ fn energy_json(e: &EnergyBreakdown) -> serde_json::Value {
         "slab_3dc": e.slab_3dc,
         "z_walls": e.z_walls,
         "posres": e.posres,
+        "umbrella": e.umbrella,
         "total_potential": e.total_potential(),
     })
 }
@@ -403,6 +404,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             slab_3dc: e_res.slab_3dc,
                             z_walls: e_res.z_walls,
                             posres: e_res.posres,
+                            umbrella: e_res.umbrella,
                         },
                         forces,
                         virial: vir,

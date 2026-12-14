@@ -6,6 +6,7 @@ mod inspect;
 mod minimize;
 mod molecular;
 mod molecular_nve;
+mod morphology;
 mod nve;
 mod rerun;
 mod run;
@@ -25,6 +26,7 @@ CORE SUBCOMMANDS:
   rerun           Recompute frame-by-frame energies, forces, and virials on .xtc or .dmtj trajectories
   workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
   analyze         Compute OPV observables from .dmtj or .xtc (IE, FVR, rho(z), selective pi-pi RDF, MSD/D, P2)
+  transport       Compute OPV 3D domain purity, pi-pi percolation & Marcus kMC mobility (--morphology-adv --transport)
   export          Export .dmtj or GROMACS .xtc trajectories to .gro / .pdb / .xtc for GROMACS / MolNova / VMD
   inspect         Validate and summarize GROMACS .gro + .top/.itp molecular topologies
 
@@ -59,6 +61,17 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "analyze") {
         return analyze::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "transport") {
+        if args.len() < 2 || matches!(args[1].as_str(), "-h" | "--help" | "help") {
+            return Err(
+                "usage: dynamol transport <traj.dmtj|traj.xtc> --top <system.top> [--voxel-nm 0.5] [--perc-cutoff 0.7] [--lambda-hole 0.20] [--lambda-elec 0.25] [--v0 0.05] [--beta 5.0] [--coupling-json <file.json>] [--csv-dir <dir>]".into()
+            );
+        }
+        let mut fwd: Vec<String> = args[1..].to_vec();
+        fwd.push("--morphology-adv".to_string());
+        fwd.push("--transport".to_string());
+        return analyze::run(&fwd);
     }
     if args.first().is_some_and(|s| s == "export") {
         return export::run(&args[1..]);

@@ -6,7 +6,7 @@
 
 use dynamol_core::{Cell, Vec3};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"DMTJ";
@@ -133,6 +133,91 @@ pub fn read_trajectory_strided(
     stride: usize,
     max_frames: Option<usize>,
 ) -> Result<Vec<TrajFrame>, String> {
+    let mut frames = Vec::new();
+    for_each_trajectory_chunk(path, stride, 0, max_frames, 64, |chunk| {
+        frames.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(frames)
+}
+
+pub fn count_trajectory_frames_strided(
+    path: &Path,
+    stride: usize,
+    max_frames: Option<usize>,
+) -> Result<usize, String> {
+    if stride == 0 {
+        return Err("frame stride must be >= 1".into());
+    }
+    let f = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let file_len = f.metadata().map_err(|e| format!("metadata failed: {e}"))?.len();
+    let mut r = BufReader::new(f);
+    let mut magic = [0u8; 4];
+    r.read_exact(&mut magic)
+        .map_err(|e| format!("truncated magic: {e}"))?;
+    let magic_be = i32::from_be_bytes(magic);
+    if magic_be == crate::xtc::XTC_MAGIC_1995 || magic_be == crate::xtc::XTC_MAGIC_2023 {
+        drop(r);
+        return crate::xtc::count_xtc_frames_strided(path, stride, max_frames);
+    }
+    if &magic != MAGIC {
+        return Err("invalid trajectory magic (expected DMTJ or GROMACS XTC 1995/2023)".into());
+    }
+    let mut u32_buf = [0u8; 4];
+    r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
+    let ver = u32::from_le_bytes(u32_buf);
+    if ver != FORMAT_V1 && ver != FORMAT_V2_QUANT16 {
+        return Err(format!("unsupported DMTJ version {ver}"));
+    }
+    let mut u64_buf = [0u8; 8];
+    let mut frame_idx = 0usize;
+    let mut kept = 0usize;
+    loop {
+        if max_frames.is_some_and(|m| kept >= m) {
+            break;
+        }
+        match r.read_exact(&mut u64_buf) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.to_string()),
+        }
+        // skip step (8), time_ps (8), cell (48)
+        let pos_hdr = r.seek(std::io::SeekFrom::Current(64))
+            .map_err(|e| e.to_string())?;
+        if pos_hdr > file_len {
+            return Err("truncated DMTJ frame header".into());
+        }
+        r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
+        let n = u32::from_le_bytes(u32_buf) as i64;
+        let body_bytes = if ver == FORMAT_V2_QUANT16 {
+            24 + n * 6
+        } else {
+            n * 12
+        };
+        let pos_body = r.seek(std::io::SeekFrom::Current(body_bytes))
+            .map_err(|e| e.to_string())?;
+        if pos_body > file_len {
+            return Err("truncated DMTJ frame body".into());
+        }
+        if frame_idx.is_multiple_of(stride) {
+            kept += 1;
+        }
+        frame_idx += 1;
+    }
+    Ok(kept)
+}
+
+pub fn for_each_trajectory_chunk<F>(
+    path: &Path,
+    stride: usize,
+    skip_kept: usize,
+    max_frames: Option<usize>,
+    chunk_size: usize,
+    mut on_chunk: F,
+) -> Result<usize, String>
+where
+    F: FnMut(&[TrajFrame]) -> Result<(), String>,
+{
     if stride == 0 {
         return Err("frame stride must be >= 1".into());
     }
@@ -144,7 +229,14 @@ pub fn read_trajectory_strided(
     let magic_be = i32::from_be_bytes(magic);
     if magic_be == crate::xtc::XTC_MAGIC_1995 || magic_be == crate::xtc::XTC_MAGIC_2023 {
         drop(r);
-        return crate::xtc::read_xtc_strided(path, stride, max_frames);
+        return crate::xtc::for_each_xtc_chunk(
+            path,
+            stride,
+            skip_kept,
+            max_frames,
+            chunk_size,
+            on_chunk,
+        );
     }
     if &magic != MAGIC {
         return Err("invalid trajectory magic (expected DMTJ or GROMACS XTC 1995/2023)".into());
@@ -156,11 +248,14 @@ pub fn read_trajectory_strided(
         return Err(format!("unsupported DMTJ version {ver}"));
     }
 
-    let mut frames = Vec::new();
+    let chunk_cap = chunk_size.max(1);
+    let mut chunk = Vec::with_capacity(chunk_cap);
     let mut u64_buf = [0u8; 8];
     let mut frame_idx = 0usize;
+    let mut kept_total = 0usize;
+    let mut emitted_total = 0usize;
     loop {
-        if max_frames.is_some_and(|m| frames.len() >= m) {
+        if max_frames.is_some_and(|m| kept_total >= m) {
             break;
         }
         match r.read_exact(&mut u64_buf) {
@@ -185,7 +280,11 @@ pub fn read_trajectory_strided(
         };
         r.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
         let n = u32::from_le_bytes(u32_buf) as usize;
-        let keep = frame_idx.is_multiple_of(stride);
+        let is_strided = frame_idx.is_multiple_of(stride);
+        let keep = is_strided && kept_total >= skip_kept;
+        if is_strided {
+            kept_total += 1;
+        }
         let mut positions = if keep {
             Vec::with_capacity(n)
         } else {
@@ -231,17 +330,25 @@ pub fn read_trajectory_strided(
             }
         }
         if keep {
-            frames.push(TrajFrame {
+            chunk.push(TrajFrame {
                 topology_version,
                 step,
                 time_ps,
                 cell,
                 positions,
             });
+            emitted_total += 1;
+            if chunk.len() >= chunk_cap {
+                on_chunk(&chunk)?;
+                chunk.clear();
+            }
         }
         frame_idx += 1;
     }
-    Ok(frames)
+    if !chunk.is_empty() {
+        on_chunk(&chunk)?;
+    }
+    Ok(emitted_total)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Candidate exact bonded single points. Uses local forward links and pair virials.
-use dynamol_core::{Cell, SinglePoint, Vec3};
+use dynamol_core::{Cell, SinglePoint, Vec3, cmap::CmapGrid};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Potential {
@@ -49,6 +49,88 @@ fn scale(a: Vec3, s: f64) -> Vec3 {
 }
 fn add(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] + b[i])
+}
+
+struct DihedralGeom {
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    n1: Vec3,
+    n2: Vec3,
+    normals_cross: Vec3,
+    length: f64,
+    x: f64,
+    y: f64,
+    phi: f64,
+}
+
+fn dihedral_geom(a: Vec3, b: Vec3, c: Vec3) -> Result<DihedralGeom, String> {
+    let n1 = cross(a, b);
+    let n2 = cross(b, c);
+    if dot(n1, n1) == 0.0 || dot(n2, n2) == 0.0 {
+        return Err("collinear dihedral".into());
+    }
+    let length = dot(b, b).sqrt();
+    let normals_cross = cross(n1, n2);
+    let x = dot(n1, n2);
+    let y = dot(normals_cross, b) / length;
+    let phi = y.atan2(x);
+    Ok(DihedralGeom {
+        a,
+        b,
+        c,
+        n1,
+        n2,
+        normals_cross,
+        length,
+        x,
+        y,
+        phi,
+    })
+}
+
+fn dihedral_link_grads(g: &DihedralGeom, dphi: f64) -> [Vec3; 3] {
+    let denominator = g.x * g.x + g.y * g.y;
+    let gx = -dphi * g.y / denominator;
+    let gy = dphi * g.x / denominator;
+    let gn1 = add(scale(g.n2, gx), scale(cross(g.n2, g.b), gy / g.length));
+    let gn2 = add(scale(g.n1, gx), scale(cross(g.b, g.n1), gy / g.length));
+    let ga = cross(g.b, gn1);
+    let direct = scale(
+        add(
+            scale(g.normals_cross, 1.0 / g.length),
+            scale(g.b, -g.y / (g.length * g.length)),
+        ),
+        gy,
+    );
+    let gb = add(direct, add(cross(gn1, g.a), cross(g.c, gn2)));
+    let gc = cross(gn2, g.b);
+    [ga, gb, gc]
+}
+
+/// Evaluate a 5-atom CHARMM CMAP term (`[ cmap ] funct = 1`) using bicubic spline interpolation.
+pub fn evaluate_cmap(cell: Cell, xyz: &[Vec3; 5], grid: &CmapGrid) -> Result<SinglePoint, String> {
+    let cell = cell.reduced()?;
+    let links: [Vec3; 4] = std::array::from_fn(|i| crate::vsite::mic_vec(cell, xyz[i + 1], xyz[i]));
+    let g1 = dihedral_geom(links[0], links[1], links[2])?;
+    let g2 = dihedral_geom(links[1], links[2], links[3])?;
+    let (energy, dphi, dpsi) = grid.eval(g1.phi, g2.phi);
+    let [ga1, gb1, gc1] = dihedral_link_grads(&g1, dphi);
+    let [ga2, gb2, gc2] = dihedral_link_grads(&g2, dpsi);
+    let gradients = [ga1, add(gb1, ga2), add(gc1, gb2), gc2];
+
+    let mut out = SinglePoint::zeros(5);
+    out.energy = energy;
+    for (i, (link, gradient)) in links.iter().zip(gradients).enumerate() {
+        for (axis, g) in gradient.into_iter().enumerate() {
+            out.forces[i][axis] += g;
+            out.forces[i + 1][axis] -= g;
+            for (row, &offset) in out.virial.iter_mut().zip(link.iter()) {
+                row[axis] += 0.5 * offset * g;
+            }
+        }
+    }
+    out.checked()
 }
 
 /// Coordinates and forces follow the local topology order.
@@ -202,19 +284,8 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
         Potential::Periodic { .. }
         | Potential::ImproperHarmonic { .. }
         | Potential::RyckaertBellemans { .. } => {
-            let (a, b, c) = (links[0], links[1], links[2]);
-            let n1 = cross(a, b);
-            let n2 = cross(b, c);
-            let n1sq = dot(n1, n1);
-            let n2sq = dot(n2, n2);
-            if n1sq == 0.0 || n2sq == 0.0 {
-                return Err("collinear dihedral".into());
-            }
-            let length = dot(b, b).sqrt();
-            let normals_cross = cross(n1, n2);
-            let x = dot(n1, n2);
-            let y = dot(normals_cross, b) / length;
-            let phi = y.atan2(x);
+            let g = dihedral_geom(links[0], links[1], links[2])?;
+            let phi = g.phi;
             let (energy, dphi) = match potential {
                 Potential::Periodic {
                     phase_radians,
@@ -242,21 +313,7 @@ pub fn evaluate(cell: Cell, xyz: &[Vec3], potential: Potential) -> Result<Single
                 }
                 _ => unreachable!(),
             };
-            let denominator = x * x + y * y;
-            let gx = -dphi * y / denominator;
-            let gy = dphi * x / denominator;
-            let gn1 = add(scale(n2, gx), scale(cross(n2, b), gy / length));
-            let gn2 = add(scale(n1, gx), scale(cross(b, n1), gy / length));
-            let ga = cross(b, gn1);
-            let direct = scale(
-                add(
-                    scale(normals_cross, 1.0 / length),
-                    scale(b, -y / (length * length)),
-                ),
-                gy,
-            );
-            let gb = add(direct, add(cross(gn1, a), cross(c, gn2)));
-            let gc = cross(gn2, b);
+            let [ga, gb, gc] = dihedral_link_grads(&g, dphi);
             (energy, vec![ga, gb, gc])
         }
     };

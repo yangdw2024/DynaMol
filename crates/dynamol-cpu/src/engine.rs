@@ -13,6 +13,7 @@ use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
 use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
+use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
@@ -41,6 +42,22 @@ pub struct PositionRestraint {
     pub fc: Vec3,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CmapTerm {
+    pub atoms: [usize; 5],
+    pub grid_idx: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UmbrellaRestraint {
+    pub group_a: Vec<usize>,
+    pub weights_a: Vec<f64>,
+    pub group_b: Vec<usize>,
+    pub weights_b: Vec<f64>,
+    pub z0_nm: f64,
+    pub k_kj_mol_nm2: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct FullTopology {
     pub atom_types: Vec<AtomType>,
@@ -59,6 +76,9 @@ pub struct FullTopology {
     pub settles: Vec<SettleConstraint>,
     pub vsites: Vec<VirtualSite>,
     pub posres: Vec<PositionRestraint>,
+    pub cmaps: Vec<CmapTerm>,
+    pub cmap_grids: Vec<CmapGrid>,
+    pub umbrella: Option<UmbrellaRestraint>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
 }
@@ -265,6 +285,38 @@ impl FullTopology {
             }
         }
 
+        let mut cmaps = Vec::new();
+        for cm in &self.cmaps {
+            if let (Some(a0), Some(a1), Some(a2), Some(a3), Some(a4)) = (
+                old_to_new[cm.atoms[0]],
+                old_to_new[cm.atoms[1]],
+                old_to_new[cm.atoms[2]],
+                old_to_new[cm.atoms[3]],
+                old_to_new[cm.atoms[4]],
+            ) {
+                cmaps.push(CmapTerm {
+                    atoms: [a0, a1, a2, a3, a4],
+                    grid_idx: cm.grid_idx,
+                });
+            }
+        }
+
+        let umbrella = self.umbrella.as_ref().and_then(|u| {
+            let ga: Option<Vec<usize>> = u.group_a.iter().map(|&a| old_to_new[a]).collect();
+            let gb: Option<Vec<usize>> = u.group_b.iter().map(|&a| old_to_new[a]).collect();
+            match (ga, gb) {
+                (Some(group_a), Some(group_b)) if !group_a.is_empty() => Some(UmbrellaRestraint {
+                    group_a,
+                    weights_a: u.weights_a.clone(),
+                    group_b,
+                    weights_b: u.weights_b.clone(),
+                    z0_nm: u.z0_nm,
+                    k_kj_mol_nm2: u.k_kj_mol_nm2,
+                }),
+                _ => None,
+            }
+        });
+
         Self {
             atom_types: self.atom_types.clone(),
             atom_type_ids,
@@ -282,6 +334,9 @@ impl FullTopology {
             settles,
             vsites,
             posres,
+            cmaps,
+            cmap_grids: self.cmap_grids.clone(),
+            umbrella,
             wall_params,
             comb_rule: self.comb_rule,
         }
@@ -387,6 +442,7 @@ pub struct EnergyBreakdown {
     pub slab_3dc: f64,
     pub z_walls: f64,
     pub posres: f64,
+    pub umbrella: f64,
 }
 
 impl EnergyBreakdown {
@@ -406,6 +462,7 @@ impl EnergyBreakdown {
             + self.slab_3dc
             + self.z_walls
             + self.posres
+            + self.umbrella
     }
 }
 
@@ -504,6 +561,67 @@ pub fn evaluate_position_restraints(
     Ok(energy)
 }
 
+pub fn evaluate_umbrella_restraint(
+    cell: Cell,
+    positions: &[Vec3],
+    umb: &UmbrellaRestraint,
+    forces: &mut [Vec3],
+    virial: &mut [[f64; 3]; 3],
+) -> Result<(f64, f64), String> {
+    if umb.group_a.is_empty() {
+        return Ok((0.0, 0.0));
+    }
+    let lz = cell.diagonal[2];
+    let r0_a = positions[umb.group_a[0]];
+    let z_a: f64 = r0_a[2]
+        + umb
+            .group_a
+            .iter()
+            .zip(&umb.weights_a)
+            .map(|(&idx, &w)| mic_vec(cell, positions[idx], r0_a)[2] * w)
+            .sum::<f64>();
+    if !z_a.is_finite() {
+        return Err("non-finite umbrella group A COM".into());
+    }
+    let dz = if umb.group_b.is_empty() {
+        let mut d = z_a - umb.z0_nm;
+        if lz > 0.0 {
+            d -= lz * (d / lz).round();
+        }
+        d
+    } else {
+        let r0_b = positions[umb.group_b[0]];
+        let z_b: f64 = r0_b[2]
+            + umb
+                .group_b
+                .iter()
+                .zip(&umb.weights_b)
+                .map(|(&idx, &w)| mic_vec(cell, positions[idx], r0_b)[2] * w)
+                .sum::<f64>();
+        if !z_b.is_finite() {
+            return Err("non-finite umbrella group B COM".into());
+        }
+        let mut d = (z_a - z_b) - umb.z0_nm;
+        if lz > 0.0 {
+            d -= lz * (d / lz).round();
+        }
+        d
+    };
+    let rz_vir = umb.z0_nm + dz;
+    let u = 0.5 * umb.k_kj_mol_nm2 * dz * dz;
+    let f_tot = -umb.k_kj_mol_nm2 * dz;
+    for (&idx, &w) in umb.group_a.iter().zip(&umb.weights_a) {
+        forces[idx][2] += f_tot * w;
+    }
+    if !umb.group_b.is_empty() {
+        for (&idx, &w) in umb.group_b.iter().zip(&umb.weights_b) {
+            forces[idx][2] -= f_tot * w;
+        }
+    }
+    virial[2][2] += -0.5 * rz_vir * f_tot;
+    Ok((u, rz_vir))
+}
+
 /// Evaluate all active force-field components on a single configuration.
 pub fn evaluate_full(
     cell: Cell,
@@ -541,6 +659,17 @@ pub fn evaluate_full(
             BondedKind::ImproperDihedral => energies.improper_dih += sp.energy,
         }
         for (&atom_idx, f) in term.atoms.iter().zip(&sp.forces) {
+            for a in 0..3 {
+                forces[atom_idx][a] += f[a];
+            }
+        }
+        add_virial(&mut virial, &sp.virial);
+    }
+    for cm in &topo.cmaps {
+        let xyz5: [Vec3; 5] = std::array::from_fn(|k| eval_pos[cm.atoms[k]]);
+        let sp = bonded::evaluate_cmap(cell, &xyz5, &topo.cmap_grids[cm.grid_idx])?;
+        energies.proper_dih += sp.energy;
+        for (&atom_idx, f) in cm.atoms.iter().zip(&sp.forces) {
             for a in 0..3 {
                 forces[atom_idx][a] += f[a];
             }
@@ -637,6 +766,12 @@ pub fn evaluate_full(
         energies.posres =
             evaluate_position_restraints(cell, eval_pos, &topo.posres, &mut forces, &mut virial)?;
     }
+    // 5a'. Harmonic Z Umbrella Sampling restraint
+    if let Some(ref umb) = topo.umbrella {
+        let (u_umb, _) =
+            evaluate_umbrella_restraint(cell, eval_pos, umb, &mut forces, &mut virial)?;
+        energies.umbrella = u_umb;
+    }
 
     // 5b. Redistribute virtual site forces & transfer virial onto constructing atoms
     if let Some(ref vs) = vsite_sys {
@@ -699,7 +834,13 @@ pub fn run_md(
     };
     let mut topo_ver = evap_runtime.as_ref().map_or(0, |(ds, _, _)| ds.topology_version);
 
-    let com_mode: u8 = if cfg.temp_ref_k.is_some() && active_topo.posres.is_empty() {
+    let com_mode: u8 = if cfg.temp_ref_k.is_some()
+        && active_topo.posres.is_empty()
+        && active_topo
+            .umbrella
+            .as_ref()
+            .is_none_or(|u| !u.group_b.is_empty())
+    {
         if cfg.z_walls.is_some() { 2 } else { 1 }
     } else {
         0
@@ -1085,6 +1226,160 @@ mod tests {
                     "posres virial ({a},{b}) mismatch: ana={vir_ana} fd={vir_fd}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cmap_and_umbrella_fd_force_and_virial() {
+        let cell = Cell {
+            diagonal: [4.2, 4.0, 4.4],
+            tilt: [0.35, -0.25, 0.3],
+        };
+
+        // 1. CHARMM CMAP bicubic spline analytical force & virial vs finite differences
+        let n_grid = 24usize;
+        let step = (2.0 * std::f64::consts::PI) / (n_grid as f64);
+        let mut raw_grid = Vec::with_capacity(n_grid * n_grid);
+        for i in 0..n_grid {
+            let phi = -std::f64::consts::PI + (i as f64) * step;
+            for j in 0..n_grid {
+                let psi = -std::f64::consts::PI + (j as f64) * step;
+                raw_grid.push(4.0 * phi.sin() + 2.5 * (2.0 * psi).cos() + 1.5 * (phi - psi).sin());
+            }
+        }
+        let grid = dynamol_core::cmap::CmapGrid::from_raw(n_grid, n_grid, &raw_grid).unwrap();
+        let xyz = [
+            [0.50, 0.40, 0.60],
+            [0.64, 0.43, 0.62],
+            [0.72, 0.56, 0.65],
+            [0.86, 0.53, 0.72],
+            [0.95, 0.64, 0.69],
+        ];
+        let sp = crate::bonded::evaluate_cmap(cell, &xyz, &grid).unwrap();
+        let h = 1e-6;
+        for atom in 0..5 {
+            for axis in 0..3 {
+                let mut pp = xyz;
+                let mut pm = xyz;
+                pp[atom][axis] += h;
+                pm[atom][axis] -= h;
+                let up = crate::bonded::evaluate_cmap(cell, &pp, &grid).unwrap().energy;
+                let um = crate::bonded::evaluate_cmap(cell, &pm, &grid).unwrap().energy;
+                let f_fd = -(up - um) / (2.0 * h);
+                assert!(
+                    (sp.forces[atom][axis] - f_fd).abs() < 1e-6,
+                    "cmap force ({atom},{axis}) mismatch: ana={} fd={f_fd}",
+                    sp.forces[atom][axis]
+                );
+            }
+        }
+        let eps = 1e-6;
+        for a in 0..3 {
+            for b in a..3 {
+                let eval_strain = |sign: f64| -> f64 {
+                    let s = sign * eps;
+                    let mut p_def = xyz;
+                    for p in &mut p_def {
+                        let old = *p;
+                        p[a] += s * old[b];
+                    }
+                    let mut m = [
+                        [cell.diagonal[0], cell.tilt[0], cell.tilt[1]],
+                        [0.0, cell.diagonal[1], cell.tilt[2]],
+                        [0.0, 0.0, cell.diagonal[2]],
+                    ];
+                    let row_b = m[b];
+                    for (dst, &src) in m[a].iter_mut().zip(row_b.iter()) {
+                        *dst += s * src;
+                    }
+                    let c_def = Cell {
+                        diagonal: [m[0][0], m[1][1], m[2][2]],
+                        tilt: [m[0][1], m[0][2], m[1][2]],
+                    };
+                    crate::bonded::evaluate_cmap(c_def, &p_def, &grid).unwrap().energy
+                };
+                let vir_fd = (eval_strain(1.0) - eval_strain(-1.0)) / (4.0 * eps);
+                let vir_ana = 0.5 * (sp.virial[a][b] + sp.virial[b][a]);
+                assert!(
+                    (vir_ana - vir_fd).abs() < 1e-6,
+                    "cmap virial ({a},{b}) mismatch: ana={vir_ana} fd={vir_fd}"
+                );
+            }
+        }
+
+        // 2. Umbrella Z-restraint (1-group & 2-group across PBC) force & virial vs finite differences
+        let u_pos = [
+            [0.5, 0.5, 0.15],
+            [0.6, 0.5, 4.35], // wrapped across z=4.4 boundary relative to atom 0
+            [1.5, 1.5, 2.30],
+            [1.6, 1.5, 2.50],
+        ];
+        for two_group in [false, true] {
+            let umb = if two_group {
+                UmbrellaRestraint {
+                    group_a: vec![0, 1],
+                    weights_a: vec![0.4, 0.6],
+                    group_b: vec![2, 3],
+                    weights_b: vec![0.5, 0.5],
+                    z0_nm: -2.10,
+                    k_kj_mol_nm2: 1250.0,
+                }
+            } else {
+                UmbrellaRestraint {
+                    group_a: vec![0, 1],
+                    weights_a: vec![0.4, 0.6],
+                    group_b: Vec::new(),
+                    weights_b: Vec::new(),
+                    z0_nm: 0.25,
+                    k_kj_mol_nm2: 950.0,
+                }
+            };
+            let mut f = vec![[0.0; 3]; u_pos.len()];
+            let mut v = [[0.0; 3]; 3];
+            let (u0, _cv) = evaluate_umbrella_restraint(cell, &u_pos, &umb, &mut f, &mut v).unwrap();
+            assert!(u0 > 0.0);
+            for atom in 0..u_pos.len() {
+                for axis in 0..3 {
+                    let mut pp = u_pos;
+                    let mut pm = u_pos;
+                    pp[atom][axis] += h;
+                    pm[atom][axis] -= h;
+                    let mut fp = vec![[0.0; 3]; u_pos.len()];
+                    let mut vp = [[0.0; 3]; 3];
+                    let (up, _) = evaluate_umbrella_restraint(cell, &pp, &umb, &mut fp, &mut vp).unwrap();
+                    let mut fm = vec![[0.0; 3]; u_pos.len()];
+                    let mut vm = [[0.0; 3]; 3];
+                    let (um, _) = evaluate_umbrella_restraint(cell, &pm, &umb, &mut fm, &mut vm).unwrap();
+                    let f_fd = -(up - um) / (2.0 * h);
+                    assert!(
+                        (f[atom][axis] - f_fd).abs() < 1e-6,
+                        "umbrella(two={two_group}) force ({atom},{axis}) mismatch: ana={} fd={f_fd}",
+                        f[atom][axis]
+                    );
+                }
+            }
+            let eval_z_strain = |sign: f64| -> f64 {
+                let s = sign * eps;
+                let mut p_def = u_pos;
+                for p in &mut p_def {
+                    p[2] *= 1.0 + s;
+                }
+                let c_def = Cell {
+                    diagonal: [cell.diagonal[0], cell.diagonal[1], cell.diagonal[2] * (1.0 + s)],
+                    tilt: cell.tilt,
+                };
+                let mut f_tmp = vec![[0.0; 3]; p_def.len()];
+                let mut v_tmp = [[0.0; 3]; 3];
+                evaluate_umbrella_restraint(c_def, &p_def, &umb, &mut f_tmp, &mut v_tmp)
+                    .unwrap()
+                    .0
+            };
+            let vir_zz_fd = (eval_z_strain(1.0) - eval_z_strain(-1.0)) / (4.0 * eps);
+            assert!(
+                (v[2][2] - vir_zz_fd).abs() < 1e-6,
+                "umbrella(two={two_group}) vir_zz mismatch: ana={} fd={vir_zz_fd}",
+                v[2][2]
+            );
         }
     }
 }

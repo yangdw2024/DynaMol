@@ -92,6 +92,19 @@ pub struct PosResGpu {
     pub fc: [f64; 3],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CmapGpu {
+    pub i: i32,
+    pub j: i32,
+    pub k: i32,
+    pub l: i32,
+    pub m: i32,
+    pub grid_offset: i32,
+    pub n_phi: i32,
+    pub n_psi: i32,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResidentEnergies {
     pub bond: f64,
@@ -106,6 +119,7 @@ pub struct ResidentEnergies {
     pub z_walls: f64,
     pub coul_self: f64,
     pub posres: f64,
+    pub umbrella: f64,
     pub kinetic_kj: f64,
     pub virial: [[f64; 3]; 3],
     pub ke_diag: [f64; 3],
@@ -126,6 +140,7 @@ impl ResidentEnergies {
             + self.z_walls
             + self.coul_self
             + self.posres
+            + self.umbrella
     }
 }
 
@@ -265,6 +280,26 @@ unsafe extern "C" {
         ptr: *mut c_void,
         h_posres: *const PosResGpu,
         n_posres: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_cmaps(
+        ptr: *mut c_void,
+        h_cmaps: *const CmapGpu,
+        n_cmaps: i32,
+        h_coeffs: *const f64,
+        n_coeffs_doubles: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_umbrella(
+        ptr: *mut c_void,
+        h_a: *const i32,
+        h_wa: *const f64,
+        n_a: i32,
+        h_b: *const i32,
+        h_wb: *const f64,
+        n_b: i32,
+        z0: f64,
+        k_umb: f64,
     ) -> i32;
 
     fn dynamol_cuda_resident_set_pair_matrix(
@@ -638,7 +673,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 12];
+        let mut e = [0.0f64; 13];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -692,6 +727,7 @@ impl ResidentGpuEngine {
                 z_walls: e[9],
                 coul_self: e[10],
                 posres: e[11],
+                umbrella: e[12],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -709,7 +745,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 12];
+        let mut e = [0.0f64; 13];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -763,6 +799,7 @@ impl ResidentGpuEngine {
                 z_walls: e[9],
                 coul_self: e[10],
                 posres: e[11],
+                umbrella: e[12],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -1021,6 +1058,84 @@ impl ResidentGpuEngine {
         };
         if st != 0 {
             return Err(format!("CUDA set_position_restraints failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_cmaps(&mut self, cmaps: &[CmapGpu], coeffs: &[f64]) -> Result<(), String> {
+        if coeffs.iter().any(|x| !x.is_finite()) {
+            return Err("ResidentGpuEngine::set_cmaps non-finite spline coefficients".into());
+        }
+        let n_cells_total = coeffs.len() / 16;
+        for (idx, cm) in cmaps.iter().enumerate() {
+            for a in [cm.i, cm.j, cm.k, cm.l, cm.m] {
+                if a < 0 || (a as usize) >= self.n_atoms {
+                    return Err(format!("ResidentGpuEngine::set_cmaps atom {a} out of bounds"));
+                }
+            }
+            if cm.n_phi < 4 || cm.n_psi < 4 || cm.grid_offset < 0 {
+                return Err(format!("ResidentGpuEngine::set_cmaps invalid grid in entry {idx}"));
+            }
+            let end = (cm.grid_offset as usize)
+                .checked_add((cm.n_phi as usize) * (cm.n_psi as usize))
+                .ok_or_else(|| "CMAP grid offset overflow".to_string())?;
+            if end > n_cells_total {
+                return Err(format!("ResidentGpuEngine::set_cmaps entry {idx} exceeds coeffs len"));
+            }
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_cmaps(
+                self.ptr,
+                if cmaps.is_empty() { std::ptr::null() } else { cmaps.as_ptr() },
+                cmaps.len() as i32,
+                if coeffs.is_empty() { std::ptr::null() } else { coeffs.as_ptr() },
+                coeffs.len() as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_cmaps failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_umbrella(
+        &mut self,
+        group_a: &[i32],
+        weights_a: &[f64],
+        group_b: &[i32],
+        weights_b: &[f64],
+        z0_nm: f64,
+        k_kj_mol_nm2: f64,
+    ) -> Result<(), String> {
+        if group_a.len() != weights_a.len() || group_b.len() != weights_b.len() {
+            return Err("umbrella group/weight length mismatch".into());
+        }
+        if !z0_nm.is_finite() || !k_kj_mol_nm2.is_finite() || k_kj_mol_nm2 < 0.0 {
+            return Err("ResidentGpuEngine::set_umbrella invalid z0 or negative/non-finite k".into());
+        }
+        for &a in group_a.iter().chain(group_b.iter()) {
+            if a < 0 || (a as usize) >= self.n_atoms {
+                return Err(format!("ResidentGpuEngine::set_umbrella atom {a} out of bounds"));
+            }
+        }
+        if weights_a.iter().chain(weights_b.iter()).any(|w| !w.is_finite()) {
+            return Err("ResidentGpuEngine::set_umbrella non-finite weight".into());
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_umbrella(
+                self.ptr,
+                if group_a.is_empty() { std::ptr::null() } else { group_a.as_ptr() },
+                if weights_a.is_empty() { std::ptr::null() } else { weights_a.as_ptr() },
+                group_a.len() as i32,
+                if group_b.is_empty() { std::ptr::null() } else { group_b.as_ptr() },
+                if weights_b.is_empty() { std::ptr::null() } else { weights_b.as_ptr() },
+                group_b.len() as i32,
+                z0_nm,
+                k_kj_mol_nm2,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_umbrella failed with status {st}"));
         }
         Ok(())
     }

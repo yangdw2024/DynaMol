@@ -172,16 +172,121 @@ pub fn read_xtc_strided(
     stride: usize,
     max_frames: Option<usize>,
 ) -> Result<Vec<TrajFrame>, String> {
+    let mut frames = Vec::new();
+    for_each_xtc_chunk(path, stride, 0, max_frames, 64, |chunk| {
+        frames.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(frames)
+}
+
+/// Count how many frames in a GROMACS `.xtc` file match `stride` (up to `max_frames`)
+/// without decompressing coordinate bitstreams.
+pub fn count_xtc_frames_strided(
+    path: &Path,
+    stride: usize,
+    max_frames: Option<usize>,
+) -> Result<usize, String> {
     if stride == 0 {
         return Err("frame stride must be >= 1".into());
     }
     let f = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let file_len = f.metadata().map_err(|e| format!("metadata failed: {e}"))?.len();
     let mut r = BufReader::new(f);
-    let mut frames = Vec::new();
     let mut frame_idx = 0usize;
+    let mut kept = 0usize;
+    loop {
+        if max_frames.is_some_and(|m| kept >= m) {
+            break;
+        }
+        let Some(magic) = read_i32_be_opt(&mut r)? else {
+            break;
+        };
+        if magic != XTC_MAGIC_1995 && magic != XTC_MAGIC_2023 {
+            return Err(format!(
+                "invalid XTC magic {magic} at frame {frame_idx} in {}",
+                path.display()
+            ));
+        }
+        let natoms_i = read_i32_be(&mut r)?;
+        if natoms_i < 0 {
+            return Err(format!("negative XTC atom count {natoms_i}"));
+        }
+        let natoms = natoms_i as usize;
+        let _step_i = read_i32_be(&mut r)?;
+        let _time_ps = read_f32_be(&mut r)?;
+        for _ in 0..9 {
+            let _ = read_f32_be(&mut r)?;
+        }
+        let lsize = read_i32_be(&mut r)?;
+        if lsize != natoms_i {
+            return Err(format!(
+                "XTC coordinate size {lsize} mismatches natoms {natoms_i}"
+            ));
+        }
+        if natoms <= 9 {
+            let skip_bytes = (natoms as i64) * 12;
+            let pos = r.seek(SeekFrom::Current(skip_bytes))
+                .map_err(|e| format!("XTC seek failed: {e}"))?;
+            if pos > file_len {
+                return Err(format!("truncated XTC frame {frame_idx} in {}", path.display()));
+            }
+        } else {
+            let _precision = read_f32_be(&mut r)?;
+            for _ in 0..7 {
+                let _ = read_i32_be(&mut r)?;
+            }
+            let nbytes: u64 = if magic == XTC_MAGIC_2023 {
+                read_u64_be(&mut r)?
+            } else {
+                read_u32_be(&mut r)? as u64
+            };
+            let pad = (4 - (nbytes % 4)) % 4;
+            let total_skip = nbytes
+                .checked_add(pad)
+                .ok_or_else(|| "XTC frame size overflow".to_string())?;
+            let skip = i64::try_from(total_skip).map_err(|_| "XTC frame skip overflow")?;
+            let pos = r.seek(SeekFrom::Current(skip))
+                .map_err(|e| format!("XTC seek failed: {e}"))?;
+            if pos > file_len {
+                return Err(format!("truncated XTC frame {frame_idx} in {}", path.display()));
+            }
+        }
+        if frame_idx.is_multiple_of(stride) {
+            kept += 1;
+        }
+        frame_idx += 1;
+    }
+    Ok(kept)
+}
+
+/// Stream frames from a GROMACS `.xtc` file in bounded chunks of `chunk_size` frames,
+/// keeping every `stride`-th frame (up to `max_frames` total kept frames) and skipping
+/// the first `skip_kept` kept frames without decompressing them.
+pub fn for_each_xtc_chunk<F>(
+    path: &Path,
+    stride: usize,
+    skip_kept: usize,
+    max_frames: Option<usize>,
+    chunk_size: usize,
+    mut on_chunk: F,
+) -> Result<usize, String>
+where
+    F: FnMut(&[TrajFrame]) -> Result<(), String>,
+{
+    if stride == 0 {
+        return Err("frame stride must be >= 1".into());
+    }
+    let chunk_cap = chunk_size.max(1);
+    let f = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut r = BufReader::new(f);
+    let mut chunk = Vec::with_capacity(chunk_cap);
+    let mut frame_idx = 0usize;
+    let mut kept_total = 0usize;
+    let mut emitted_total = 0usize;
 
     loop {
-        if max_frames.is_some_and(|m| frames.len() >= m) {
+        if max_frames.is_some_and(|m| kept_total >= m) {
             break;
         }
         let Some(magic) = read_i32_be_opt(&mut r)? else {
@@ -218,9 +323,13 @@ pub fn read_xtc_strided(
             ));
         }
 
-        let keep = frame_idx.is_multiple_of(stride);
+        let is_strided = frame_idx.is_multiple_of(stride);
+        let decode_this = is_strided && kept_total >= skip_kept;
+        if is_strided {
+            kept_total += 1;
+        }
         if natoms <= 9 {
-            if keep {
+            if decode_this {
                 let mut positions = Vec::with_capacity(natoms);
                 for _ in 0..natoms {
                     let x = read_f32_be(&mut r)? as f64;
@@ -228,13 +337,18 @@ pub fn read_xtc_strided(
                     let z = read_f32_be(&mut r)? as f64;
                     positions.push([x, y, z]);
                 }
-                frames.push(TrajFrame {
+                chunk.push(TrajFrame {
                     topology_version: 0,
                     step,
                     time_ps,
                     cell,
                     positions,
                 });
+                emitted_total += 1;
+                if chunk.len() >= chunk_cap {
+                    on_chunk(&chunk)?;
+                    chunk.clear();
+                }
             } else {
                 let skip_bytes = (natoms as i64) * 12;
                 r.seek(SeekFrom::Current(skip_bytes))
@@ -276,7 +390,7 @@ pub fn read_xtc_strided(
             ));
         }
 
-        if !keep {
+        if !decode_this {
             let skip = i64::try_from(total_skip).map_err(|_| "XTC frame skip overflow")?;
             r.seek(SeekFrom::Current(skip))
                 .map_err(|e| format!("XTC seek failed: {e}"))?;
@@ -302,17 +416,25 @@ pub fn read_xtc_strided(
             maxint,
             &mut smallidx,
         )?;
-        frames.push(TrajFrame {
+        chunk.push(TrajFrame {
             topology_version: 0,
             step,
             time_ps,
             cell,
             positions,
         });
+        emitted_total += 1;
+        if chunk.len() >= chunk_cap {
+            on_chunk(&chunk)?;
+            chunk.clear();
+        }
         frame_idx += 1;
     }
 
-    Ok(frames)
+    if !chunk.is_empty() {
+        on_chunk(&chunk)?;
+    }
+    Ok(emitted_total)
 }
 
 fn decode_compressed_coords(

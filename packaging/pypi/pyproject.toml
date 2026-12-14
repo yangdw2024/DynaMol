@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dynamol"
-version = "1.8.0"
+version = "1.9.0"
 description = "Clean-room Rust + CUDA classical molecular dynamics engine for OPV thin-film equilibration and evaporation"
 readme = "README.md"
 license = {text = "MIT"}

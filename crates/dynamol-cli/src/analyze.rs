@@ -11,9 +11,15 @@
 //! - Per-component unwrapped COM Mean Square Displacement MSD(t) & Einstein self-diffusion D
 //! - Origin / DoubaoPlot / Matplotlib ready CSV export via `--csv-dir`
 
+use crate::morphology::{
+    ExternalCouplingTable, FrameMorphologyOut, MorphologyConfig, compute_frame_morphology,
+    summarize_and_write_morphology,
+};
 use dynamol_core::Cell;
 use dynamol_cpu::spme::{SpmeParams, erfc_f64};
-use dynamol_io::traj::read_trajectory_strided;
+use dynamol_io::traj::{
+    TrajFrame, count_trajectory_frames_strided, for_each_trajectory_chunk, read_trajectory_strided,
+};
 use rayon::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,34 +30,34 @@ use std::path::PathBuf;
 
 const K_FELEC: f64 = 138.935457644382;
 
-struct MolSpan {
-    template: String,
-    start: usize,
-    len: usize,
-    masses: Vec<f64>,
-    total_mass: f64,
-    heavy_offsets: Vec<usize>,
+pub(crate) struct MolSpan {
+    pub(crate) template: String,
+    pub(crate) start: usize,
+    pub(crate) len: usize,
+    pub(crate) masses: Vec<f64>,
+    pub(crate) total_mass: f64,
+    pub(crate) heavy_offsets: Vec<usize>,
 }
 
-struct FrameTopology {
+pub(crate) struct FrameTopology {
     atom_templates: Vec<String>,
     atom_mol_id: Vec<usize>,
-    atom_is_heavy: Vec<bool>,
+    pub(crate) atom_is_heavy: Vec<bool>,
     atom_is_selected: Vec<bool>,
     atom_charges: Vec<f64>,
     atom_vdw_radii: Vec<f64>,
-    mol_spans: Vec<MolSpan>,
+    pub(crate) mol_spans: Vec<MolSpan>,
     orient_spans: Vec<usize>,
     sel_counts_by_tmpl: BTreeMap<String, usize>,
     heavy_counts_by_tmpl: BTreeMap<String, usize>,
     mol_counts_by_tmpl: BTreeMap<String, usize>,
     total_sel_atoms: usize,
     used_fallback_heavy_sel: bool,
-    tmpl_names: Vec<String>,
-    atom_tmpl_id: Vec<usize>,
-    mol_tmpl_id: Vec<usize>,
+    pub(crate) tmpl_names: Vec<String>,
+    pub(crate) atom_tmpl_id: Vec<usize>,
+    pub(crate) mol_tmpl_id: Vec<usize>,
     atom_type_id: Vec<usize>,
-    n_tmpls: usize,
+    pub(crate) n_tmpls: usize,
     n_types: usize,
     pair_c6: Vec<f64>,
     pair_c12: Vec<f64>,
@@ -384,7 +390,7 @@ fn cell_perp_heights(cell: Cell) -> [f64; 3] {
 
 /// Exact minimum-image displacement vector for arbitrary orthogonal or triclinic cells.
 #[inline]
-fn mic_cell(cell: Cell, d: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mic_cell(cell: Cell, d: [f64; 3]) -> [f64; 3] {
     let [ax, by, cz] = cell.diagonal;
     let [bx, cx, cy] = cell.tilt;
     let nz = (d[2] / cz).round();
@@ -535,7 +541,7 @@ fn compute_fvr_frame(
 
 /// Exact 3x3 symmetric Jacobi eigensolver returning the eigenvector of the smallest eigenvalue
 /// (the plane normal vector of a planar/conjugated molecular fragment).
-fn smallest_eigenvector_3x3(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+pub(crate) fn smallest_eigenvector_3x3(mut a: [[f64; 3]; 3]) -> [f64; 3] {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..32 {
         let mut p = 0usize;
@@ -1187,6 +1193,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut thermo_path: Option<PathBuf> = None;
     let mut top_path: Option<PathBuf> = None;
     let mut csv_dir: Option<PathBuf> = None;
+    let mut morph_cfg = MorphologyConfig::default();
     let mut i = 1;
     while i < args.len() {
         let next = |idx: usize| -> Result<&str, String> {
@@ -1262,18 +1269,109 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 csv_dir = Some(PathBuf::from(next(i)?));
                 i += 2;
             }
+            "--morphology-adv" => {
+                morph_cfg.enabled = true;
+                i += 1;
+            }
+            "--transport" => {
+                morph_cfg.enabled = true;
+                morph_cfg.transport = true;
+                i += 1;
+            }
+            "--voxel-nm" => {
+                morph_cfg.voxel_nm = next(i)?.parse().map_err(|_| "bad --voxel-nm")?;
+                i += 2;
+            }
+            "--perc-cutoff" | "--pi-cutoff" => {
+                morph_cfg.perc_cutoff_nm = next(i)?.parse().map_err(|_| "bad --perc-cutoff")?;
+                i += 2;
+            }
+            "--perc-cos-min" => {
+                morph_cfg.perc_cos_min = next(i)?.parse().map_err(|_| "bad --perc-cos-min")?;
+                i += 2;
+            }
+            "--donor-templates" => {
+                morph_cfg.donor_templates = next(i)?
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                i += 2;
+            }
+            "--acceptor-templates" => {
+                morph_cfg.acceptor_templates = next(i)?
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                i += 2;
+            }
+            "--temp" => {
+                morph_cfg.temp_k = next(i)?.parse().map_err(|_| "bad --temp")?;
+                i += 2;
+            }
+            "--lambda-hole" => {
+                morph_cfg.lambda_hole_ev = next(i)?.parse().map_err(|_| "bad --lambda-hole")?;
+                i += 2;
+            }
+            "--lambda-elec" => {
+                morph_cfg.lambda_elec_ev = next(i)?.parse().map_err(|_| "bad --lambda-elec")?;
+                i += 2;
+            }
+            "--v0" => {
+                morph_cfg.v0_ev = next(i)?.parse().map_err(|_| "bad --v0")?;
+                i += 2;
+            }
+            "--beta" => {
+                morph_cfg.beta_nm_inv = next(i)?.parse().map_err(|_| "bad --beta")?;
+                i += 2;
+            }
+            "--efield" => {
+                morph_cfg.e_field_v_cm = next(i)?.parse().map_err(|_| "bad --efield")?;
+                i += 2;
+            }
+            "--kmc-steps" => {
+                morph_cfg.kmc_steps = next(i)?.parse().map_err(|_| "bad --kmc-steps")?;
+                i += 2;
+            }
+            "--kmc-carriers" => {
+                morph_cfg.kmc_carriers = next(i)?.parse().map_err(|_| "bad --kmc-carriers")?;
+                i += 2;
+            }
+            "--coupling-json" => {
+                morph_cfg.coupling_json = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--seed" => {
+                morph_cfg.seed = next(i)?.parse().map_err(|_| "bad --seed")?;
+                i += 2;
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
 
-    let all_frames = read_trajectory_strided(&path, frame_stride, max_frames)?;
-    if all_frames.is_empty() {
+    let use_streaming = std::env::var("DYNAMOL_ANALYZE_STREAM").as_deref() != Ok("0");
+    let stream_chunk_size = std::env::var("DYNAMOL_ANALYZE_CHUNK")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(16);
+
+    let (all_frames_opt, total_kept) = if use_streaming {
+        let cnt = count_trajectory_frames_strided(&path, frame_stride, max_frames)?;
+        (None, cnt)
+    } else {
+        let loaded = read_trajectory_strided(&path, frame_stride, max_frames)?;
+        let cnt = loaded.len();
+        (Some(loaded), cnt)
+    };
+    if total_kept == 0 {
         return Err("trajectory contains zero frames".into());
     }
-    let prod_start = ((all_frames.len() as f64) * eq_skip)
+    let prod_start = ((total_kept as f64) * eq_skip)
         .floor()
-        .clamp(0.0, all_frames.len().saturating_sub(1) as f64) as usize;
-    let frames = &all_frames[prod_start..];
+        .clamp(0.0, total_kept.saturating_sub(1) as f64) as usize;
+    let n_prod_frames = total_kept - prod_start;
 
     let sel_type_set: BTreeSet<String> = rdf_atom_types_arg
         .as_deref()
@@ -1323,7 +1421,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ie_coul_shift = erfc_f64(ie_beta * ie_cutoff) / ie_cutoff;
 
     let mut z_counts = vec![0.0f64; z_bins];
-    let mut z_frame_profiles: Vec<Vec<f64>> = Vec::with_capacity(frames.len());
+    let mut z_frame_profiles: Vec<Vec<f64>> = Vec::with_capacity(n_prod_frames);
     let mut z_by_tmpl: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut z_stats_by_tmpl: BTreeMap<String, (f64, f64, u64, [u64; 3])> = BTreeMap::new();
     let mut inter_contacts: BTreeMap<String, u64> = BTreeMap::new();
@@ -1335,13 +1433,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut fvr_records: Vec<(u64, f64, f64, f64, f64)> = Vec::new();
     let mut orient_acc: BTreeMap<String, (u64, u64, u64, f64, u64)> = BTreeMap::new();
     let mut orient_series: BTreeMap<String, Vec<(f64, f64, f64, f64)>> = BTreeMap::new();
-    let mut mass_density_series: Vec<f64> = Vec::with_capacity(frames.len());
-    let mut num_density_series: Vec<f64> = Vec::with_capacity(frames.len());
+    let mut mass_density_series: Vec<f64> = Vec::with_capacity(n_prod_frames);
+    let mut num_density_series: Vec<f64> = Vec::with_capacity(n_prod_frames);
     let mut tmpl_frames = 0usize;
     let mut sel_all_norm_sum = 0.0f64;
     let mut sel_pair_norm_sum: BTreeMap<String, f64> = BTreeMap::new();
     let mut ie_min_mol_sum: BTreeMap<String, f64> = BTreeMap::new();
-    let mut time_series = Vec::with_capacity(frames.len());
+    let mut time_series = Vec::with_capacity(n_prod_frames);
+    let mut frame_meta: Vec<(u64, f64, u64, usize)> = Vec::with_capacity(n_prod_frames);
 
     let mut rdf_counts = vec![0.0f64; rdf_bins];
     let mut sel_rdf_all = vec![0.0f64; rdf_bins];
@@ -1357,39 +1456,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     type MsdTrack = (String, [f64; 3], [f64; 3], Vec<[f64; 3]>);
     let mut msd_tracks: BTreeMap<u64, MsdTrack> = BTreeMap::new();
 
-    let last_lz = frames.last().unwrap().cell.diagonal[2];
-    let dz = last_lz / (z_bins as f64);
-
-    // Pre-populate per-version FrameTopology cache sequentially once before parallel frame analysis.
-    if let Some(ref top) = top_opt {
-        for f in frames {
-            let n = f.positions.len();
-            let cache_key = (f.topology_version, n);
-            ft_cache.entry(cache_key).or_insert_with(|| {
-                let resolved_blocks = version_blocks
-                    .get(&f.topology_version)
-                    .cloned()
-                    .filter(|blks| {
-                        let nat: usize = blks
-                            .iter()
-                            .map(|(nm, cnt)| top.templates.get(nm).map_or(0, |t| t.atoms.len()) * (*cnt))
-                            .sum();
-                        nat == n
-                    })
-                    .or_else(|| infer_evaporated_blocks(top, &base_blocks, n));
-                resolved_blocks.map(|blks| {
-                    FrameTopology::from_blocks(top, &blks, &sel_type_set, &sel_res_set)
-                })
-            });
-        }
-    }
-    let msd_first_ver: Option<u64> = frames.iter().find_map(|f| {
-        let key = (f.topology_version, f.positions.len());
-        ft_cache
-            .get(&key)
-            .and_then(|v| v.as_ref())
-            .map(|_| f.topology_version)
-    });
+    let ext_coupling = match morph_cfg.coupling_json {
+        Some(ref cp) => Some(ExternalCouplingTable::load(cp)?),
+        None => None,
+    };
+    let mut morph_frames: Vec<FrameMorphologyOut> = Vec::new();
+    let mut morph_frame_counter = 0usize;
+    let mut last_lz = 0.0f64;
+    let mut msd_first_ver: Option<u64> = None;
 
     let eval_params = PairEvalParams {
         pair_cutoff,
@@ -1412,10 +1486,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         frame_orient: Vec<(u64, u64, u64, f64, u64)>,
         pair_acc: FramePairAccum,
         raw_coms: Option<Vec<[f64; 3]>>,
+        morph: Option<FrameMorphologyOut>,
     }
 
-    let parallel_slabs = frames.len() < 4;
-    let process_frame = |f: &dynamol_io::traj::TrajFrame| -> PerFrameOut {
+    let parallel_slabs = n_prod_frames < 4;
+    let process_frame = |f: &TrajFrame,
+                         ft_cache: &BTreeMap<(u64, usize), Option<FrameTopology>>,
+                         msd_first_ver: Option<u64>,
+                         fidx: usize|
+     -> PerFrameOut {
         let [lx, ly, lz] = f.cell.diagonal;
         let vol = lx * ly * lz;
         let n = f.positions.len();
@@ -1508,6 +1587,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
+        let morph = if morph_cfg.enabled {
+            ft_opt.map(|ft| {
+                compute_frame_morphology(
+                    &f.positions,
+                    f.cell,
+                    ft,
+                    &morph_cfg,
+                    ext_coupling.as_ref(),
+                    f.step,
+                    f.time_ps,
+                    fidx,
+                )
+            })
+        } else {
+            None
+        };
+
         PerFrameOut {
             frame_z_prof,
             z_by_tmpl: z_tmpl,
@@ -1518,19 +1614,69 @@ pub fn run(args: &[String]) -> Result<(), String> {
             frame_orient,
             pair_acc,
             raw_coms,
+            morph,
         }
     };
 
-    let per_frames: Vec<PerFrameOut> = if frames.len() >= 4 {
-        frames.par_iter().map(process_frame).collect()
-    } else {
-        frames.iter().map(process_frame).collect()
-    };
+    let mut process_chunk = |chunk: &[TrajFrame]| -> Result<(), String> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        last_lz = chunk.last().unwrap().cell.diagonal[2];
+        if let Some(ref top) = top_opt {
+            for f in chunk {
+                let n = f.positions.len();
+                let cache_key = (f.topology_version, n);
+                ft_cache.entry(cache_key).or_insert_with(|| {
+                    let resolved_blocks = version_blocks
+                        .get(&f.topology_version)
+                        .cloned()
+                        .filter(|blks| {
+                            let nat: usize = blks
+                                .iter()
+                                .map(|(nm, cnt)| {
+                                    top.templates.get(nm).map_or(0, |t| t.atoms.len()) * (*cnt)
+                                })
+                                .sum();
+                            nat == n
+                        })
+                        .or_else(|| infer_evaporated_blocks(top, &base_blocks, n));
+                    resolved_blocks.map(|blks| {
+                        FrameTopology::from_blocks(top, &blks, &sel_type_set, &sel_res_set)
+                    })
+                });
+                if msd_first_ver.is_none()
+                    && ft_cache.get(&cache_key).and_then(|v| v.as_ref()).is_some()
+                {
+                    msd_first_ver = Some(f.topology_version);
+                }
+            }
+        }
 
-    for (f, pf) in frames.iter().zip(per_frames) {
+        let base_fidx = morph_frame_counter;
+        morph_frame_counter += chunk.len();
+        let per_frames: Vec<PerFrameOut> = if chunk.len() >= 2 {
+            chunk
+                .par_iter()
+                .enumerate()
+                .map(|(li, f)| process_frame(f, &ft_cache, msd_first_ver, base_fidx + li))
+                .collect()
+        } else {
+            chunk
+                .iter()
+                .enumerate()
+                .map(|(li, f)| process_frame(f, &ft_cache, msd_first_ver, base_fidx + li))
+                .collect()
+        };
+
+        for (f, mut pf) in chunk.iter().zip(per_frames) {
+        if let Some(m_out) = pf.morph.take() {
+            morph_frames.push(m_out);
+        }
         let [lx, ly, lz] = f.cell.diagonal;
         let vol = lx * ly * lz;
         let n = f.positions.len();
+        frame_meta.push((f.step, f.time_ps, f.topology_version, n));
         if vol > 0.0 && n > 0 {
             all_rdf_norm_sum += (n as f64) * ((n as f64) / vol);
         }
@@ -1784,9 +1930,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "face_on_fraction_by_template": fo_json,
             "p2_orientation_by_template": p2_json,
         }));
-    }
+        }
+        Ok(())
+    };
 
-    let nf = frames.len() as f64;
+    let processed_frames = if let Some(ref all_frames) = all_frames_opt {
+        let frames = &all_frames[prod_start..];
+        process_chunk(frames)?;
+        frames.len()
+    } else {
+        for_each_trajectory_chunk(
+            &path,
+            frame_stride,
+            prod_start,
+            max_frames,
+            stream_chunk_size,
+            &mut process_chunk,
+        )?
+    };
+    if processed_frames == 0 {
+        return Err("trajectory contains zero production frames".into());
+    }
+    let dz = last_lz / (z_bins as f64);
+    let nf = processed_frames as f64;
     let z_sem_vec: Vec<f64> = (0..z_bins)
         .map(|k| {
             let col: Vec<f64> = z_frame_profiles.iter().map(|r| r[k]).collect();
@@ -2165,13 +2331,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if !by_step.is_empty() && fallback_recs.is_empty() {
                 fallback_recs.extend(by_step.values().copied());
             }
-            let matched: Vec<&serde_json::Value> = frames
+            let matched: Vec<&serde_json::Value> = frame_meta
                 .iter()
-                .filter_map(|f| {
-                    by_step.get(&f.step).copied().filter(|rec| {
+                .filter_map(|&(f_step, f_time_ps, _, _)| {
+                    by_step.get(&f_step).copied().filter(|rec| {
                         rec.get("time_ps")
                             .and_then(|v| v.as_f64())
-                            .is_none_or(|t| (t - f.time_ps).abs() <= 1e-2)
+                            .is_none_or(|t| (t - f_time_ps).abs() <= 1e-2)
                     })
                 })
                 .collect();
@@ -2540,10 +2706,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let topo_versions: Vec<u64> = frames.iter().map(|f| f.topology_version).collect();
-    let atom_counts: Vec<usize> = frames.iter().map(|f| f.positions.len()).collect();
+    let morph_json = if morph_cfg.enabled {
+        summarize_and_write_morphology(&morph_frames, csv_dir.as_deref())?
+    } else {
+        json!(null)
+    };
+    let topo_versions: Vec<u64> = frame_meta.iter().map(|m| m.2).collect();
+    let atom_counts: Vec<usize> = frame_meta.iter().map(|m| m.3).collect();
     let out = json!({
-        "frames": frames.len(),
+        "frames": processed_frames,
         "csv_dir": csv_dir.as_ref().map(|p| p.display().to_string()),
         "topology_versions": topo_versions,
         "atom_counts_per_frame": atom_counts,
@@ -2566,6 +2737,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "pairs": ie_json,
         },
         "free_volume_fraction": fvr_json,
+        "morphology_adv": morph_json,
         "block_statistics": {
             "eq_skip": eq_skip,
             "n_interfaces": n_interfaces,

@@ -264,6 +264,7 @@ mod tests {
             bond_types: Vec::new(),
             angle_types: Vec::new(),
             dihedral_types: Vec::new(),
+            cmap_types: Vec::new(),
             templates: BTreeMap::from([(
                 "M".into(),
                 top::Molecule {

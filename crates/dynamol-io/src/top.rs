@@ -86,6 +86,16 @@ pub struct DihedralType {
     pub source: Source,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct CmapType {
+    pub types: [String; 5],
+    pub function: u32,
+    pub n_phi: usize,
+    pub n_psi: usize,
+    pub grid: Vec<f64>,
+    pub source: Source,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Atom {
     pub nr: usize,
@@ -136,6 +146,7 @@ pub struct Topology {
     pub bond_types: Vec<BondType>,
     pub angle_types: Vec<AngleType>,
     pub dihedral_types: Vec<DihedralType>,
+    pub cmap_types: Vec<CmapType>,
     pub templates: BTreeMap<String, Molecule>,
     pub blocks: Vec<Block>,
     /// Root-relative (slash-separated) file names and SHA-256 of the actual input bytes.
@@ -324,7 +335,7 @@ impl Term {
             "bonds" | "pairs" | "constraints" => 2,
             "angles" | "virtual_sites2" => 3,
             "dihedrals" | "virtual_sites3" => 4,
-            "virtual_sites4" => 5,
+            "virtual_sites4" | "cmap" => 5,
             "settles" | "position_restraints" => 1,
             _ => return Err(format!("unsupported term {kind}")),
         };
@@ -355,6 +366,7 @@ impl Term {
             ("dihedrals", 2) => 2,
             ("dihedrals", 3) => 6,
             ("dihedrals", _) => 3,
+            ("cmap", 1) => 0,
             _ => unreachable!(),
         };
         if values.len() != required
@@ -432,6 +444,8 @@ struct Parser {
     bond_types: Vec<BondType>,
     angle_types: Vec<AngleType>,
     dihedral_types: Vec<DihedralType>,
+    cmap_types: Vec<CmapType>,
+    pending_cmap: Option<(usize, CmapType)>,
     templates: BTreeMap<String, Molecule>,
     current_molecule: Option<String>,
     system: Option<String>,
@@ -444,6 +458,9 @@ struct Parser {
 
 impl Parser {
     fn check_section(&self) -> Result<(), String> {
+        if self.pending_cmap.is_some() {
+            return Err("incomplete [ cmaptypes ] grid before next section".into());
+        }
         if !self.section_has_data
             && matches!(
                 self.section.as_str(),
@@ -478,6 +495,7 @@ impl Parser {
             | "bondtypes"
             | "angletypes"
             | "dihedraltypes"
+            | "cmaptypes"
                 if self.defaults.is_some() && self.system.is_none() =>
             {
                 self.current_molecule = None;
@@ -497,6 +515,7 @@ impl Parser {
             | "virtual_sites2"
             | "virtual_sites3"
             | "virtual_sites4"
+            | "cmap"
                 if self.current_molecule.is_some() => {}
             "system" if !self.templates.is_empty() && self.system.is_none() => {
                 self.current_molecule = None;
@@ -663,6 +682,75 @@ impl Parser {
                     source,
                 });
             }
+            "cmaptypes" => {
+                if let Some((expected, mut ct)) = self.pending_cmap.take() {
+                    for val in &f {
+                        ct.grid.push(number(val, "cmaptypes grid energy")?);
+                    }
+                    if ct.grid.len() > expected {
+                        return Err(format!(
+                            "cmaptypes grid has {} values, expected {expected}",
+                            ct.grid.len()
+                        ));
+                    } else if ct.grid.len() == expected {
+                        self.cmap_types.push(ct);
+                    } else {
+                        self.pending_cmap = Some((expected, ct));
+                    }
+                } else {
+                    let (refs, tail) = f
+                        .split_at_checked(5)
+                        .ok_or("expected i j k l m func nphi npsi in [ cmaptypes ]")?;
+                    for t in refs {
+                        let known = self.atom_types.contains_key(*t)
+                            || self.atom_types.values().any(|at| at.bond_type.as_deref() == Some(*t));
+                        if *t != "X" && !known {
+                            return Err(format!("unknown atom type {t} in [ cmaptypes ]"));
+                        }
+                    }
+                    if tail.len() < 3 {
+                        return Err("missing func nphi npsi in [ cmaptypes ]".into());
+                    }
+                    let function: u32 = integer(tail[0], "cmaptypes function")?;
+                    if function != 1 {
+                        return Err(format!("unsupported cmaptypes function {function}"));
+                    }
+                    let n_phi: usize = integer(tail[1], "cmaptypes nphi")?;
+                    let n_psi: usize = integer(tail[2], "cmaptypes npsi")?;
+                    if n_phi < 4 || n_psi < 4 {
+                        return Err("cmaptypes grid dimensions must be >= 4".into());
+                    }
+                    let expected = n_phi * n_psi;
+                    let mut grid = Vec::with_capacity(expected);
+                    for val in &tail[3..] {
+                        grid.push(number(val, "cmaptypes grid energy")?);
+                    }
+                    let ct = CmapType {
+                        types: [
+                            refs[0].into(),
+                            refs[1].into(),
+                            refs[2].into(),
+                            refs[3].into(),
+                            refs[4].into(),
+                        ],
+                        function,
+                        n_phi,
+                        n_psi,
+                        grid,
+                        source,
+                    };
+                    if ct.grid.len() > expected {
+                        return Err(format!(
+                            "cmaptypes grid has {} values, expected {expected}",
+                            ct.grid.len()
+                        ));
+                    } else if ct.grid.len() == expected {
+                        self.cmap_types.push(ct);
+                    } else {
+                        self.pending_cmap = Some((expected, ct));
+                    }
+                }
+            }
             "moleculetype" if !self.section_has_data => {
                 let [name, nrexcl] = f.as_slice() else {
                     return Err("expected name and nrexcl".into());
@@ -692,7 +780,8 @@ impl Parser {
             | "position_restraints"
             | "virtual_sites2"
             | "virtual_sites3"
-            | "virtual_sites4" => {
+            | "virtual_sites4"
+            | "cmap" => {
                 let name = self
                     .current_molecule
                     .as_ref()
@@ -800,14 +889,40 @@ impl Parser {
         self.files
             .insert(label.clone(), format!("{:x}", Sha256::digest(&bytes)));
         stack.push(file.clone());
-        for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-            let text = line.split_once(';').map_or(line, |(s, _)| s).trim();
+        let mut cont_buf = String::new();
+        let mut cont_line = 1usize;
+        let mut continuing = false;
+        let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
+        for (n, raw_line) in lines.iter().enumerate() {
+            let stripped = raw_line.split_once(';').map_or(*raw_line, |(s, _)| s).trim();
+            if continuing && stripped.is_empty() && n + 1 < lines.len() {
+                continue;
+            }
+            let is_cont = stripped.ends_with('\\');
+            let piece = if is_cont {
+                stripped.strip_suffix('\\').unwrap_or(stripped).trim_end()
+            } else {
+                stripped
+            };
+            if cont_buf.is_empty() {
+                cont_line = n + 1;
+            } else if !piece.is_empty() {
+                cont_buf.push(' ');
+            }
+            cont_buf.push_str(piece);
+            if is_cont && n + 1 < lines.len() {
+                continuing = true;
+                continue;
+            }
+            continuing = false;
+            let text = cont_buf.trim();
             if text.is_empty() {
+                cont_buf.clear();
                 continue;
             }
             let source = Source {
                 file: label.clone(),
-                line: n + 1,
+                line: cont_line,
             };
             if let Some(command) = text.strip_prefix('#') {
                 let (directive, arg) = command
@@ -817,7 +932,7 @@ impl Parser {
                 if directive != "include" {
                     return Err(format!(
                         "{label}:{}: unsupported preprocessor directive #{directive}",
-                        n + 1
+                        cont_line
                     ));
                 }
                 let path = arg
@@ -826,7 +941,7 @@ impl Parser {
                     .and_then(|s| s.strip_suffix('"'))
                     .filter(|s| !s.is_empty() && !s.contains('"'))
                     .ok_or_else(|| {
-                        format!("{label}:{}: expected a quoted relative include path", n + 1)
+                        format!("{label}:{}: expected a quoted relative include path", cont_line)
                     })?;
                 let include = Path::new(path);
                 if include.has_root()
@@ -834,7 +949,7 @@ impl Parser {
                         .components()
                         .any(|p| matches!(p, std::path::Component::Prefix(_)))
                 {
-                    return Err(format!("{label}:{}: include must be relative", n + 1));
+                    return Err(format!("{label}:{}: include must be relative", cont_line));
                 }
                 self.file(
                     root,
@@ -844,11 +959,12 @@ impl Parser {
                         .join(include),
                     stack,
                 )
-                .map_err(|e| format!("{label}:{}: {e}", n + 1))?;
+                .map_err(|e| format!("{label}:{}: {e}", cont_line))?;
             } else {
                 self.row(text, source)
-                    .map_err(|e| format!("{label}:{}: {e}", n + 1))?;
+                    .map_err(|e| format!("{label}:{}: {e}", cont_line))?;
             }
+            cont_buf.clear();
         }
         stack.pop();
         Ok(())
@@ -1041,6 +1157,49 @@ impl Parser {
                         }
                         resolved_terms.push(term);
                     }
+                    "cmap" => {
+                        let a: [&str; 5] = std::array::from_fn(|k| {
+                            mol.atoms[term.atoms[k] - 1].atom_type.as_str()
+                        });
+                        let b: [String; 5] = std::array::from_fn(|k| btype_of(a[k]));
+                        let b_refs: [&str; 5] = std::array::from_fn(|k| b[k].as_str());
+                        let match_cmap = |targets: [&str; 5]| {
+                            self.cmap_types
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, ct)| ct.function == funct)
+                                .filter_map(|(ci, ct)| {
+                                    let mut wilds = 0usize;
+                                    for (p, t) in ct.types.iter().zip(targets.iter()) {
+                                        if p.as_str() == *t {
+                                            continue;
+                                        } else if p.as_str() == "X" {
+                                            wilds += 1;
+                                        } else {
+                                            return None;
+                                        }
+                                    }
+                                    Some((wilds, ci))
+                                })
+                                .min_by_key(|(w, _)| *w)
+                                .map(|(_, ci)| ci)
+                        };
+                        let cmap_idx = match_cmap(b_refs)
+                            .or_else(|| match_cmap(a))
+                            .ok_or_else(|| {
+                                format!(
+                                    "{}:{}: no matching [ cmaptypes ] for ({}, {}, {}, {}, {}, funct={funct})",
+                                    term.source.file, term.source.line, b[0], b[1], b[2], b[3], b[4]
+                                )
+                            })?;
+                        resolved_terms.push(Term {
+                            kind: term.kind.clone(),
+                            atoms: term.atoms.clone(),
+                            function: term.function,
+                            params: vec![cmap_idx as f64],
+                            source: term.source.clone(),
+                        });
+                    }
                     _ => resolved_terms.push(term),
                 }
             }
@@ -1056,6 +1215,7 @@ impl Parser {
             bond_types: self.bond_types,
             angle_types: self.angle_types,
             dihedral_types: self.dihedral_types,
+            cmap_types: self.cmap_types,
             templates: self.templates,
             blocks: self.blocks,
             files: self.files,
