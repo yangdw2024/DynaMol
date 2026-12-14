@@ -42,6 +42,193 @@ pub struct GaussianHill {
     pub sigma: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaussianHill2D {
+    pub center: [f64; 2],
+    pub height: f64,
+    pub sigma: [f64; 2],
+}
+
+fn validate_cv(cv: &CollectiveVariable) -> Result<(), String> {
+    match cv {
+        CollectiveVariable::ComZ {
+            group_a,
+            weights_a,
+            group_b,
+            weights_b,
+            ..
+        }
+        | CollectiveVariable::ComDist {
+            group_a,
+            weights_a,
+            group_b,
+            weights_b,
+        } => {
+            if group_a.is_empty() || group_a.len() != weights_a.len() {
+                return Err("MetaD COM group_a empty or weight mismatch".into());
+            }
+            let sa: f64 = weights_a.iter().sum();
+            if !sa.is_finite() || (sa - 1.0).abs() > 1e-6 {
+                return Err(format!("MetaD group_a weights must sum to 1.0 (got {sa})"));
+            }
+            if !group_b.is_empty() {
+                if group_b.len() != weights_b.len() {
+                    return Err("MetaD COM group_b weight mismatch".into());
+                }
+                let sb: f64 = weights_b.iter().sum();
+                if !sb.is_finite() || (sb - 1.0).abs() > 1e-6 {
+                    return Err(format!("MetaD group_b weights must sum to 1.0 (got {sb})"));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn cv_period(cv: &CollectiveVariable, cell: Cell) -> Option<f64> {
+    match cv {
+        CollectiveVariable::ComZ { periodic, .. } => {
+            if *periodic && cell.diagonal[2] > 0.0 {
+                Some(cell.diagonal[2])
+            } else {
+                None
+            }
+        }
+        CollectiveVariable::ComDist { .. } | CollectiveVariable::Angle { .. } => None,
+        CollectiveVariable::Dihedral { .. } => Some(std::f64::consts::TAU),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metadynamics2DState {
+    pub cvs: [CollectiveVariable; 2],
+    pub hill_height_kj_mol: f64,
+    pub hill_width: [f64; 2],
+    pub bias_factor: f64,
+    pub temperature_k: f64,
+    pub pace: u64,
+    pub hills: Vec<GaussianHill2D>,
+}
+
+impl Metadynamics2DState {
+    pub fn new(
+        cvs: [CollectiveVariable; 2],
+        hill_height_kj_mol: f64,
+        hill_width: [f64; 2],
+        bias_factor: f64,
+        temperature_k: f64,
+        pace: u64,
+    ) -> Result<Self, String> {
+        if !(hill_height_kj_mol.is_finite() && hill_height_kj_mol >= 0.0) {
+            return Err("2D metadynamics hill_height must be finite and >= 0".into());
+        }
+        for (d, &w) in hill_width.iter().enumerate() {
+            if !(w.is_finite() && w > 0.0) {
+                return Err(format!("2D metadynamics hill_width[{d}] must be finite and > 0"));
+            }
+        }
+        if !(temperature_k.is_finite() && temperature_k > 0.0) {
+            return Err("2D metadynamics temperature_k must be finite and > 0".into());
+        }
+        if bias_factor.is_nan() {
+            return Err("2D metadynamics bias_factor must not be NaN".into());
+        }
+        validate_cv(&cvs[0])?;
+        validate_cv(&cvs[1])?;
+        Ok(Self {
+            cvs,
+            hill_height_kj_mol,
+            hill_width,
+            bias_factor,
+            temperature_k,
+            pace,
+            hills: Vec::new(),
+        })
+    }
+
+    pub fn periods(&self, cell: Cell) -> [Option<f64>; 2] {
+        [cv_period(&self.cvs[0], cell), cv_period(&self.cvs[1], cell)]
+    }
+
+    /// Evaluate 2D bias potential V(s0, s1) and gradient [dV/ds0, dV/ds1].
+    pub fn bias_and_deriv(&self, s: [f64; 2], periods: [Option<f64>; 2]) -> (f64, [f64; 2]) {
+        let mut v = 0.0f64;
+        let mut dv = [0.0f64; 2];
+        for h in &self.hills {
+            let mut ds0 = s[0] - h.center[0];
+            if let Some(p) = periods[0] {
+                ds0 -= p * (ds0 / p).round();
+            }
+            let mut ds1 = s[1] - h.center[1];
+            if let Some(p) = periods[1] {
+                ds1 -= p * (ds1 / p).round();
+            }
+            let inv_s0_2 = 1.0 / (h.sigma[0] * h.sigma[0]);
+            let inv_s1_2 = 1.0 / (h.sigma[1] * h.sigma[1]);
+            let arg = -0.5 * (ds0 * ds0 * inv_s0_2 + ds1 * ds1 * inv_s1_2);
+            if arg > -50.0 {
+                let g = h.height * arg.exp();
+                v += g;
+                dv[0] += -ds0 * inv_s0_2 * g;
+                dv[1] += -ds1 * inv_s1_2 * g;
+            }
+        }
+        (v, dv)
+    }
+
+    /// Deposit a new 2D Well-Tempered Gaussian hill at `s = [s0, s1]`.
+    pub fn deposit_hill(&mut self, s: [f64; 2], periods: [Option<f64>; 2]) -> GaussianHill2D {
+        let (v_cur, _) = self.bias_and_deriv(s, periods);
+        let w = if self.bias_factor.is_finite() && self.bias_factor > 1.0 {
+            let delta_t = (self.bias_factor - 1.0) * self.temperature_k;
+            self.hill_height_kj_mol * (-v_cur / (KB * delta_t)).exp()
+        } else {
+            self.hill_height_kj_mol
+        };
+        let hill = GaussianHill2D {
+            center: s,
+            height: w,
+            sigma: self.hill_width,
+        };
+        self.hills.push(hill);
+        hill
+    }
+
+    /// Reconstruct 2D free energy surface F(s0, s1) = -(gamma/(gamma-1)) * V(s0, s1), shifted so min = 0.
+    pub fn reconstruct_fes_2d(
+        &self,
+        grid0: &[f64],
+        grid1: &[f64],
+        periods: [Option<f64>; 2],
+    ) -> Vec<Vec<f64>> {
+        let scale = if self.bias_factor.is_finite() && self.bias_factor > 1.0 {
+            -self.bias_factor / (self.bias_factor - 1.0)
+        } else {
+            -1.0
+        };
+        let mut fes = vec![vec![0.0; grid1.len()]; grid0.len()];
+        let mut min_f = f64::INFINITY;
+        for (i, &s0) in grid0.iter().enumerate() {
+            for (j, &s1) in grid1.iter().enumerate() {
+                let val = scale * self.bias_and_deriv([s0, s1], periods).0;
+                fes[i][j] = val;
+                if val < min_f {
+                    min_f = val;
+                }
+            }
+        }
+        if min_f.is_finite() {
+            for row in &mut fes {
+                for f in row {
+                    *f -= min_f;
+                }
+            }
+        }
+        fes
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetadynamicsState {
     pub cv: CollectiveVariable,
@@ -410,6 +597,229 @@ pub fn evaluate_metadynamics(
     }
 }
 
+/// Apply chain-rule force & virial for a single CV given `dv_ds`, returning the CV value.
+fn eval_cv_and_apply_dv(
+    cell: Cell,
+    positions: &[Vec3],
+    cv: &CollectiveVariable,
+    dv_ds_opt: Option<f64>,
+    forces: &mut [Vec3],
+    virial: &mut [[f64; 3]; 3],
+) -> Result<f64, String> {
+    let n = positions.len();
+    match cv {
+        CollectiveVariable::ComZ {
+            group_a,
+            weights_a,
+            group_b,
+            weights_b,
+            periodic,
+        } => {
+            if group_a.is_empty() || group_a.len() != weights_a.len() {
+                return Err("MetaD ComZ group_a empty or weight mismatch".into());
+            }
+            if group_b.len() != weights_b.len() {
+                return Err("MetaD ComZ group_b weight mismatch".into());
+            }
+            for &idx in group_a.iter().chain(group_b.iter()) {
+                if idx >= n {
+                    return Err(format!("MetaD ComZ atom {idx} out of bounds ({n})"));
+                }
+            }
+            let r0_a = positions[group_a[0]];
+            let z_a: f64 = r0_a[2]
+                + group_a
+                    .iter()
+                    .zip(weights_a)
+                    .map(|(&idx, &w)| mic_vec(cell, positions[idx], r0_a)[2] * w)
+                    .sum::<f64>();
+            let s_raw = if group_b.is_empty() {
+                z_a
+            } else {
+                let r0_b = positions[group_b[0]];
+                let z_b: f64 = r0_b[2]
+                    + group_b
+                        .iter()
+                        .zip(weights_b)
+                        .map(|(&idx, &w)| mic_vec(cell, positions[idx], r0_b)[2] * w)
+                        .sum::<f64>();
+                let mut dz = z_a - z_b;
+                if *periodic && cell.diagonal[2] > 0.0 {
+                    dz -= cell.diagonal[2] * (dz / cell.diagonal[2]).round();
+                }
+                dz
+            };
+            if let Some(dv_ds) = dv_ds_opt {
+                let f_tot = -dv_ds;
+                for (&idx, &w) in group_a.iter().zip(weights_a) {
+                    forces[idx][2] += f_tot * w;
+                }
+                if !group_b.is_empty() {
+                    for (&idx, &w) in group_b.iter().zip(weights_b) {
+                        forces[idx][2] -= f_tot * w;
+                    }
+                }
+                virial[2][2] += -0.5 * s_raw * f_tot;
+            }
+            Ok(s_raw)
+        }
+        CollectiveVariable::ComDist {
+            group_a,
+            weights_a,
+            group_b,
+            weights_b,
+        } => {
+            if group_a.is_empty()
+                || group_b.is_empty()
+                || group_a.len() != weights_a.len()
+                || group_b.len() != weights_b.len()
+            {
+                return Err("MetaD ComDist requires non-empty group_a and group_b".into());
+            }
+            for &idx in group_a.iter().chain(group_b.iter()) {
+                if idx >= n {
+                    return Err(format!("MetaD ComDist atom {idx} out of bounds ({n})"));
+                }
+            }
+            let r0_a = positions[group_a[0]];
+            let mut com_a = r0_a;
+            for (&idx, &w) in group_a.iter().zip(weights_a) {
+                let d = mic_vec(cell, positions[idx], r0_a);
+                for a in 0..3 {
+                    com_a[a] += d[a] * w;
+                }
+            }
+            let r0_b = positions[group_b[0]];
+            let mut com_b = r0_b;
+            for (&idx, &w) in group_b.iter().zip(weights_b) {
+                let d = mic_vec(cell, positions[idx], r0_b);
+                for a in 0..3 {
+                    com_b[a] += d[a] * w;
+                }
+            }
+            let d = mic_vec(cell, com_a, com_b);
+            let r = dot3(d, d).sqrt();
+            if !(r.is_finite() && r > 1e-12) {
+                return Err("MetaD ComDist singular zero distance between group_a and group_b".into());
+            }
+            if let Some(dv_ds) = dv_ds_opt {
+                let scale = dv_ds / r;
+                let g = [d[0] * scale, d[1] * scale, d[2] * scale];
+                for (&idx, &w) in group_a.iter().zip(weights_a) {
+                    for a in 0..3 {
+                        forces[idx][a] -= w * g[a];
+                    }
+                }
+                for (&idx, &w) in group_b.iter().zip(weights_b) {
+                    for a in 0..3 {
+                        forces[idx][a] += w * g[a];
+                    }
+                }
+                for a in 0..3 {
+                    for b in 0..3 {
+                        virial[a][b] += 0.5 * d[a] * g[b];
+                    }
+                }
+            }
+            Ok(r)
+        }
+        CollectiveVariable::Angle { atoms } => {
+            for &idx in atoms {
+                if idx >= n {
+                    return Err(format!("MetaD Angle atom {idx} out of bounds ({n})"));
+                }
+            }
+            let l0 = mic_vec(cell, positions[atoms[1]], positions[atoms[0]]);
+            let l1 = mic_vec(cell, positions[atoms[2]], positions[atoms[1]]);
+            let u_vec = [-l0[0], -l0[1], -l0[2]];
+            let v_vec = l1;
+            let u2 = dot3(u_vec, u_vec);
+            let v2 = dot3(v_vec, v_vec);
+            let normal = cross3(u_vec, v_vec);
+            let s_norm = dot3(normal, normal).sqrt();
+            if !(s_norm.is_finite() && s_norm > 1e-14) {
+                return Err("MetaD Angle collinear geometry".into());
+            }
+            let c = dot3(u_vec, v_vec);
+            let theta = s_norm.atan2(c);
+            if let Some(dv_dtheta) = dv_ds_opt {
+                let g_fac = dv_dtheta / s_norm;
+                let du = [
+                    (u_vec[0] * (c / u2) - v_vec[0]) * g_fac,
+                    (u_vec[1] * (c / u2) - v_vec[1]) * g_fac,
+                    (u_vec[2] * (c / u2) - v_vec[2]) * g_fac,
+                ];
+                let dv = [
+                    (v_vec[0] * (c / v2) - u_vec[0]) * g_fac,
+                    (v_vec[1] * (c / v2) - u_vec[1]) * g_fac,
+                    (v_vec[2] * (c / v2) - u_vec[2]) * g_fac,
+                ];
+                let grads = [[-du[0], -du[1], -du[2]], dv];
+                let links = [l0, l1];
+                for (k, (link, grad)) in links.iter().zip(grads.iter()).enumerate() {
+                    let i = atoms[k];
+                    let j = atoms[k + 1];
+                    for a in 0..3 {
+                        forces[i][a] += grad[a];
+                        forces[j][a] -= grad[a];
+                        for b in 0..3 {
+                            virial[b][a] += 0.5 * link[b] * grad[a];
+                        }
+                    }
+                }
+            }
+            Ok(theta)
+        }
+        CollectiveVariable::Dihedral { atoms } => {
+            for &idx in atoms {
+                if idx >= n {
+                    return Err(format!("MetaD Dihedral atom {idx} out of bounds ({n})"));
+                }
+            }
+            let l0 = mic_vec(cell, positions[atoms[1]], positions[atoms[0]]);
+            let l1 = mic_vec(cell, positions[atoms[2]], positions[atoms[1]]);
+            let l2 = mic_vec(cell, positions[atoms[3]], positions[atoms[2]]);
+            let geom = dihedral_geom(l0, l1, l2)?;
+            if let Some(dv_dphi) = dv_ds_opt {
+                let grads = dihedral_link_grads(&geom, dv_dphi);
+                let links = [l0, l1, l2];
+                for (k, (link, grad)) in links.iter().zip(grads.iter()).enumerate() {
+                    let i = atoms[k];
+                    let j = atoms[k + 1];
+                    for a in 0..3 {
+                        forces[i][a] += grad[a];
+                        forces[j][a] -= grad[a];
+                        for b in 0..3 {
+                            virial[b][a] += 0.5 * link[b] * grad[a];
+                        }
+                    }
+                }
+            }
+            Ok(geom.phi)
+        }
+    }
+}
+
+/// Evaluate 2D WT-MetaD bias energy, analytical forces, and affine-strain virial.
+/// Returns `(bias_energy_kj_mol, [cv0, cv1])`.
+pub fn evaluate_metadynamics_2d(
+    cell: Cell,
+    positions: &[Vec3],
+    state: &Metadynamics2DState,
+    forces: &mut [Vec3],
+    virial: &mut [[f64; 3]; 3],
+) -> Result<(f64, [f64; 2]), String> {
+    let s0 = eval_cv_and_apply_dv(cell, positions, &state.cvs[0], None, forces, virial)?;
+    let s1 = eval_cv_and_apply_dv(cell, positions, &state.cvs[1], None, forces, virial)?;
+    let periods = state.periods(cell);
+    let (u, dv) = state.bias_and_deriv([s0, s1], periods);
+    if !state.hills.is_empty() {
+        eval_cv_and_apply_dv(cell, positions, &state.cvs[0], Some(dv[0]), forces, virial)?;
+        eval_cv_and_apply_dv(cell, positions, &state.cvs[1], Some(dv[1]), forces, virial)?;
+    }
+    Ok((u, [s0, s1]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +1073,139 @@ mod tests {
         assert!(
             rmse < 0.8,
             "WT-MetaD double-well FES RMSE={rmse:.3} kJ/mol exceeds 0.8 kJ/mol"
+        );
+    }
+
+    #[test]
+    fn metad_2d_matches_force_and_virial_finite_differences_and_reconstructs_2d_fes() {
+        let cell = triclinic_cell();
+        let pos = vec![
+            [0.6, 0.5, 0.8],
+            [1.4, 0.8, 1.2],
+            [1.9, 1.5, 1.0],
+            [2.5, 1.2, 1.8],
+            [3.1, 2.3, 2.6],
+            [3.6, 2.7, 3.1],
+        ];
+        let mut st = Metadynamics2DState::new(
+            [
+                CollectiveVariable::ComDist {
+                    group_a: vec![0, 1],
+                    weights_a: vec![0.4, 0.6],
+                    group_b: vec![4, 5],
+                    weights_b: vec![0.5, 0.5],
+                },
+                CollectiveVariable::Dihedral { atoms: [0, 1, 2, 3] },
+            ],
+            1.5,
+            [0.18, 0.35],
+            8.0,
+            300.0,
+            10,
+        )
+        .unwrap();
+        let mut f0 = vec![[0.0; 3]; pos.len()];
+        let mut v0 = [[0.0; 3]; 3];
+        let (_, s_cur) = evaluate_metadynamics_2d(cell, &pos, &st, &mut f0, &mut v0).unwrap();
+        let periods = st.periods(cell);
+        st.deposit_hill([s_cur[0] - 0.12, s_cur[1] + 0.25], periods);
+        st.deposit_hill([s_cur[0] + 0.08, s_cur[1] - 0.18], periods);
+
+        let mut forces = vec![[0.0; 3]; pos.len()];
+        let mut virial = [[0.0; 3]; 3];
+        let (u0, _) = evaluate_metadynamics_2d(cell, &pos, &st, &mut forces, &mut virial).unwrap();
+        assert!(u0.is_finite());
+
+        // Force FD
+        let h = 1e-6;
+        let mut max_f_err = 0.0f64;
+        for i in 0..pos.len() {
+            for a in 0..3 {
+                let mut pp = pos.clone();
+                let mut pm = pos.clone();
+                pp[i][a] += h;
+                pm[i][a] -= h;
+                let mut ft = vec![[0.0; 3]; pos.len()];
+                let mut vt = [[0.0; 3]; 3];
+                let (up, _) = evaluate_metadynamics_2d(cell, &pp, &st, &mut ft, &mut vt).unwrap();
+                let (um, _) = evaluate_metadynamics_2d(cell, &pm, &st, &mut ft, &mut vt).unwrap();
+                let f_fd = -(up - um) / (2.0 * h);
+                max_f_err = max_f_err.max((forces[i][a] - f_fd).abs());
+            }
+        }
+        assert!(max_f_err < 1e-7, "2D MetaD force FD max_err={max_f_err:.3e}");
+
+        // 2D Langevin double-well FES reconstruction: U(x,y) = 4*(x^2 - 1)^2 + 3*(y^2 - 1)^2
+        let temp_k = 300.0;
+        let kbt = KB * temp_k;
+        let mut st2 = Metadynamics2DState::new(
+            [
+                CollectiveVariable::ComZ {
+                    group_a: vec![0],
+                    weights_a: vec![1.0],
+                    group_b: vec![],
+                    weights_b: vec![],
+                    periodic: false,
+                },
+                CollectiveVariable::ComZ {
+                    group_a: vec![1],
+                    weights_a: vec![1.0],
+                    group_b: vec![],
+                    weights_b: vec![],
+                    periodic: false,
+                },
+            ],
+            0.35,
+            [0.22, 0.22],
+            5.0,
+            temp_k,
+            25,
+        )
+        .unwrap();
+        let mut rng_s = 0xCAFE_BABE_1234_5678u64;
+        let mut randn = || -> f64 {
+            let mut next = || {
+                rng_s = rng_s.wrapping_add(0x9e3779b97f4a7c15);
+                let mut z = rng_s;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                z ^ (z >> 31)
+            };
+            let u1 = ((next() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64);
+            let u2 = ((next() >> 11) as f64 + 0.5) / ((1u64 << 53) as f64);
+            (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        };
+        let dt = 0.002;
+        let noise_amp = (2.0 * kbt * dt).sqrt();
+        let mut x = -1.0f64;
+        let mut y = -1.0f64;
+        for step in 1..=80_000u64 {
+            let dvx = 16.0 * x * (x * x - 1.0);
+            let dvy = 12.0 * y * (y * y - 1.0);
+            let (_, dv_b) = st2.bias_and_deriv([x, y], [None, None]);
+            x += -(dvx + dv_b[0]) * dt + noise_amp * randn();
+            y += -(dvy + dv_b[1]) * dt + noise_amp * randn();
+            if step % st2.pace == 0 {
+                st2.deposit_hill([x, y], [None, None]);
+            }
+        }
+        let grid: Vec<f64> = (-12..=12).map(|i| i as f64 * 0.1).collect();
+        let fes = st2.reconstruct_fes_2d(&grid, &grid, [None, None]);
+        let mut diffs = Vec::new();
+        for (i, &gx) in grid.iter().enumerate() {
+            for (j, &gy) in grid.iter().enumerate() {
+                let exact = 4.0 * (gx * gx - 1.0).powi(2) + 3.0 * (gy * gy - 1.0).powi(2);
+                if exact <= 8.0 {
+                    diffs.push(fes[i][j] - exact);
+                }
+            }
+        }
+        let mean_d = diffs.iter().sum::<f64>() / (diffs.len() as f64);
+        let rmse = (diffs.iter().map(|&d| (d - mean_d).powi(2)).sum::<f64>() / (diffs.len() as f64))
+            .sqrt();
+        assert!(
+            rmse < 1.5,
+            "2D WT-MetaD double-well FES RMSE={rmse:.3} kJ/mol exceeds 1.5 kJ/mol"
         );
     }
 }

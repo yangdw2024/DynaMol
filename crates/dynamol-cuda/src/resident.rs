@@ -328,6 +328,31 @@ unsafe extern "C" {
     ) -> i32;
 
     fn dynamol_cuda_resident_get_metad_cv(ptr: *mut c_void, h_cv_out: *mut f64) -> i32;
+    fn dynamol_cuda_resident_gather_subset_pos(
+        ptr: *mut c_void,
+        h_subset_idx: *const i32,
+        n_subset: i32,
+        h_pos_out: *mut f64,
+        h_cell6_out: *mut f64,
+    ) -> i32;
+    fn dynamol_cuda_resident_add_subset_forces(
+        ptr: *mut c_void,
+        h_subset_idx: *const i32,
+        n_subset: i32,
+        h_forces_in: *const f64,
+        h_vir6_in: *const f64,
+    ) -> i32;
+    fn dynamol_cuda_resident_integrate_f64(
+        ptr: *mut c_void,
+        dt: f64,
+        v_scale: f64,
+        mu_xy: f64,
+        mu_z: f64,
+        h_ke_out: *mut f64,
+        h_virial6_out: *mut f64,
+        h_ke_diag3_out: *mut f64,
+        h_err_out: *mut u32,
+    ) -> i32;
 
     #[allow(clippy::too_many_arguments)]
     fn dynamol_cuda_resident_set_alchemical(
@@ -1281,6 +1306,126 @@ impl ResidentGpuEngine {
         Ok(cv)
     }
 
+    /// Gather only the ML/MM subset atom coordinates D2H (`3 * n_subset` f64) + current cell.
+    pub fn gather_subset_pos(&self, subset: &[usize]) -> Result<(Cell, Vec<Vec3>), String> {
+        let n = subset.len();
+        if n == 0 {
+            return Ok((
+                Cell {
+                    diagonal: [0.0; 3],
+                    tilt: [0.0; 3],
+                },
+                Vec::new(),
+            ));
+        }
+        let idx_i32: Vec<i32> = subset.iter().map(|&i| i as i32).collect();
+        let mut flat = vec![0.0f64; 3 * n];
+        let mut c6 = [0.0f64; 6];
+        let st = unsafe {
+            dynamol_cuda_resident_gather_subset_pos(
+                self.ptr,
+                idx_i32.as_ptr(),
+                n as i32,
+                flat.as_mut_ptr(),
+                c6.as_mut_ptr(),
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA gather_subset_pos failed with status {st}"));
+        }
+        let cell = Cell {
+            diagonal: [c6[0], c6[1], c6[2]],
+            tilt: [c6[3], c6[4], c6[5]],
+        };
+        let pos: Vec<Vec3> = (0..n)
+            .map(|k| [flat[3 * k], flat[3 * k + 1], flat[3 * k + 2]])
+            .collect();
+        Ok((cell, pos))
+    }
+
+    /// Add external ML/MM subset forces H2D onto `d_forces` and symmetric virial onto `d_virial`.
+    pub fn add_subset_forces(
+        &mut self,
+        subset: &[usize],
+        forces: &[Vec3],
+        virial: [[f64; 3]; 3],
+    ) -> Result<(), String> {
+        let n = subset.len();
+        if n == 0 {
+            return Ok(());
+        }
+        if forces.len() != n {
+            return Err("add_subset_forces length mismatch".into());
+        }
+        let idx_i32: Vec<i32> = subset.iter().map(|&i| i as i32).collect();
+        let mut flat = Vec::with_capacity(3 * n);
+        for f in forces {
+            flat.extend_from_slice(f);
+        }
+        let vir6 = [
+            virial[0][0],
+            virial[1][1],
+            virial[2][2],
+            0.5 * (virial[0][1] + virial[1][0]),
+            0.5 * (virial[0][2] + virial[2][0]),
+            0.5 * (virial[1][2] + virial[2][1]),
+        ];
+        let st = unsafe {
+            dynamol_cuda_resident_add_subset_forces(
+                self.ptr,
+                idx_i32.as_ptr(),
+                n as i32,
+                flat.as_ptr(),
+                vir6.as_ptr(),
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA add_subset_forces failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Execute only the f64 post-force leapfrog + LINCS/SETTLE + velocity/box integration step
+    /// (used by GPU-Hybrid ML/MM after injecting external subset forces into `d_forces`).
+    #[allow(clippy::type_complexity)]
+    pub fn integrate_f64(
+        &mut self,
+        dt: f64,
+        v_scale: f64,
+        mu_xy: f64,
+        mu_z: f64,
+    ) -> Result<(f64, [[f64; 3]; 3], [f64; 6]), String> {
+        let mut ke = 0.0f64;
+        let mut v6 = [0.0f64; 6];
+        let mut ke6 = [0.0f64; 6];
+        let mut err = 0u32;
+        let st = unsafe {
+            dynamol_cuda_resident_integrate_f64(
+                self.ptr,
+                dt,
+                v_scale,
+                mu_xy,
+                mu_z,
+                &mut ke,
+                v6.as_mut_ptr(),
+                ke6.as_mut_ptr(),
+                &mut err,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA integrate_f64 failed with status {st}"));
+        }
+        if err != 0 {
+            return Err(format!("CUDA integrate_f64 runtime error flag 0x{err:x}"));
+        }
+        let vir = [
+            [v6[0], v6[3], v6[4]],
+            [v6[3], v6[1], v6[5]],
+            [v6[4], v6[5], v6[2]],
+        ];
+        Ok((ke, vir, ke6))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_alchemical(
         &mut self,
@@ -1321,6 +1466,9 @@ impl ResidentGpuEngine {
                 i32::from(couple_intramol),
             )
         };
+        if st == 3 {
+            return Err("3dc alchemical State B net charge exceeds neutrality tolerance 1e-4 e".into());
+        }
         if st != 0 {
             return Err(format!("CUDA set_alchemical failed with status {st}"));
         }

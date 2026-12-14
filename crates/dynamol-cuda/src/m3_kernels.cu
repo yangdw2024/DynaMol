@@ -364,6 +364,15 @@ __global__ void kernel_spme_kspace(cufftDoubleComplex* grid, int nx, int ny, int
     int tmp = tid / nz;
     int iy = tmp % ny;
     int ix = tmp / ny;
+    bool is_tric = (fabs(cell.bx) > 1e-12 || fabs(cell.cx) > 1e-12 || fabs(cell.cy) > 1e-12);
+    bool is_nyq = (((nx & 1) == 0 && ix == (nx >> 1))
+                || ((ny & 1) == 0 && iy == (ny >> 1))
+                || ((nz & 1) == 0 && iz == (nz >> 1)));
+    if (is_tric && is_nyq) {
+        grid[tid].x = 0.0;
+        grid[tid].y = 0.0;
+        return;
+    }
 
     double kx_i = (ix <= nx / 2) ? static_cast<double>(ix) : static_cast<double>(ix - nx);
     double ky_i = (iy <= ny / 2) ? static_cast<double>(iy) : static_cast<double>(iy - ny);

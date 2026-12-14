@@ -8,9 +8,14 @@
 use crate::alchemical::{AlchemicalConfig, evaluate_alchemical_nonbonded};
 use crate::bonded::{self, Potential as BondedPot};
 use crate::ensemble::{BarostatMode, CRescale, Checkpoint, KB, RngState, VRescale};
-use crate::film::{WallAtomParams, ZWallConfig, evaluate_3dc, evaluate_z_walls_93};
+use crate::film::{
+    WallAtomParams, ZWallConfig, evaluate_3dc, evaluate_3dc_alchemical, evaluate_z_walls_93,
+};
 use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step_with_settle};
-use crate::metad::{GaussianHill, MetadynamicsState, evaluate_metadynamics};
+use crate::metad::{
+    GaussianHill, GaussianHill2D, Metadynamics2DState, MetadynamicsState, evaluate_metadynamics,
+    evaluate_metadynamics_2d,
+};
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
@@ -83,6 +88,7 @@ pub struct FullTopology {
     pub cmap_grids: Vec<CmapGrid>,
     pub umbrella: Option<UmbrellaRestraint>,
     pub metad: Option<MetadynamicsState>,
+    pub metad2d: Option<Metadynamics2DState>,
     pub alchemical: Option<AlchemicalConfig>,
     pub external_forces: Vec<ExternalForceHook>,
     pub wall_params: Vec<WallAtomParams>,
@@ -415,6 +421,7 @@ impl FullTopology {
             cmap_grids: self.cmap_grids.clone(),
             umbrella,
             metad: None,
+            metad2d: None,
             alchemical: None,
             external_forces: Vec::new(),
             wall_params,
@@ -599,6 +606,7 @@ pub struct RunSummary {
     pub evaporation_events: Vec<EvaporationEvent>,
     pub final_segment_counts: Vec<usize>,
     pub final_metad_hills: Vec<GaussianHill>,
+    pub final_metad2d_hills: Vec<GaussianHill2D>,
 }
 
 fn add_virial(dst: &mut [[f64; 3]; 3], src: &[[f64; 3]; 3]) {
@@ -897,16 +905,41 @@ pub fn evaluate_full(
         }
     }
 
-    // 4. M3B 3dc Yeh-Berkowitz dipole correction
+    // 4. M3B 3dc Yeh-Berkowitz dipole correction (standard or alchemical dual-state)
     if cfg.enable_3dc {
-        let dc = evaluate_3dc(cell, eval_pos, &topo.charges, cfg.ewald_zfac)?;
-        energies.slab_3dc = dc.energy;
-        for (dst, src) in forces.iter_mut().zip(&dc.forces) {
-            for a in 0..3 {
-                dst[a] += src[a];
+        if let Some(ref alc) = topo.alchemical {
+            let q_b: Vec<f64> = topo
+                .charges
+                .iter()
+                .enumerate()
+                .map(|(i, &q)| if alc.perturbed_atoms[i] { 0.0 } else { q })
+                .collect();
+            let (dc, dhdl_3dc) = evaluate_3dc_alchemical(
+                cell,
+                eval_pos,
+                &topo.charges,
+                &q_b,
+                alc.lambda_coul,
+                cfg.ewald_zfac,
+            )?;
+            energies.slab_3dc = dc.energy;
+            energies.dhdl_coul += dhdl_3dc;
+            for (dst, src) in forces.iter_mut().zip(&dc.forces) {
+                for a in 0..3 {
+                    dst[a] += src[a];
+                }
             }
+            add_virial(&mut virial, &dc.virial);
+        } else {
+            let dc = evaluate_3dc(cell, eval_pos, &topo.charges, cfg.ewald_zfac)?;
+            energies.slab_3dc = dc.energy;
+            for (dst, src) in forces.iter_mut().zip(&dc.forces) {
+                for a in 0..3 {
+                    dst[a] += src[a];
+                }
+            }
+            add_virial(&mut virial, &dc.virial);
         }
-        add_virial(&mut virial, &dc.virial);
     }
 
     // 5. M3B dual 9-3 Z-walls
@@ -932,11 +965,16 @@ pub fn evaluate_full(
             evaluate_umbrella_restraint(cell, eval_pos, umb, &mut forces, &mut virial)?;
         energies.umbrella = u_umb;
     }
-    // 5a''. Well-Tempered Metadynamics bias
+    // 5a''. Well-Tempered Metadynamics bias (1D and/or 2D)
     if let Some(ref metad) = topo.metad {
         let (u_metad, _) =
             evaluate_metadynamics(cell, eval_pos, metad, &mut forces, &mut virial)?;
-        energies.metad = u_metad;
+        energies.metad += u_metad;
+    }
+    if let Some(ref metad2d) = topo.metad2d {
+        let (u_metad2d, _) =
+            evaluate_metadynamics_2d(cell, eval_pos, metad2d, &mut forces, &mut virial)?;
+        energies.metad += u_metad2d;
     }
     // 5a'''. Custom External Force / ML-MM Plugin Hooks
     if !topo.external_forces.is_empty() {
@@ -1272,6 +1310,17 @@ pub fn run_md(
                 let period = metad.period(cell);
                 metad.deposit_hill(cv_val, period);
             }
+            if let Some(ref mut metad2d) = active_topo.metad2d
+                && metad2d.pace > 0
+                && step.is_multiple_of(metad2d.pace)
+            {
+                let mut f_dummy = vec![[0.0; 3]; positions.len()];
+                let mut v_dummy = [[0.0; 3]; 3];
+                let (_, cv_vals) =
+                    evaluate_metadynamics_2d(cell, &positions, metad2d, &mut f_dummy, &mut v_dummy)?;
+                let periods = metad2d.periods(cell);
+                metad2d.deposit_hill(cv_vals, periods);
+            }
 
             cur_eval = evaluate_full(cell, &positions, &active_topo, cfg)?;
 
@@ -1327,6 +1376,11 @@ pub fn run_md(
         .as_ref()
         .map(|m| m.hills.clone())
         .unwrap_or_default();
+    let final_metad2d_hills = active_topo
+        .metad2d
+        .as_ref()
+        .map(|m| m.hills.clone())
+        .unwrap_or_default();
 
     Ok(RunSummary {
         final_step: step,
@@ -1343,6 +1397,7 @@ pub fn run_md(
         evaporation_events,
         final_segment_counts,
         final_metad_hills,
+        final_metad2d_hills,
     })
 }
 

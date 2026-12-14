@@ -70,6 +70,47 @@ pub fn evaluate_3dc(
     })
 }
 
+/// Alchemical dual-state linear interpolation of Yeh-Berkowitz `3dc` dipole correction:
+/// `U(lc) = (1 - lc) * U_A + lc * U_B`, `dH/dlambda_coul = U_B - U_A`.
+/// Enforces slab bounds and net-charge neutrality (`|sum q| <= 1e-4 e`) on BOTH State A and State B.
+pub fn evaluate_3dc_alchemical(
+    cell: Cell,
+    positions: &[Vec3],
+    q_a: &[f64],
+    q_b: &[f64],
+    lambda_coul: f64,
+    ewald_zfac: f64,
+) -> Result<(FilmOutput, f64), String> {
+    let dc_a = evaluate_3dc(cell, positions, q_a, ewald_zfac)
+        .map_err(|e| format!("3dc alchemical State A: {e}"))?;
+    let dc_b = evaluate_3dc(cell, positions, q_b, ewald_zfac)
+        .map_err(|e| format!("3dc alchemical State B: {e}"))?;
+    let wa = 1.0 - lambda_coul;
+    let wb = lambda_coul;
+    let energy = wa * dc_a.energy + wb * dc_b.energy;
+    let dhdl_coul = dc_b.energy - dc_a.energy;
+    let forces: Vec<Vec3> = dc_a
+        .forces
+        .iter()
+        .zip(&dc_b.forces)
+        .map(|(fa, fb)| [0.0, 0.0, wa * fa[2] + wb * fb[2]])
+        .collect();
+    let mut virial = [[0.0; 3]; 3];
+    for (a, row) in virial.iter_mut().enumerate() {
+        for (b, slot) in row.iter_mut().enumerate() {
+            *slot = wa * dc_a.virial[a][b] + wb * dc_b.virial[a][b];
+        }
+    }
+    Ok((
+        FilmOutput {
+            energy,
+            forces,
+            virial,
+        },
+        dhdl_coul,
+    ))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct WallAtomParams {
     pub sigma: f64,
@@ -162,6 +203,52 @@ pub fn evaluate_z_walls_93(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slab_3dc_alchemical_matches_fd_and_rejects_charged_state_b() {
+        let cell = Cell {
+            diagonal: [4.0, 4.5, 6.0],
+            tilt: [0.0; 3],
+        };
+        let pos = vec![
+            [1.0, 1.0, 1.2],
+            [2.0, 2.5, 2.4],
+            [3.0, 1.5, 3.8],
+            [1.5, 3.0, 4.9],
+        ];
+        // Neutral State A (sum=0) and neutral State B (atoms 0,1 perturbed: +0.5/-0.5 -> 0/0)
+        let q_a = vec![0.5, -0.5, 0.3, -0.3];
+        let q_b = vec![0.0, 0.0, 0.3, -0.3];
+        let lc = 0.35;
+        let (out, dhdl) = evaluate_3dc_alchemical(cell, &pos, &q_a, &q_b, lc, 3.0).unwrap();
+        let h = 1e-5;
+        // FD dH/dlambda_coul
+        let (ep, _) = evaluate_3dc_alchemical(cell, &pos, &q_a, &q_b, lc + h, 3.0).unwrap();
+        let (em, _) = evaluate_3dc_alchemical(cell, &pos, &q_a, &q_b, lc - h, 3.0).unwrap();
+        let dhdl_fd = (ep.energy - em.energy) / (2.0 * h);
+        assert!(
+            (dhdl - dhdl_fd).abs() < 1e-10,
+            "3dc alchemical dhdl mismatch: {dhdl} vs {dhdl_fd}"
+        );
+        // FD coordinate forces
+        for i in 0..pos.len() {
+            let mut pp = pos.clone();
+            let mut pm = pos.clone();
+            pp[i][2] += h;
+            pm[i][2] -= h;
+            let fd = -(evaluate_3dc_alchemical(cell, &pp, &q_a, &q_b, lc, 3.0).unwrap().0.energy
+                - evaluate_3dc_alchemical(cell, &pm, &q_a, &q_b, lc, 3.0).unwrap().0.energy)
+                / (2.0 * h);
+            assert!(
+                (out.forces[i][2] - fd).abs() < 1e-8,
+                "3dc alchemical FD force atom {i}: {} vs {fd}",
+                out.forces[i][2]
+            );
+        }
+        // Non-neutral State B must be rejected
+        let q_b_bad = vec![0.0, -0.5, 0.3, -0.3];
+        assert!(evaluate_3dc_alchemical(cell, &pos, &q_a, &q_b_bad, lc, 3.0).is_err());
+    }
 
     #[test]
     fn slab_3dc_matches_coordinate_and_affine_box_finite_differences() {

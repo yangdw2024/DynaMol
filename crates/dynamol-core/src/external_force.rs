@@ -6,9 +6,12 @@
 //! without affecting the pure-classical CUDA Graph hot path when unused.
 
 use crate::{Cell, Vec3};
-use std::ffi::c_void;
+use std::ffi::{CString, c_char, c_void};
 use std::fmt;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 /// ABI version for external C/FFI force plugins.
 pub const EXTERNAL_FORCE_ABI_VERSION: u32 = 1;
@@ -447,5 +450,735 @@ mod tests {
         let mut vc = [[0.0; 3]; 3];
         let ec = cabi.evaluate(cell, &pos[..2], &mut fc, &mut vc).unwrap();
         assert!(ec > 0.0 && (fc[0][0] + pos[0][0]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dynamic_lib_c_abi_plugin_compiles_loads_evaluates_and_unloads() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dynamol_ext_plugin_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let src_path = tmp.join("mini_plugin.rs");
+        let ext = if cfg!(windows) {
+            "dll"
+        } else if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let lib_path = tmp.join(format!("mini_plugin.{ext}"));
+        let src = r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn dynamol_external_force_abi_version() -> u32 { 1 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dynamol_external_force_eval(
+    n_subset: u32,
+    _subset_indices: *const u32,
+    positions_nm: *const f64,
+    _cell_mat6: *const f64,
+    _user_data: *mut core::ffi::c_void,
+    out_energy_kj_mol: *mut f64,
+    out_forces_kj_mol_nm: *mut f64,
+    out_virial9_kj_mol: *mut f64,
+) -> i32 {
+    let n = n_subset as usize;
+    let k = 10.0f64;
+    let mut e = 0.0;
+    for i in 0..n {
+        for a in 0..3 {
+            let x = unsafe { *positions_nm.add(3 * i + a) };
+            e += 0.5 * k * x * x;
+            unsafe { *out_forces_kj_mol_nm.add(3 * i + a) = -k * x; }
+        }
+    }
+    unsafe {
+        *out_energy_kj_mol = e;
+        for m in 0..9 {
+            *out_virial9_kj_mol.add(m) = 0.0;
+        }
+    }
+    0
+}
+"#;
+        std::fs::write(&src_path, src).unwrap();
+        let status = std::process::Command::new("rustc")
+            .args([
+                "--edition=2024",
+                "--crate-type",
+                "cdylib",
+                "-O",
+                "-o",
+                lib_path.to_str().unwrap(),
+                src_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("invoke rustc to build minimal test plugin");
+        assert!(status.success(), "rustc failed to compile minimal cdylib plugin");
+
+        {
+            let prov = DynamicLibExternalForce::load(&lib_path, vec![0, 1], None)
+                .expect("load dynamic C-ABI plugin");
+            let cell = Cell {
+                diagonal: [3.0, 3.0, 3.0],
+                tilt: [0.0; 3],
+            };
+            let pos = vec![[0.5, -0.2, 0.1], [0.3, 0.4, -0.5]];
+            let mut forces = vec![[0.0; 3]; 2];
+            let mut virial = [[0.0; 3]; 3];
+            let e = prov.evaluate(cell, &pos, &mut forces, &mut virial).unwrap();
+            let expected_e: f64 = pos
+                .iter()
+                .flat_map(|p| p.iter())
+                .map(|&x| 5.0 * x * x)
+                .sum();
+            assert!((e - expected_e).abs() < 1e-12, "e={e} vs {expected_e}");
+            assert!((forces[0][0] + 5.0).abs() < 1e-12);
+            assert!((forces[1][2] - 5.0).abs() < 1e-12);
+        }
+        // Library is unloaded on Drop; clean up temporary directory
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+// ============================================================================
+// Zero-dependency Runtime C-ABI Dynamic Library Loader (Windows / Unix)
+// ============================================================================
+
+#[cfg(windows)]
+mod os_dl {
+    use std::ffi::{CStr, OsStr, c_char, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    unsafe extern "system" {
+        fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+        fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *mut c_void;
+        fn FreeLibrary(hLibModule: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
+        let mut wide: Vec<u16> = OsStr::new(path).encode_wide().collect();
+        wide.push(0);
+        let h = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if h.is_null() {
+            let err = unsafe { GetLastError() };
+            return Err(format!(
+                "LoadLibraryW('{}') failed with Win32 error {err}",
+                path.display()
+            ));
+        }
+        Ok(h)
+    }
+
+    pub unsafe fn symbol(handle: *mut c_void, name: &CStr) -> *mut c_void {
+        unsafe { GetProcAddress(handle, name.as_ptr()) }
+    }
+
+    pub unsafe fn close(handle: *mut c_void) {
+        if !handle.is_null() {
+            unsafe {
+                FreeLibrary(handle);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os_dl {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    const RTLD_NOW: c_int = 2;
+
+    #[cfg_attr(target_os = "linux", link(name = "dl"))]
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+        fn dlerror() -> *const c_char;
+    }
+
+    pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
+        let cpath = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| "dynamic library path contains interior NUL".to_string())?;
+        let h = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW) };
+        if h.is_null() {
+            let msg = unsafe {
+                let p = dlerror();
+                if p.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            return Err(format!("dlopen('{}') failed: {msg}", path.display()));
+        }
+        Ok(h)
+    }
+
+    pub unsafe fn symbol(handle: *mut c_void, name: &CStr) -> *mut c_void {
+        unsafe { dlsym(handle, name.as_ptr()) }
+    }
+
+    pub unsafe fn close(handle: *mut c_void) {
+        if !handle.is_null() {
+            unsafe {
+                dlclose(handle);
+            }
+        }
+    }
+}
+
+/// Runtime-loaded C-ABI dynamic library plugin (`.dll` on Windows, `.so`/`.dylib` on Unix).
+///
+/// Required exported C symbols:
+/// - `u32 dynamol_external_force_abi_version(void)` (must return `1`)
+/// - `i32 dynamol_external_force_eval(u32 n_subset, const u32* idx, const f64* pos, const f64* cell6, void* ud, f64* e, f64* f, f64* v9)`
+///
+/// Optional exported C symbols:
+/// - `void* dynamol_external_force_init(const char* config_utf8)`
+/// - `void dynamol_external_force_destroy(void* user_data)`
+pub struct DynamicLibExternalForce {
+    name: String,
+    subset: Vec<usize>,
+    subset_u32: Vec<u32>,
+    lib_handle: usize,
+    eval_fn: ExternalForceCallback,
+    destroy_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    user_data: usize,
+    call_lock: Mutex<()>,
+}
+
+impl DynamicLibExternalForce {
+    pub fn load(path: &Path, subset: Vec<usize>, config_utf8: Option<&str>) -> Result<Self, String> {
+        if subset.is_empty() {
+            return Err("DynamicLibExternalForce requires non-empty subset".into());
+        }
+        let handle = unsafe { os_dl::open(path)? };
+
+        let sym_abi = CString::new("dynamol_external_force_abi_version").unwrap();
+        let p_abi = unsafe { os_dl::symbol(handle, &sym_abi) };
+        if p_abi.is_null() {
+            unsafe { os_dl::close(handle) };
+            return Err(format!(
+                "plugin '{}' missing required symbol `dynamol_external_force_abi_version`",
+                path.display()
+            ));
+        }
+        let abi_fn: unsafe extern "C" fn() -> u32 = unsafe { std::mem::transmute(p_abi) };
+        let abi_ver = unsafe { abi_fn() };
+        if abi_ver != EXTERNAL_FORCE_ABI_VERSION {
+            unsafe { os_dl::close(handle) };
+            return Err(format!(
+                "plugin '{}' ABI version mismatch: got {abi_ver}, expected {EXTERNAL_FORCE_ABI_VERSION}",
+                path.display()
+            ));
+        }
+
+        let sym_eval = CString::new("dynamol_external_force_eval").unwrap();
+        let p_eval = unsafe { os_dl::symbol(handle, &sym_eval) };
+        if p_eval.is_null() {
+            unsafe { os_dl::close(handle) };
+            return Err(format!(
+                "plugin '{}' missing required symbol `dynamol_external_force_eval`",
+                path.display()
+            ));
+        }
+        let eval_fn: ExternalForceCallback = unsafe { std::mem::transmute(p_eval) };
+
+        let sym_init = CString::new("dynamol_external_force_init").unwrap();
+        let p_init = unsafe { os_dl::symbol(handle, &sym_init) };
+        let user_data = if !p_init.is_null() {
+            let init_fn: unsafe extern "C" fn(*const c_char) -> *mut c_void =
+                unsafe { std::mem::transmute(p_init) };
+            let c_cfg = match config_utf8 {
+                Some(s) => Some(CString::new(s).map_err(|_| {
+                    unsafe { os_dl::close(handle) };
+                    "external-force-config contains interior NUL byte".to_string()
+                })?),
+                None => None,
+            };
+            let ptr = c_cfg.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+            unsafe { init_fn(ptr) as usize }
+        } else {
+            0usize
+        };
+
+        let sym_destroy = CString::new("dynamol_external_force_destroy").unwrap();
+        let p_destroy = unsafe { os_dl::symbol(handle, &sym_destroy) };
+        let destroy_fn: Option<unsafe extern "C" fn(*mut c_void)> = if !p_destroy.is_null() {
+            Some(unsafe {
+                std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p_destroy)
+            })
+        } else {
+            None
+        };
+
+        let subset_u32 = subset.iter().map(|&i| i as u32).collect();
+        Ok(Self {
+            name: path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "external_lib".into()),
+            subset,
+            subset_u32,
+            lib_handle: handle as usize,
+            eval_fn,
+            destroy_fn,
+            user_data,
+            call_lock: Mutex::new(()),
+        })
+    }
+}
+
+impl Drop for DynamicLibExternalForce {
+    fn drop(&mut self) {
+        if let Some(df) = self.destroy_fn
+            && self.user_data != 0
+        {
+            unsafe { df(self.user_data as *mut c_void) };
+        }
+        unsafe { os_dl::close(self.lib_handle as *mut c_void) };
+    }
+}
+
+impl ExternalForceProvider for DynamicLibExternalForce {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn subset_atoms(&self) -> &[usize] {
+        &self.subset
+    }
+
+    fn evaluate(
+        &self,
+        cell: Cell,
+        subset_positions: &[Vec3],
+        out_forces: &mut [Vec3],
+        out_virial: &mut [[f64; 3]; 3],
+    ) -> Result<f64, String> {
+        let n = self.subset.len();
+        if subset_positions.len() != n || out_forces.len() != n {
+            return Err("DynamicLibExternalForce subset length mismatch".into());
+        }
+        let mut flat_pos = Vec::with_capacity(3 * n);
+        for p in subset_positions {
+            flat_pos.extend_from_slice(p);
+        }
+        let cell6 = [
+            cell.diagonal[0],
+            cell.diagonal[1],
+            cell.diagonal[2],
+            cell.tilt[0],
+            cell.tilt[1],
+            cell.tilt[2],
+        ];
+        let mut energy = 0.0f64;
+        let mut flat_forces = vec![0.0f64; 3 * n];
+        let mut vir9 = [0.0f64; 9];
+        let _guard = self.call_lock.lock().map_err(|_| "DynamicLibExternalForce mutex poisoned")?;
+        let st = unsafe {
+            (self.eval_fn)(
+                n as u32,
+                self.subset_u32.as_ptr(),
+                flat_pos.as_ptr(),
+                cell6.as_ptr(),
+                self.user_data as *mut c_void,
+                &mut energy,
+                flat_forces.as_mut_ptr(),
+                vir9.as_mut_ptr(),
+            )
+        };
+        if st != 0 {
+            return Err(format!(
+                "dynamic plugin '{}' returned error code {st}",
+                self.name
+            ));
+        }
+        if !energy.is_finite() {
+            return Err(format!("dynamic plugin '{}' returned non-finite energy", self.name));
+        }
+        for i in 0..n {
+            for a in 0..3 {
+                let f = flat_forces[3 * i + a];
+                if !f.is_finite() {
+                    return Err(format!(
+                        "dynamic plugin '{}' returned non-finite force on subset atom {i}",
+                        self.name
+                    ));
+                }
+                out_forces[i][a] = f;
+            }
+        }
+        for a in 0..3 {
+            for b in 0..3 {
+                let v = vir9[3 * a + b];
+                if !v.is_finite() {
+                    return Err(format!("dynamic plugin '{}' returned non-finite virial", self.name));
+                }
+                out_virial[a][b] = v;
+            }
+        }
+        Ok(energy)
+    }
+}
+
+// ============================================================================
+// Zero-Copy File-Backed Shared-Memory MLIP Bridge (Python MLMMForceServer)
+// ============================================================================
+
+pub const SHM_MLMM_MAGIC: u64 = 0x4459_4E41_4D4C_4D4D; // "DYNAMLMM"
+const SHM_STATE_IDLE: u32 = 0;
+const SHM_STATE_REQ_READY: u32 = 1;
+const SHM_STATE_RESP_READY: u32 = 2;
+const SHM_STATE_ERROR: u32 = 3;
+const SHM_STATE_SHUTDOWN: u32 = 4;
+
+#[cfg(windows)]
+mod os_mmap {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::os::windows::io::AsRawHandle;
+
+    const PAGE_READWRITE: u32 = 0x04;
+    const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+
+    unsafe extern "system" {
+        fn CreateFileMappingW(
+            hFile: *mut c_void,
+            lpAttributes: *mut c_void,
+            flProtect: u32,
+            dwMaximumSizeHigh: u32,
+            dwMaximumSizeLow: u32,
+            lpName: *const u16,
+        ) -> *mut c_void;
+        fn MapViewOfFile(
+            hFileMappingObject: *mut c_void,
+            dwDesiredAccess: u32,
+            dwFileOffsetHigh: u32,
+            dwFileOffsetLow: u32,
+            dwNumberOfBytesToMap: usize,
+        ) -> *mut c_void;
+        fn UnmapViewOfFile(lpBaseAddress: *const c_void) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    pub struct MmapRegion {
+        pub ptr: *mut u8,
+        #[allow(dead_code)]
+        pub len: usize,
+        map_handle: *mut c_void,
+        _file: File,
+    }
+
+    impl MmapRegion {
+        pub fn map_rw(file: File, len: usize) -> Result<Self, String> {
+            let raw = file.as_raw_handle();
+            let hi = ((len as u64) >> 32) as u32;
+            let lo = (len as u64 & 0xFFFF_FFFF) as u32;
+            let mh = unsafe {
+                CreateFileMappingW(
+                    raw,
+                    std::ptr::null_mut(),
+                    PAGE_READWRITE,
+                    hi,
+                    lo,
+                    std::ptr::null(),
+                )
+            };
+            if mh.is_null() {
+                return Err("CreateFileMappingW failed for ML/MM shared memory".into());
+            }
+            let ptr = unsafe { MapViewOfFile(mh, FILE_MAP_ALL_ACCESS, 0, 0, len) };
+            if ptr.is_null() {
+                unsafe { CloseHandle(mh) };
+                return Err("MapViewOfFile failed for ML/MM shared memory".into());
+            }
+            Ok(Self {
+                ptr: ptr as *mut u8,
+                len,
+                map_handle: mh,
+                _file: file,
+            })
+        }
+    }
+
+    impl Drop for MmapRegion {
+        fn drop(&mut self) {
+            unsafe {
+                UnmapViewOfFile(self.ptr as *const c_void);
+                CloseHandle(self.map_handle);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os_mmap {
+    use std::ffi::{c_int, c_void};
+    use std::fs::File;
+    use std::os::unix::io::AsRawFd;
+
+    const PROT_READ: c_int = 1;
+    const PROT_WRITE: c_int = 2;
+    const MAP_SHARED: c_int = 1;
+
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            length: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, length: usize) -> c_int;
+    }
+
+    pub struct MmapRegion {
+        pub ptr: *mut u8,
+        pub len: usize,
+        _file: File,
+    }
+
+    impl MmapRegion {
+        pub fn map_rw(file: File, len: usize) -> Result<Self, String> {
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ | PROT_WRITE,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr.is_null() || (ptr as isize) == -1 {
+                return Err("mmap failed for ML/MM shared memory".into());
+            }
+            Ok(Self {
+                ptr: ptr as *mut u8,
+                len,
+                _file: file,
+            })
+        }
+    }
+
+    impl Drop for MmapRegion {
+        fn drop(&mut self) {
+            unsafe {
+                munmap(self.ptr as *mut c_void, self.len);
+            }
+        }
+    }
+}
+
+/// Zero-copy shared-memory IPC external force provider communicating with `MLMMForceServer`.
+pub struct ShmExternalForce {
+    name: String,
+    subset: Vec<usize>,
+    pos_off: usize,
+    frc_off: usize,
+    timeout_ms: u64,
+    region: os_mmap::MmapRegion,
+    req_seq: AtomicU32,
+    call_lock: Mutex<()>,
+}
+
+unsafe impl Send for ShmExternalForce {}
+unsafe impl Sync for ShmExternalForce {}
+
+impl ShmExternalForce {
+    pub fn layout_offsets(n_subset: usize) -> (usize, usize, usize) {
+        let idx_off = 152usize;
+        let idx_bytes = (n_subset * 4 + 7) & !7;
+        let pos_off = idx_off + idx_bytes;
+        let frc_off = pos_off + 24 * n_subset;
+        let total = frc_off + 24 * n_subset;
+        (pos_off, frc_off, total)
+    }
+
+    pub fn open(shm_path: &Path, subset: Vec<usize>, timeout_ms: u64) -> Result<Self, String> {
+        let n = subset.len();
+        if n == 0 {
+            return Err("ShmExternalForce requires non-empty subset".into());
+        }
+        let (pos_off, frc_off, total) = Self::layout_offsets(n);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(shm_path)
+            .map_err(|e| format!("open ML/MM shm '{}' failed: {e}", shm_path.display()))?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if (meta.len() as usize) < total {
+            return Err(format!(
+                "ML/MM shm '{}' too small ({} < {total} bytes for {n} atoms)",
+                shm_path.display(),
+                meta.len()
+            ));
+        }
+        let region = os_mmap::MmapRegion::map_rw(file, total)?;
+        let magic = unsafe { *(region.ptr as *const u64) };
+        let abi = unsafe { *(region.ptr.add(8) as *const u32) };
+        let shm_n = unsafe { *(region.ptr.add(12) as *const u32) } as usize;
+        if magic != SHM_MLMM_MAGIC {
+            return Err(format!("ML/MM shm magic mismatch: 0x{magic:016x}"));
+        }
+        if abi != EXTERNAL_FORCE_ABI_VERSION {
+            return Err(format!(
+                "ML/MM shm ABI mismatch: got {abi}, expected {EXTERNAL_FORCE_ABI_VERSION}"
+            ));
+        }
+        if shm_n != n {
+            return Err(format!(
+                "ML/MM shm n_subset mismatch: shm has {shm_n}, CLI subset has {n}"
+            ));
+        }
+        // Write global subset indices into the header table once
+        let idx_ptr = unsafe { region.ptr.add(152) as *mut u32 };
+        for (i, &gidx) in subset.iter().enumerate() {
+            unsafe { *idx_ptr.add(i) = gidx as u32 };
+        }
+        Ok(Self {
+            name: format!("shm:{}", shm_path.display()),
+            subset,
+            pos_off,
+            frc_off,
+            timeout_ms: timeout_ms.max(100),
+            region,
+            req_seq: AtomicU32::new(0),
+            call_lock: Mutex::new(()),
+        })
+    }
+
+    #[inline]
+    fn state_atomic(&self) -> &AtomicU32 {
+        unsafe { &*(self.region.ptr.add(16) as *const AtomicU32) }
+    }
+}
+
+impl Drop for ShmExternalForce {
+    fn drop(&mut self) {
+        self.state_atomic().store(SHM_STATE_SHUTDOWN, Ordering::Release);
+    }
+}
+
+impl ExternalForceProvider for ShmExternalForce {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn subset_atoms(&self) -> &[usize] {
+        &self.subset
+    }
+
+    fn evaluate(
+        &self,
+        cell: Cell,
+        subset_positions: &[Vec3],
+        out_forces: &mut [Vec3],
+        out_virial: &mut [[f64; 3]; 3],
+    ) -> Result<f64, String> {
+        let _guard = self.call_lock.lock().map_err(|_| "ShmExternalForce mutex poisoned")?;
+        let n = self.subset.len();
+        if subset_positions.len() != n || out_forces.len() != n {
+            return Err("ShmExternalForce subset length mismatch".into());
+        }
+        let seq = self.req_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let cell6 = [
+            cell.diagonal[0],
+            cell.diagonal[1],
+            cell.diagonal[2],
+            cell.tilt[0],
+            cell.tilt[1],
+            cell.tilt[2],
+        ];
+        unsafe {
+            *(self.region.ptr.add(20) as *mut u32) = seq;
+            let c_ptr = self.region.ptr.add(24) as *mut f64;
+            for (k, &v) in cell6.iter().enumerate() {
+                *c_ptr.add(k) = v;
+            }
+            let p_ptr = self.region.ptr.add(self.pos_off) as *mut f64;
+            for (i, p) in subset_positions.iter().enumerate() {
+                *p_ptr.add(3 * i) = p[0];
+                *p_ptr.add(3 * i + 1) = p[1];
+                *p_ptr.add(3 * i + 2) = p[2];
+            }
+        }
+        let st_atom = self.state_atomic();
+        st_atom.store(SHM_STATE_REQ_READY, Ordering::Release);
+
+        let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
+        let mut spins = 0u32;
+        loop {
+            let st = st_atom.load(Ordering::Acquire);
+            if st == SHM_STATE_RESP_READY {
+                let resp_seq = unsafe { *(self.region.ptr.add(20) as *const u32) };
+                if resp_seq == seq {
+                    break;
+                }
+                // Stale response from a previously timed-out call; ignore and wait
+                st_atom.store(SHM_STATE_REQ_READY, Ordering::Release);
+            }
+            if st == SHM_STATE_ERROR {
+                st_atom.store(SHM_STATE_IDLE, Ordering::Release);
+                return Err(format!("ML/MM server '{}' reported evaluation error", self.name));
+            }
+            if st == SHM_STATE_SHUTDOWN {
+                return Err(format!("ML/MM server '{}' shut down unexpectedly", self.name));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "ML/MM server '{}' timed out after {} ms",
+                    self.name, self.timeout_ms
+                ));
+            }
+            spins = spins.wrapping_add(1);
+            if spins < 2000 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+
+        let energy = unsafe { *(self.region.ptr.add(72) as *const f64) };
+        if !energy.is_finite() {
+            st_atom.store(SHM_STATE_IDLE, Ordering::Release);
+            return Err("ML/MM server returned non-finite energy".into());
+        }
+        unsafe {
+            let v_ptr = self.region.ptr.add(80) as *const f64;
+            for (a, row) in out_virial.iter_mut().enumerate() {
+                for (b, slot) in row.iter_mut().enumerate() {
+                    let v = *v_ptr.add(3 * a + b);
+                    if !v.is_finite() {
+                        st_atom.store(SHM_STATE_IDLE, Ordering::Release);
+                        return Err("ML/MM server returned non-finite virial".into());
+                    }
+                    *slot = v;
+                }
+            }
+            let f_ptr = self.region.ptr.add(self.frc_off) as *const f64;
+            for (i, fvec) in out_forces.iter_mut().enumerate().take(n) {
+                for (a, slot) in fvec.iter_mut().enumerate() {
+                    let f = *f_ptr.add(3 * i + a);
+                    if !f.is_finite() {
+                        st_atom.store(SHM_STATE_IDLE, Ordering::Release);
+                        return Err(format!(
+                            "ML/MM server returned non-finite force on subset atom {i}"
+                        ));
+                    }
+                    *slot = f;
+                }
+            }
+        }
+        st_atom.store(SHM_STATE_IDLE, Ordering::Release);
+        Ok(energy)
     }
 }

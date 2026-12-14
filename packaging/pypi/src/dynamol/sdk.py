@@ -32,12 +32,23 @@ ExternalForceCallbackType = ctypes.CFUNCTYPE(
 class ExternalForceSpec:
     """Configuration for a Custom External Force / ML-MM plugin hook."""
 
-    kind: str = "morse3body"
+    kind: str | None = "morse3body"
     atoms: Sequence[int] | None = None  # 1-based global atom indices
+    lib_path: str | Path | None = None  # C-ABI .dll/.so/.dylib plugin
+    shm_path: str | Path | None = None  # Shared-memory path for MLMMForceServer
+    config: str | None = None
     abi_version: int = EXTERNAL_FORCE_ABI_VERSION
 
     def to_cli_args(self) -> list[str]:
-        args = ["--external-force", self.kind]
+        args: list[str] = []
+        if self.lib_path is not None:
+            args.extend(["--external-force-lib", str(self.lib_path)])
+        elif self.shm_path is not None:
+            args.extend(["--external-force-shm", str(self.shm_path)])
+        elif self.kind:
+            args.extend(["--external-force", self.kind])
+        if self.config is not None:
+            args.extend(["--external-force-config", self.config])
         if self.atoms:
             args.extend(["--external-force-atoms", ",".join(str(a) for a in self.atoms)])
         return args
@@ -507,6 +518,186 @@ class DynaMolEngine:
         }
         (out_p / "pairs_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return manifest
+
+    def import_qc_couplings(
+        self,
+        qc_dir: str | Path,
+        *,
+        pairs_manifest: str | Path | None = None,
+        out_json: str | Path | None = None,
+        default_lambda_hole_ev: float = 0.20,
+        default_lambda_elec_ev: float = 0.25,
+    ) -> dict[str, Any]:
+        """Parse CalChem (.json/.log) and Gaussian 16 (.log/.out) dimer outputs to build `coupling.json`.
+
+        Extracts:
+        - Explicit electronic coupling `V_ij` (eV) from CalChem JSON/log or dimer coupling keywords
+        - Energy-splitting-in-dimer (ESID) `V_ij = 0.5 * |E_HOMO - E_HOMO-1|` (DD) or
+          `0.5 * |E_LUMO+1 - E_LUMO|` (AA) from Gaussian `Alpha occ./virt. eigenvalues`
+        - Reorganization energies `lambda_hole_ev` / `lambda_elec_ev` when present
+        """
+        import re
+
+        ha_to_ev = 27.211386245988
+        qc_p = Path(qc_dir).resolve()
+        manifest_pairs: dict[str, dict[str, Any]] = {}
+        manifest_path = Path(pairs_manifest).resolve() if pairs_manifest else (qc_p / "pairs_manifest.json")
+        if manifest_path.exists():
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for item in mdata.get("pairs", []):
+                manifest_pairs[str(item["pair_key"])] = item
+
+        pair_couplings_ev: dict[str, float] = {}
+        site_energies_ev: dict[str, float] = {}
+        lambda_hole_ev = default_lambda_hole_ev
+        lambda_elec_ev = default_lambda_elec_ev
+        parsed_files: list[str] = []
+
+        pair_key_re = re.compile(r"pair_\d+_(DD|AA|DA)_(\d+-\d+)", re.IGNORECASE)
+        v_ev_re = re.compile(
+            r"(?:V_ij|H_ab|J_eff|electronic_coupling_ev|transfer_integral_ev)\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
+            re.IGNORECASE,
+        )
+        lam_h_re = re.compile(
+            r"lambda_hole(?:_ev)?\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
+            re.IGNORECASE,
+        )
+        lam_e_re = re.compile(
+            r"lambda_elec(?:_ev)?\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
+            re.IGNORECASE,
+        )
+
+        for fpath in sorted(qc_p.iterdir()):
+            if not fpath.is_file():
+                continue
+            ext = fpath.suffix.lower()
+            if ext not in {".json", ".log", ".out"}:
+                continue
+            if fpath.name in {"pairs_manifest.json", "coupling_template.json", "coupling.json"}:
+                continue
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+            m_pk = pair_key_re.search(fpath.name)
+            pair_type = m_pk.group(1).upper() if m_pk else "DD"
+            pair_key = m_pk.group(2) if m_pk else None
+
+            if ext == ".json":
+                try:
+                    jdata = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(jdata, dict):
+                    continue
+                parsed_files.append(fpath.name)
+                if "lambda_hole_ev" in jdata:
+                    lambda_hole_ev = float(jdata["lambda_hole_ev"])
+                if "lambda_elec_ev" in jdata:
+                    lambda_elec_ev = float(jdata["lambda_elec_ev"])
+                if "site_energies_ev" in jdata and isinstance(jdata["site_energies_ev"], dict):
+                    for k, v in jdata["site_energies_ev"].items():
+                        site_energies_ev[str(k)] = float(v)
+                if "pair_couplings_ev" in jdata and isinstance(jdata["pair_couplings_ev"], dict):
+                    for k, v in jdata["pair_couplings_ev"].items():
+                        pair_couplings_ev[str(k)] = abs(float(v))
+                pk = str(jdata.get("pair_key") or pair_key or "")
+                j_pt = str(jdata.get("pair_type") or pair_type).upper()
+                if pk:
+                    if "v_ij_ev" in jdata:
+                        pair_couplings_ev[pk] = abs(float(jdata["v_ij_ev"]))
+                    elif "electronic_coupling_ev" in jdata:
+                        pair_couplings_ev[pk] = abs(float(jdata["electronic_coupling_ev"]))
+                    elif "homo_ev" in jdata and "homo_minus_1_ev" in jdata and j_pt == "DD":
+                        pair_couplings_ev[pk] = 0.5 * abs(
+                            float(jdata["homo_ev"]) - float(jdata["homo_minus_1_ev"])
+                        )
+                    elif "lumo_ev" in jdata and "lumo_plus_1_ev" in jdata and (j_pt == "AA" or "pair_type" not in jdata):
+                        pair_couplings_ev[pk] = 0.5 * abs(
+                            float(jdata["lumo_plus_1_ev"]) - float(jdata["lumo_ev"])
+                        )
+                continue
+
+            # Parse Gaussian 16 / CalChem text .log/.out
+            parsed_files.append(fpath.name)
+            mlh = lam_h_re.search(text)
+            if mlh:
+                lambda_hole_ev = float(mlh.group(1))
+            mle = lam_e_re.search(text)
+            if mle:
+                lambda_elec_ev = float(mle.group(1))
+            if not pair_key:
+                continue
+            mv = v_ev_re.search(text)
+            if mv:
+                pair_couplings_ev[pair_key] = abs(float(mv.group(1)))
+                continue
+
+            # Gaussian orbital eigenvalues (ESID) from the FINAL population analysis block only
+            num_re = re.compile(r"[-+]?\d+\.\d+")
+            occ_vals: list[float] = []
+            virt_vals: list[float] = []
+            in_pop_block = False
+            for line in text.splitlines():
+                if "Population analysis using the SCF density" in line or "Orbital symmetries:" in line:
+                    occ_vals = []
+                    virt_vals = []
+                    in_pop_block = True
+                    continue
+                if "Alpha  occ. eigenvalues --" in line:
+                    if not in_pop_block and virt_vals:
+                        occ_vals = []
+                        virt_vals = []
+                    in_pop_block = True
+                    part = line.split("--", 1)[1]
+                    occ_vals.extend(float(x) for x in num_re.findall(part))
+                elif "Alpha virt. eigenvalues --" in line:
+                    part = line.split("--", 1)[1]
+                    virt_vals.extend(float(x) for x in num_re.findall(part))
+            if pair_type == "DD" and len(occ_vals) >= 2:
+                pair_couplings_ev[pair_key] = round(0.5 * abs(occ_vals[-1] - occ_vals[-2]) * ha_to_ev, 6)
+            elif pair_type == "AA" and len(virt_vals) >= 2:
+                pair_couplings_ev[pair_key] = round(0.5 * abs(virt_vals[1] - virt_vals[0]) * ha_to_ev, 6)
+
+        result = {
+            "pair_couplings_ev": pair_couplings_ev,
+            "template_v0_ev": {},
+            "site_energies_ev": site_energies_ev,
+            "lambda_hole_ev": round(lambda_hole_ev, 6),
+            "lambda_elec_ev": round(lambda_elec_ev, 6),
+            "source_qc_files": parsed_files,
+            "matched_manifest_pairs": sum(1 for k in pair_couplings_ev if k in manifest_pairs),
+        }
+        out_path = Path(out_json).resolve() if out_json else (qc_p / "coupling.json")
+        out_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return result
+
+    def mbar(
+        self,
+        inputs: Sequence[str | Path],
+        *,
+        method: str = "mbar",
+        temp: float = 300.0,
+        boot: int = 50,
+        discard_frac: float = 0.0,
+        out_csv: str | Path | None = None,
+        out_json: str | Path | None = None,
+    ) -> dict[str, Any]:
+        args = [
+            "mbar",
+            "--inputs",
+            ",".join(str(p) for p in inputs),
+            "--method",
+            method,
+            "--temp",
+            str(temp),
+            "--boot",
+            str(boot),
+            "--discard-frac",
+            str(discard_frac),
+        ]
+        if out_csv is not None:
+            args.extend(["--out-csv", str(out_csv)])
+        if out_json is not None:
+            args.extend(["--out-json", str(out_json)])
+        return self._exec_json(args)
 
     def rerun(
         self,

@@ -440,6 +440,9 @@ pub fn evaluate_alchemical_nonbonded(
             }
             let d = mic_vec(ewald_cell, positions[j], positions[i]);
             let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if r2 <= 1e-24 {
+                return Err(format!("zero distance on excluded charged pair ({i}, {j})"));
+            }
             let r = r2.sqrt();
             let inv_r = 1.0 / r;
             let inv_r2 = 1.0 / r2;

@@ -2,6 +2,33 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.11.0] - 2026-12-14
+
+Backward-compatible minor feature release completing the **MBAR / BAR / TI multi-state free energy & closed-loop FEP** pipeline, **2D Well-Tempered Metadynamics**, **GPU-Hybrid ML/MM** (zero-dependency C-ABI dynamic library loader + CUDA subset bridge + Python `MLMMForceServer`), and **OPV long-range $\kappa^2$ Förster exciton + 3D bipolar kMC device proxy** + CalChem/Gaussian QC coupling bridge, while closing all v1.10.0 independent audit residuals.
+
+### Added
+- **Multi-State Free Energy Estimator (`dynamol mbar`, `crates/dynamol-cli/src/mbar.rs`) & Closed-Loop FEP (`--fep-eval-lambdas`)**:
+  - Added native `dynamol mbar --method <mbar|bar|ti>` with log-space overflow-free MBAR iteration, pairwise Bennett Acceptance Ratio (BAR) with exact unequal-$N$ Fermi weighting & Bennett asymptotic variance, exact 2D $(\lambda_{\text{vdW}}, \lambda_{\text{coul}})$ path-integral TI, full Shirts & Chodera asymptotic covariance across sampled and unsampled states, Klimovich–Shirts–Mobley phase-space overlap matrix $O_{ij}$ with low-overlap diagnostics, and deterministic bootstrap uncertainties.
+  - Verified against exact analytical 5-state Gaussian oscillators and WSL `GROMACS 2026.3 gmx_d bar` (`1.484185` vs `1.484184 kJ/mol`, `|diff| = 7.450e-7 kJ/mol < 1e-4`).
+  - Added `--fep-eval-lambdas <l0,l1,...>` and `--fep-out <u_nk.json>` to `dynamol run`, automatically evaluating cross-state energies on sampled frames to enable a one-step `dynamol run --lambda-* --fep-eval-lambdas` $\to$ `dynamol mbar` free energy closed loop.
+- **2D Well-Tempered Metadynamics (`dynamol-cpu/src/metad.rs`, `engine.rs`, `run.rs`)**:
+  - Extended `--metad` to accept 2D collective variables (`--cv dist,dihedral`, `--cv z,dist`, etc.), per-axis widths (`--hill-width w1,w2`), `--cv2-atoms/--cv2-group-a/--cv2-group-b`, 2D hills CSV, and 2D FES grid reconstruction, verified by triclinic force finite differences (`< 1e-7`) and 2D double-well FES recovery.
+- **GPU-Hybrid ML/MM Dynamic C-ABI Loader, CUDA Subset Bridge & Python `MLMMForceServer` (`dynamol-core`, `dynamol-cuda`, `packaging/pypi`)**:
+  - Added zero-dependency OS dynamic library loader (`DynamicLibExternalForce` using Win32 `LoadLibraryW` / Unix `dlopen`) for `--external-force-lib <path.dll|.so>` with strict `dynamol_external_force_abi_version() == 1` validation, `Mutex`-synchronized FFI calls, and an in-repo compiled `cdylib` end-to-end test.
+  - Added zero-copy file-backed shared-memory IPC (`ShmExternalForce` / `--external-force-shm`) and Python `MLMMForceServer` (`packaging/pypi/src/dynamol/mlmm.py`) with sequence-checked request/response handshaking for PyTorch / ONNX / MACE / ANI / custom Python potentials.
+  - Added GPU-Hybrid ML/MM subset bridge in `ResidentGpuEngine` (`gather_subset_pos`, `add_subset_forces`, `integrate_f64` with atomic force/virial accumulation, bounds/force-guard checks, and virtual-site redistribution), preserving `0.0%` overhead on pure-classical CUDA Graph hot paths. Verified compiled C-ABI plugin CPU vs CUDA parity (`2.728e-12 kJ/mol`), 500-step GPU-Hybrid ML/MM NVE $\Delta t$-convergence (`1.97x` reduction), and 200-step NVT stability.
+- **OPV Long-Range $\kappa^2$ Exciton Diffusion, 3D Bipolar kMC Device Proxy & CalChem/Gaussian SDK Bridge (`morphology.rs`, `sdk.py`)**:
+  - Upgraded singlet exciton Förster network to long-range COM neighbor search ($r_{\text{COM}} \le 2 R_0$) with molecular long-axis transition dipole orientation factor $\kappa^2 = (\hat{\mu}_i\cdot\hat{\mu}_j - 3(\hat{\mu}_i\cdot\hat{r}_{ij})(\hat{\mu}_j\cdot\hat{r}_{ij}))^2$.
+  - Added `--kmc-mode bipolar` simulating coupled exciton dissociation, 3D bipolar Pauli-exclusion hole/electron transport, and D/A interface bimolecular Coulomb-capture recombination, reporting $\text{IQE}_{\text{proxy}}$, disorder loss $\Delta V_{\text{nr}}(\sigma_E)$ (mV), $\mu_h/\mu_e$, and recombination/collection efficiency across `Binary` + `BT1..BT4` (`docs/images/v1_11_0_opv_bipolar_mbar.png`).
+  - Added `DynaMolEngine.import_qc_couplings(...)` and `DynaMolEngine.mbar(...)` in `packaging/pypi/src/dynamol/sdk.py` parsing CalChem JSON and multi-step Gaussian 16 `.log` orbital eigenvalues (final SCF block) into `coupling.json`.
+
+### Fixed
+- **v1.10.0 Independent Audit Residuals**:
+  - Aligned CUDA WT-MetaD hill deposition timing (`dynamol_cuda_resident_get_metad_cv` re-evaluates CV on post-integration `d_pos` with stream sync & error-flag check): CPU vs CUDA hill parity `0.000e+00` across all 4 CVs (`dist`, `z`, `angle`, `dihedral`).
+  - Completed alchemical dual-state linear interpolation for `--3dc` on both CPU `f64` and CUDA (including State B net-charge neutrality check before H2D copy and `dH/dlambda_coul` contribution): CPU vs CUDA `2.869e-13 kJ/mol`, linearity `0.000e+00`.
+  - Unified triclinic SPME Nyquist plane zeroing across CPU `spme.rs`, CUDA `m3_kernels.cu`, and CUDA `resident_m3.cu` (`0.000e+00 kJ/mol` CPU vs CUDA alchemical triclinic parity) and enforced `ERR_OVERLAP` on excluded pairs in `k_res_alchemical_excl14_f64`.
+- **v1.11.0 Independent Audit Remediation**: Fixed BAR unequal-$N$ `ln(n1/n0)` sign, MBAR unsampled-state covariance & bootstrap zero-sample guard, exact 2D TI path integration, CUDA ML/MM virtual-site force redistribution & atomic/bounds guards, `ShmExternalForce`/`DynamicLibExternalForce` `Mutex` + `req_seq` synchronization, 3D bipolar kMC electron-hop outer `break 'e_pick`, and multi-step Gaussian log ESID block parsing.
+
 ## [1.10.0] - 2026-12-14
 
 Backward-compatible minor feature release adding enhanced sampling & alchemical free energy (built-in **WHAM** solver with bootstrap error bars, multi-CV **Well-Tempered Metadynamics** on CPU `f64` & CUDA, and GROMACS-aligned **Beutler soft-core FEP/TI** with dual-grid SPME and exact analytical $\partial H/\partial\lambda$), OPV **local electrostatic energetic disorder** ($\sigma_E$) + **multi-carrier Pauli-exclusion kMC** + **singlet exciton Förster diffusion/CT dissociation** ($L_D, \eta_{\text{diss}}$) + CalChem/Gaussian dimer bridge (`DynaMolEngine.export_kmc_pairs`), and the **Custom External Force / ML-MM Plugin Interface** (`dynamol_core::external_force`, C-ABI callback + `Morse3BodyRefPotential` NVE validation).

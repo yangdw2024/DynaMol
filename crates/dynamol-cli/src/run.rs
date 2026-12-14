@@ -3,7 +3,9 @@
 use dynamol_core::Modifier;
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
-use dynamol_core::external_force::{ExternalForceHook, Morse3BodyRefPotential};
+use dynamol_core::external_force::{
+    DynamicLibExternalForce, ExternalForceHook, Morse3BodyRefPotential, ShmExternalForce,
+};
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::alchemical::AlchemicalConfig;
 use dynamol_cpu::bonded::Potential as BondedPot;
@@ -23,7 +25,7 @@ use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 use dynamol_cpu::lincs::{BondConstraint, LincsSystem};
 #[cfg(not(feature = "cuda"))]
 use dynamol_cpu::lincs::BondConstraint;
-use dynamol_cpu::metad::{CollectiveVariable, MetadynamicsState};
+use dynamol_cpu::metad::{CollectiveVariable, Metadynamics2DState, MetadynamicsState};
 #[cfg(feature = "cuda")]
 use dynamol_cpu::settle::{SettleConstraint, SettleSystem};
 #[cfg(not(feature = "cuda"))]
@@ -641,6 +643,7 @@ pub(crate) fn build_full_topology_with_options(
         cmap_grids,
         umbrella: None,
         metad: None,
+        metad2d: None,
         alchemical: None,
         external_forces: Vec::new(),
         wall_params,
@@ -843,8 +846,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut metad_atoms: Option<String> = None;
     let mut metad_group_a: Option<String> = None;
     let mut metad_group_b: Option<String> = None;
+    let mut metad_atoms2: Option<String> = None;
+    let mut metad_group2_a: Option<String> = None;
+    let mut metad_group2_b: Option<String> = None;
     let mut metad_hill_height: f64 = 1.2;
-    let mut metad_hill_width: f64 = 0.1;
+    let mut metad_hill_width_str = String::from("0.1");
     let mut metad_biasfactor: f64 = 10.0;
     let mut metad_pace: u64 = 100;
     let mut metad_hills_out: Option<PathBuf> = None;
@@ -858,7 +864,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut couple_moltype: Option<String> = None;
     let mut couple_intramol = false;
     let mut dhdl_out: Option<PathBuf> = None;
+    let mut fep_eval_lambdas_spec: Option<String> = None;
+    let mut fep_out: Option<PathBuf> = None;
     let mut external_force_spec: Option<String> = None;
+    let mut external_force_lib: Option<PathBuf> = None;
+    let mut external_force_shm: Option<PathBuf> = None;
+    let mut external_force_config: Option<String> = None;
     let mut external_force_atoms: Option<String> = None;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
@@ -902,8 +913,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--cv-atoms" => { metad_atoms = Some(next(i)?.to_string()); i += 2; }
             "--cv-group-a" => { metad_group_a = Some(next(i)?.to_string()); i += 2; }
             "--cv-group-b" => { metad_group_b = Some(next(i)?.to_string()); i += 2; }
+            "--cv2-atoms" => { metad_atoms2 = Some(next(i)?.to_string()); i += 2; }
+            "--cv2-group-a" => { metad_group2_a = Some(next(i)?.to_string()); i += 2; }
+            "--cv2-group-b" => { metad_group2_b = Some(next(i)?.to_string()); i += 2; }
             "--hill-height" => { metad_hill_height = next(i)?.parse().map_err(|_| "bad --hill-height")?; i += 2; }
-            "--hill-width" => { metad_hill_width = next(i)?.parse().map_err(|_| "bad --hill-width")?; i += 2; }
+            "--hill-width" => { metad_hill_width_str = next(i)?.to_string(); i += 2; }
             "--biasfactor" => { metad_biasfactor = next(i)?.parse().map_err(|_| "bad --biasfactor")?; i += 2; }
             "--pace" => { metad_pace = next(i)?.parse().map_err(|_| "bad --pace")?; i += 2; }
             "--metad-hills" => { metad_hills_out = Some(PathBuf::from(next(i)?)); i += 2; }
@@ -917,7 +931,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--couple-moltype" => { couple_moltype = Some(next(i)?.to_string()); i += 2; }
             "--couple-intramol" => { couple_intramol = true; i += 1; }
             "--dhdl-out" => { dhdl_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--fep-eval-lambdas" => { fep_eval_lambdas_spec = Some(next(i)?.to_string()); i += 2; }
+            "--fep-out" => { fep_out = Some(PathBuf::from(next(i)?)); i += 2; }
             "--external-force" => { external_force_spec = Some(next(i)?.to_string()); i += 2; }
+            "--external-force-lib" => { external_force_lib = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--external-force-shm" => { external_force_shm = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--external-force-config" => { external_force_config = Some(next(i)?.to_string()); i += 2; }
             "--external-force-atoms" => { external_force_atoms = Some(next(i)?.to_string()); i += 2; }
             "--umbrella" => {
                 let parts: Vec<&str> = next(i)?.split(',').collect();
@@ -1298,59 +1317,95 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 Ok((0..expected).collect())
             }
         };
+        let build_cv = |cv_kind: &str,
+                        atoms_spec: Option<&str>,
+                        ga_spec: Option<&str>,
+                        gb_spec: Option<&str>|
+         -> Result<CollectiveVariable, String> {
+            match cv_kind.trim() {
+                "dist" | "distance" => {
+                    let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
+                    let (group_b, weights_b) = resolve_metad_group(gb_spec, 1)?;
+                    Ok(CollectiveVariable::ComDist {
+                        group_a,
+                        weights_a,
+                        group_b,
+                        weights_b,
+                    })
+                }
+                "z" | "comz" => {
+                    let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
+                    let (group_b, weights_b) = if gb_spec.is_some() {
+                        resolve_metad_group(gb_spec, 1)?
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    Ok(CollectiveVariable::ComZ {
+                        group_a,
+                        weights_a,
+                        group_b,
+                        weights_b,
+                        periodic: true,
+                    })
+                }
+                "angle" => {
+                    let a = parse_atoms_n(atoms_spec, 3)?;
+                    Ok(CollectiveVariable::Angle {
+                        atoms: [a[0], a[1], a[2]],
+                    })
+                }
+                "dihedral" | "torsion" => {
+                    let a = parse_atoms_n(atoms_spec, 4)?;
+                    Ok(CollectiveVariable::Dihedral {
+                        atoms: [a[0], a[1], a[2], a[3]],
+                    })
+                }
+                other => Err(format!("unknown --cv '{other}' (expected dist|z|angle|dihedral)")),
+            }
+        };
         let ga_spec = metad_group_a.as_deref().or(pull_group.as_deref());
         let gb_spec = metad_group_b.as_deref().or(pull_ref.as_deref());
-        let cv = match metad_cv.as_str() {
-            "dist" | "distance" => {
-                let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
-                let (group_b, weights_b) = resolve_metad_group(gb_spec, 1)?;
-                CollectiveVariable::ComDist {
-                    group_a,
-                    weights_a,
-                    group_b,
-                    weights_b,
-                }
-            }
-            "z" | "comz" => {
-                let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
-                let (group_b, weights_b) = if gb_spec.is_some() {
-                    resolve_metad_group(gb_spec, 1)?
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                CollectiveVariable::ComZ {
-                    group_a,
-                    weights_a,
-                    group_b,
-                    weights_b,
-                    periodic: true,
-                }
-            }
-            "angle" => {
-                let a = parse_atoms_n(metad_atoms.as_deref(), 3)?;
-                CollectiveVariable::Angle {
-                    atoms: [a[0], a[1], a[2]],
-                }
-            }
-            "dihedral" | "torsion" => {
-                let a = parse_atoms_n(metad_atoms.as_deref(), 4)?;
-                CollectiveVariable::Dihedral {
-                    atoms: [a[0], a[1], a[2], a[3]],
-                }
-            }
-            other => return Err(format!("unknown --cv '{other}' (expected dist|z|angle|dihedral)")),
-        };
         let t_metad = p.temp_ref_k.unwrap_or(300.0);
-        topo.metad = Some(MetadynamicsState::new(
-            cv,
-            metad_hill_height,
-            metad_hill_width,
-            metad_biasfactor,
-            t_metad,
-            metad_pace,
-        )?);
+        let cv_parts: Vec<&str> = metad_cv.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let width_parts: Vec<f64> = metad_hill_width_str
+            .split(',')
+            .map(|s| s.trim().parse::<f64>().map_err(|_| "bad --hill-width".to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if cv_parts.len() == 2 {
+            let cv0 = build_cv(cv_parts[0], metad_atoms.as_deref(), ga_spec, gb_spec)?;
+            let ga2 = metad_group2_a.as_deref().or(ga_spec);
+            let gb2 = metad_group2_b.as_deref().or(gb_spec);
+            let atoms2 = metad_atoms2.as_deref().or(metad_atoms.as_deref());
+            let cv1 = build_cv(cv_parts[1], atoms2, ga2, gb2)?;
+            let w0 = width_parts[0];
+            let w1 = *width_parts.get(1).unwrap_or(&w0);
+            topo.metad2d = Some(Metadynamics2DState::new(
+                [cv0, cv1],
+                metad_hill_height,
+                [w0, w1],
+                metad_biasfactor,
+                t_metad,
+                metad_pace,
+            )?);
+        } else if cv_parts.len() == 1 {
+            let cv = build_cv(cv_parts[0], metad_atoms.as_deref(), ga_spec, gb_spec)?;
+            topo.metad = Some(MetadynamicsState::new(
+                cv,
+                metad_hill_height,
+                width_parts[0],
+                metad_biasfactor,
+                t_metad,
+                metad_pace,
+            )?);
+        } else {
+            return Err("invalid --cv: specify 1 CV or 2 comma-separated CVs (e.g. dist,dihedral)".into());
+        }
     }
-    if lambda_vdw.is_some() || lambda_coul.is_some() || dhdl_out.is_some() {
+    if lambda_vdw.is_some()
+        || lambda_coul.is_some()
+        || dhdl_out.is_some()
+        || fep_eval_lambdas_spec.is_some()
+    {
         let lv = lambda_vdw.unwrap_or(0.0);
         let lc = lambda_coul.unwrap_or(0.0);
         let mut perturbed_atoms = vec![false; topo.masses.len()];
@@ -1388,7 +1443,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         alc.validate(topo.masses.len())?;
         topo.alchemical = Some(alc);
     }
-    if let Some(ref ext_spec) = external_force_spec {
+    if external_force_spec.is_some()
+        || external_force_lib.is_some()
+        || external_force_shm.is_some()
+    {
         let subset: Vec<usize> = match external_force_atoms.as_deref() {
             Some(spec) => {
                 let s = spec.trim();
@@ -1413,19 +1471,33 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             }
             None => (0..topo.masses.len()).collect(),
         };
-        match ext_spec.to_ascii_lowercase().as_str() {
-            "morse3body" | "morse_3body_ref" => {
-                let pot = Morse3BodyRefPotential {
-                    subset,
-                    ..Default::default()
-                };
-                topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(pot)));
+        if let Some(ref ext_spec) = external_force_spec {
+            match ext_spec.to_ascii_lowercase().as_str() {
+                "morse3body" | "morse_3body_ref" => {
+                    let pot = Morse3BodyRefPotential {
+                        subset: subset.clone(),
+                        ..Default::default()
+                    };
+                    topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(pot)));
+                }
+                other => {
+                    return Err(format!(
+                        "unknown --external-force '{other}' (supported: morse3body, or use --external-force-lib / --external-force-shm)"
+                    ));
+                }
             }
-            other => {
-                return Err(format!(
-                    "unknown --external-force '{other}' (supported: morse3body)"
-                ));
-            }
+        }
+        if let Some(ref lib_path) = external_force_lib {
+            let prov = DynamicLibExternalForce::load(
+                lib_path,
+                subset.clone(),
+                external_force_config.as_deref(),
+            )?;
+            topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(prov)));
+        }
+        if let Some(ref shm_path) = external_force_shm {
+            let prov = ShmExternalForce::open(shm_path, subset, 30_000)?;
+            topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(prov)));
         }
     }
     let velocities: Vec<[f64; 3]> = model
@@ -1592,6 +1664,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     minimize_step_nm,
                     print_forces,
                     traj_out.as_deref().map(|p| (p, traj_compressed)),
+                    fep_eval_lambdas_spec.is_some(),
                 )?;
                 (s, gs, traj_out.is_some())
             }
@@ -1830,51 +1903,202 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             File::create(hills_path)
                 .map_err(|e| format!("create {} failed: {e}", hills_path.display()))?,
         );
-        writeln!(w, "hill_idx,center,height_kj_mol,sigma").map_err(|e| e.to_string())?;
-        for (idx, h) in summary.final_metad_hills.iter().enumerate() {
-            writeln!(w, "{},{:.8},{:.8},{:.8}", idx, h.center, h.height, h.sigma)
+        if topo.metad2d.is_some() {
+            writeln!(w, "hill_idx,center0,center1,height_kj_mol,sigma0,sigma1")
                 .map_err(|e| e.to_string())?;
+            for (idx, h) in summary.final_metad2d_hills.iter().enumerate() {
+                writeln!(
+                    w,
+                    "{},{:.8},{:.8},{:.8},{:.8},{:.8}",
+                    idx, h.center[0], h.center[1], h.height, h.sigma[0], h.sigma[1]
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        } else {
+            writeln!(w, "hill_idx,center,height_kj_mol,sigma").map_err(|e| e.to_string())?;
+            for (idx, h) in summary.final_metad_hills.iter().enumerate() {
+                writeln!(w, "{},{:.8},{:.8},{:.8}", idx, h.center, h.height, h.sigma)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         w.flush().map_err(|e| e.to_string())?;
     }
-    if let Some(ref fes_path) = metad_fes_out
-        && let Some(ref mut metad) = topo.metad
-    {
-        metad.hills = summary.final_metad_hills.clone();
-        let period = metad.period(summary.final_cell);
-        let (lo, hi) = if let Some(per) = period {
-            if matches!(metad.cv, CollectiveVariable::Dihedral { .. }) {
-                (-std::f64::consts::PI, std::f64::consts::PI)
-            } else {
-                (0.0, per)
+    if let Some(ref fes_path) = metad_fes_out {
+        if let Some(ref mut metad2d) = topo.metad2d {
+            metad2d.hills = summary.final_metad2d_hills.clone();
+            let periods = metad2d.periods(summary.final_cell);
+            let axis_range = |dim: usize| -> (f64, f64) {
+                if let Some(per) = periods[dim] {
+                    if matches!(metad2d.cvs[dim], CollectiveVariable::Dihedral { .. }) {
+                        (-std::f64::consts::PI, std::f64::consts::PI)
+                    } else {
+                        (0.0, per)
+                    }
+                } else if !metad2d.hills.is_empty() {
+                    let min_c = metad2d
+                        .hills
+                        .iter()
+                        .map(|h| h.center[dim])
+                        .fold(f64::INFINITY, f64::min);
+                    let max_c = metad2d
+                        .hills
+                        .iter()
+                        .map(|h| h.center[dim])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    (
+                        min_c - 2.0 * metad2d.hill_width[dim],
+                        max_c + 2.0 * metad2d.hill_width[dim],
+                    )
+                } else {
+                    (0.0, 1.0)
+                }
+            };
+            let (lo0, hi0) = axis_range(0);
+            let (lo1, hi1) = axis_range(1);
+            let n_grid = 40usize;
+            let g0: Vec<f64> = (0..n_grid)
+                .map(|k| lo0 + (hi0 - lo0) * (k as f64) / ((n_grid - 1) as f64))
+                .collect();
+            let g1: Vec<f64> = (0..n_grid)
+                .map(|k| lo1 + (hi1 - lo1) * (k as f64) / ((n_grid - 1) as f64))
+                .collect();
+            let fes2d = metad2d.reconstruct_fes_2d(&g0, &g1, periods);
+            if let Some(parent) = fes_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
             }
-        } else if !metad.hills.is_empty() {
-            let min_c = metad.hills.iter().map(|h| h.center).fold(f64::INFINITY, f64::min);
-            let max_c = metad.hills.iter().map(|h| h.center).fold(f64::NEG_INFINITY, f64::max);
-            (min_c - 2.0 * metad.hill_width, max_c + 2.0 * metad.hill_width)
-        } else {
-            (0.0, 1.0)
-        };
-        let n_grid = 100usize;
-        let grid: Vec<f64> = (0..n_grid)
-            .map(|k| lo + (hi - lo) * (k as f64) / ((n_grid - 1) as f64))
-            .collect();
-        let fes = metad.reconstruct_fes(&grid, period);
-        if let Some(parent) = fes_path.parent()
+            let mut w = BufWriter::new(
+                File::create(fes_path)
+                    .map_err(|e| format!("create {} failed: {e}", fes_path.display()))?,
+            );
+            writeln!(w, "cv0,cv1,fes_kj_mol").map_err(|e| e.to_string())?;
+            for (i0, &s0) in g0.iter().enumerate() {
+                for (i1, &s1) in g1.iter().enumerate() {
+                    writeln!(w, "{:.8},{:.8},{:.8}", s0, s1, fes2d[i0][i1])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        } else if let Some(ref mut metad) = topo.metad {
+            metad.hills = summary.final_metad_hills.clone();
+            let period = metad.period(summary.final_cell);
+            let (lo, hi) = if let Some(per) = period {
+                if matches!(metad.cv, CollectiveVariable::Dihedral { .. }) {
+                    (-std::f64::consts::PI, std::f64::consts::PI)
+                } else {
+                    (0.0, per)
+                }
+            } else if !metad.hills.is_empty() {
+                let min_c = metad.hills.iter().map(|h| h.center).fold(f64::INFINITY, f64::min);
+                let max_c = metad.hills.iter().map(|h| h.center).fold(f64::NEG_INFINITY, f64::max);
+                (min_c - 2.0 * metad.hill_width, max_c + 2.0 * metad.hill_width)
+            } else {
+                (0.0, 1.0)
+            };
+            let n_grid = 100usize;
+            let grid: Vec<f64> = (0..n_grid)
+                .map(|k| lo + (hi - lo) * (k as f64) / ((n_grid - 1) as f64))
+                .collect();
+            let fes = metad.reconstruct_fes(&grid, period);
+            if let Some(parent) = fes_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+            }
+            let mut w = BufWriter::new(
+                File::create(fes_path)
+                    .map_err(|e| format!("create {} failed: {e}", fes_path.display()))?,
+            );
+            writeln!(w, "cv,fes_kj_mol").map_err(|e| e.to_string())?;
+            for (&s, &f) in grid.iter().zip(&fes) {
+                writeln!(w, "{:.8},{:.8}", s, f).map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+    }
+    // Parse --fep-eval-lambdas (supports `l0,l1,...` or `lv0:lc0,lv1:lc1,...`) and evaluate U_k(x_n)
+    let fep_eval_states: Vec<(f64, f64)> = if let Some(ref spec) = fep_eval_lambdas_spec {
+        let mut pairs = Vec::new();
+        for tok in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((a, b)) = tok.split_once(':') {
+                let lv: f64 = a.trim().parse().map_err(|_| format!("bad --fep-eval-lambdas token '{tok}'"))?;
+                let lc: f64 = b.trim().parse().map_err(|_| format!("bad --fep-eval-lambdas token '{tok}'"))?;
+                pairs.push((lv, lc));
+            } else {
+                let l: f64 = tok.parse().map_err(|_| format!("bad --fep-eval-lambdas token '{tok}'"))?;
+                if lambda_coul.is_some() && lambda_vdw.is_none() {
+                    pairs.push((0.0, l));
+                } else if lambda_vdw.is_some() && lambda_coul.is_none() {
+                    pairs.push((l, 0.0));
+                } else {
+                    pairs.push((l, l));
+                }
+            }
+        }
+        if pairs.is_empty() {
+            return Err("--fep-eval-lambdas requires at least one lambda value".into());
+        }
+        pairs
+    } else {
+        Vec::new()
+    };
+
+    let fep_u_matrix: Vec<Vec<f64>> = if !fep_eval_states.is_empty() {
+        let mut eval_topo = topo.clone();
+        let mut rows = Vec::with_capacity(summary.sampled_frames.len());
+        for fr in &summary.sampled_frames {
+            let mut u_row = Vec::with_capacity(fep_eval_states.len());
+            for &(lv_k, lc_k) in &fep_eval_states {
+                if let Some(ref mut alc) = eval_topo.alchemical {
+                    alc.lambda_vdw = lv_k;
+                    alc.lambda_coul = lc_k;
+                }
+                let ev = dynamol_cpu::engine::evaluate_full(fr.cell, &fr.positions, &eval_topo, &cfg)?;
+                u_row.push(ev.energies.total_potential());
+            }
+            rows.push(u_row);
+        }
+        rows
+    } else {
+        Vec::new()
+    };
+
+    if let Some(ref fep_path) = fep_out
+        && !fep_eval_states.is_empty()
+    {
+        if let Some(parent) = fep_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
         }
-        let mut w = BufWriter::new(
-            File::create(fes_path)
-                .map_err(|e| format!("create {} failed: {e}", fes_path.display()))?,
-        );
-        writeln!(w, "cv,fes_kj_mol").map_err(|e| e.to_string())?;
-        for (&s, &f) in grid.iter().zip(&fes) {
-            writeln!(w, "{:.8},{:.8}", s, f).map_err(|e| e.to_string())?;
-        }
-        w.flush().map_err(|e| e.to_string())?;
+        let states_json: Vec<serde_json::Value> = fep_eval_states
+            .iter()
+            .enumerate()
+            .map(|(idx, &(lv_k, lc_k))| {
+                json!({
+                    "index": idx,
+                    "lambda_vdw": lv_k,
+                    "lambda_coul": lc_k,
+                    "label": format!("lv{lv_k:.3}_lc{lc_k:.3}"),
+                })
+            })
+            .collect();
+        let payload = json!({
+            "temperature_k": cfg.temp_ref_k.unwrap_or(300.0),
+            "simulated_lambda_vdw": topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_vdw),
+            "simulated_lambda_coul": topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_coul),
+            "states": states_json,
+            "n_samples": fep_u_matrix.len(),
+            "u_kj_mol": fep_u_matrix,
+        });
+        fs::write(
+            fep_path,
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("write {} failed: {e}", fep_path.display()))?;
     }
+
     if let Some(ref dhdl_path) = dhdl_out {
         if let Some(parent) = dhdl_path.parent()
             && !parent.as_os_str().is_empty()
@@ -1887,13 +2111,24 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         );
         let lv = topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_vdw);
         let lc = topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_coul);
-        writeln!(
+        if !fep_eval_states.is_empty() {
+            let spec_str: Vec<String> = fep_eval_states
+                .iter()
+                .map(|&(a, b)| format!("{a:.6}:{b:.6}"))
+                .collect();
+            writeln!(w, "# fep_eval_lambdas={}", spec_str.join(",")).map_err(|e| e.to_string())?;
+        }
+        write!(
             w,
             "step,time_ps,lambda_vdw,lambda_coul,dhdl_vdw_kj_mol,dhdl_coul_kj_mol,dhdl_total_kj_mol"
         )
         .map_err(|e| e.to_string())?;
-        for t in &summary.trajectory {
-            writeln!(
+        for k in 0..fep_eval_states.len() {
+            write!(w, ",u_state_{k}_kj_mol").map_err(|e| e.to_string())?;
+        }
+        writeln!(w).map_err(|e| e.to_string())?;
+        for (idx, t) in summary.trajectory.iter().enumerate() {
+            write!(
                 w,
                 "{},{:.6},{:.6},{:.6},{:.8},{:.8},{:.8}",
                 t.step,
@@ -1905,6 +2140,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 t.dhdl_vdw + t.dhdl_coul
             )
             .map_err(|e| e.to_string())?;
+            if let Some(u_row) = fep_u_matrix.get(idx) {
+                for &u_val in u_row {
+                    write!(w, ",{u_val:.10}").map_err(|e| e.to_string())?;
+                }
+            }
+            writeln!(w).map_err(|e| e.to_string())?;
         }
         w.flush().map_err(|e| e.to_string())?;
     }
@@ -1926,7 +2167,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         "atoms": model.gro.atoms.len(),
         "final_step": summary.final_step,
         "final_time_ps": summary.final_time_ps,
-        "metad_hills_count": summary.final_metad_hills.len(),
+        "metad_hills_count": summary.final_metad_hills.len() + summary.final_metad2d_hills.len(),
         "final_topology_version": summary.final_topology_version,
         "final_segment_counts": summary.final_segment_counts,
         "evaporation_events": evap_events_json,
@@ -2699,14 +2940,13 @@ fn run_md_cuda(
     minimize_step_nm: f64,
     read_initial_forces: bool,
     traj_sink: Option<(&Path, bool)>,
+    collect_frames: bool,
 ) -> Result<(RunSummary, GpuRunStats), String> {
-    if !topo.external_forces.is_empty() {
-        return Err(
-            "Custom --external-force ML/MM hooks currently run on --device cpu (CUDA callback bridge is planned for a future release)"
-                .into(),
-        );
+    if topo.metad2d.is_some() {
+        return Err("2D WT-MetaD (--cv c1,c2) is currently supported on --device cpu".into());
     }
-    let effective_fast = fast_mode && topo.alchemical.is_none();
+    let effective_fast =
+        fast_mode && topo.alchemical.is_none() && topo.external_forces.is_empty();
     let fast_mode = effective_fast;
     let mut step_offset = 0u64;
     let mut time_ps = 0.0f64;
@@ -2806,7 +3046,7 @@ fn run_md_cuda(
     let (e0, vram0) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0)?;
     peak_vram = peak_vram.max(vram0);
 
-    let initial_forces = if read_initial_forces {
+    let mut initial_forces = if read_initial_forces {
         eng.get_forces()?
     } else {
         Vec::new()
@@ -2843,6 +3083,30 @@ fn run_md_cuda(
     vir0[0][0] += vir_dc0;
     vir0[1][1] += vir_dc0;
     vir0[2][2] += vir_dc0;
+    let mut ext_e0 = 0.0f64;
+    if !active_topo.external_forces.is_empty() {
+        for hook in &active_topo.external_forces {
+            let subset = hook.0.subset_atoms();
+            let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| positions[idx]).collect();
+            let mut sub_f = vec![[0.0; 3]; subset.len()];
+            let mut sub_v = [[0.0; 3]; 3];
+            ext_e0 += hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+            for a in 0..3 {
+                for b in 0..3 {
+                    vir0[a][b] += sub_v[a][b];
+                }
+            }
+            if read_initial_forces {
+                for (&gidx, sf) in subset.iter().zip(&sub_f) {
+                    if let Some(dst) = initial_forces.get_mut(gidx) {
+                        for a in 0..3 {
+                            dst[a] += sf[a];
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let initial_eval = EvalResult {
         energies: EnergyBreakdown {
@@ -2863,7 +3127,7 @@ fn run_md_cuda(
             posres: e0.posres,
             umbrella: e0.umbrella,
             metad: e0.metad,
-            external: 0.0,
+            external: ext_e0,
             dhdl_vdw: e0.dhdl_vdw + du_dc0_dhdl,
             dhdl_coul: e0.dhdl_coul,
         },
@@ -2888,7 +3152,7 @@ fn run_md_cuda(
         .max(1);
 
     let mut trajectory = Vec::new();
-    let sampled_frames = Vec::new();
+    let mut sampled_frames = Vec::new();
     let mut evaporation_events = Vec::new();
     let mut cur_topo_version = evaporation
         .as_ref()
@@ -2930,7 +3194,7 @@ fn run_md_cuda(
         &mut trajectory,
         step_offset,
         time_ps,
-        e0.total_potential() + u_dc0,
+        e0.total_potential() + u_dc0 + ext_e0,
         ke0,
         ke0_diag,
         vir0,
@@ -2939,6 +3203,15 @@ fn run_md_cuda(
         e0.dhdl_vdw + du_dc0_dhdl,
         e0.dhdl_coul,
     );
+    if collect_frames {
+        sampled_frames.push(dynamol_cpu::engine::SampledFrame {
+            topology_version: cur_topo_version,
+            step: step_offset,
+            time_ps,
+            cell,
+            positions: positions.clone(),
+        });
+    }
     let mut async_writer = match traj_sink {
         Some((p, comp)) => {
             eng.prepare_async_traj()?;
@@ -2990,16 +3263,75 @@ fn run_md_cuda(
             }
         });
 
-        let step_res = if chunk > 1 {
-            eng.run_burst(chunk as usize, cfg.dt_ps, 1.0, 1.0, 1.0)
-        } else {
-            eng.eval_and_step(true, cfg.dt_ps, 1.0, 1.0, 1.0)
-        };
-        let (es, vram_s) = match step_res {
-            Ok(v) => v,
-            Err(e) => {
+        let mut ext_energy_step = 0.0f64;
+        let (es, vram_s) = if !active_topo.external_forces.is_empty() {
+            // GPU-Hybrid ML/MM path:
+            // 1. Evaluate classical forces on GPU (f64) without integrating
+            let (mut es_cl, vram_cl) = match eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0) {
+                Ok(v) => v,
+                Err(e) => {
+                    loop_err = Some(e);
+                    break;
+                }
+            };
+            // 2. Gather subset coordinates D2H, evaluate external ML/MM hook(s), add subset forces H2D
+            let mut ext_err: Option<String> = None;
+            for hook in &active_topo.external_forces {
+                let subset = hook.0.subset_atoms();
+                match eng.gather_subset_pos(subset) {
+                    Ok((sub_cell, sub_pos)) => {
+                        let mut sub_f = vec![[0.0; 3]; subset.len()];
+                        let mut sub_v = [[0.0; 3]; 3];
+                        match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
+                            Ok(e_ext) => {
+                                ext_energy_step += e_ext;
+                                if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
+                                    ext_err = Some(e);
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                ext_err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ext_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = ext_err {
                 loop_err = Some(e);
                 break;
+            }
+            // 3. Execute GPU f64 leapfrog + LINCS/SETTLE integration with combined forces
+            match eng.integrate_f64(cfg.dt_ps, 1.0, 1.0, 1.0) {
+                Ok((ke_int, vir_int, ke6_int)) => {
+                    es_cl.kinetic_kj = ke_int;
+                    es_cl.virial = vir_int;
+                    es_cl.ke_diag = [ke6_int[0], ke6_int[1], ke6_int[2]];
+                    es_cl.ke_offdiag = [ke6_int[3], ke6_int[4], ke6_int[5]];
+                    (es_cl, vram_cl)
+                }
+                Err(e) => {
+                    loop_err = Some(e);
+                    break;
+                }
+            }
+        } else {
+            let step_res = if chunk > 1 {
+                eng.run_burst(chunk as usize, cfg.dt_ps, 1.0, 1.0, 1.0)
+            } else {
+                eng.eval_and_step(true, cfg.dt_ps, 1.0, 1.0, 1.0)
+            };
+            match step_res {
+                Ok(v) => v,
+                Err(e) => {
+                    loop_err = Some(e);
+                    break;
+                }
             }
         };
         peak_vram = peak_vram.max(vram_s);
@@ -3152,7 +3484,7 @@ fn run_md_cuda(
                 &mut trajectory,
                 abs_step,
                 time_ps,
-                es.total_potential() + u_dc_s,
+                es.total_potential() + u_dc_s + ext_energy_step,
                 ke_logged,
                 ke_diag_logged,
                 cur_virial,
@@ -3161,6 +3493,16 @@ fn run_md_cuda(
                 es.dhdl_vdw + du_dc_s_dhdl,
                 es.dhdl_coul,
             );
+            if collect_frames {
+                let (fr_pos, _, fr_cell) = eng.get_state()?;
+                sampled_frames.push(dynamol_cpu::engine::SampledFrame {
+                    topology_version: cur_topo_version,
+                    step: abs_step,
+                    time_ps,
+                    cell: fr_cell,
+                    positions: fr_pos,
+                });
+            }
         }
 
         // Live mid-loop GPU M4 solvent evaporation with lightweight GPU absorption-zone probe
@@ -3333,6 +3675,7 @@ fn run_md_cuda(
                 .as_ref()
                 .map(|m| m.hills.clone())
                 .unwrap_or_default(),
+            final_metad2d_hills: Vec::new(),
         },
         GpuRunStats {
             peak_vram_bytes: peak_vram,

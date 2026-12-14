@@ -531,6 +531,8 @@ pub fn evaluate_spme(
     let inv_4b2 = 1.0 / (4.0 * beta * beta);
     let inv_2b2 = 1.0 / (2.0 * beta * beta);
 
+    let is_tric =
+        cell.tilt[0].abs() > 1e-12 || cell.tilt[1].abs() > 1e-12 || cell.tilt[2].abs() > 1e-12;
     let mut energy_recip = 0.0;
     for ix in 0..nx {
         let kx_i = if ix <= nx / 2 {
@@ -548,6 +550,13 @@ pub fn evaluate_spme(
             for iz in 0..nz {
                 if ix == 0 && iy == 0 && iz == 0 {
                     q_grid[0] = C64::default();
+                    continue;
+                }
+                let is_nyq = (nx.is_multiple_of(2) && ix == nx / 2)
+                    || (ny.is_multiple_of(2) && iy == ny / 2)
+                    || (nz.is_multiple_of(2) && iz == nz / 2);
+                if is_tric && is_nyq {
+                    q_grid[row + iz] = C64::default();
                     continue;
                 }
                 let kz_i = if iz <= nz / 2 {
@@ -722,6 +731,8 @@ pub fn evaluate_spme_recip_with_dhdl(
     let inv_4b2 = 1.0 / (4.0 * beta * beta);
     let inv_2b2 = 1.0 / (2.0 * beta * beta);
 
+    let is_tric =
+        cell.tilt[0].abs() > 1e-12 || cell.tilt[1].abs() > 1e-12 || cell.tilt[2].abs() > 1e-12;
     let mut energy_recip = 0.0;
     for ix in 0..nx {
         let kx_i = if ix <= nx / 2 { ix as f64 } else { (ix as f64) - (nx as f64) };
@@ -731,6 +742,13 @@ pub fn evaluate_spme_recip_with_dhdl(
             for iz in 0..nz {
                 if ix == 0 && iy == 0 && iz == 0 {
                     q_grid[0] = C64::default();
+                    continue;
+                }
+                let is_nyq = (nx.is_multiple_of(2) && ix == nx / 2)
+                    || (ny.is_multiple_of(2) && iy == ny / 2)
+                    || (nz.is_multiple_of(2) && iz == nz / 2);
+                if is_tric && is_nyq {
+                    q_grid[row + iz] = C64::default();
                     continue;
                 }
                 let kz_i = if iz <= nz / 2 { iz as f64 } else { (iz as f64) - (nz as f64) };

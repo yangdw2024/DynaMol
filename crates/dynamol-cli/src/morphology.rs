@@ -23,6 +23,7 @@ pub enum KmcMode {
     Single,
     Multi,
     Exciton,
+    Bipolar,
     All,
 }
 
@@ -32,6 +33,7 @@ impl KmcMode {
             Self::Single => "single",
             Self::Multi => "multi",
             Self::Exciton => "exciton",
+            Self::Bipolar => "bipolar",
             Self::All => "all",
         }
     }
@@ -166,6 +168,20 @@ pub struct ExcitonFrameResult {
     pub ct_dissociation_eff: f64,
     pub mean_lifetime_ps: f64,
     pub da_interface_sites: usize,
+    pub mean_kappa2: f64,
+    pub mean_fret_neighbors: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BipolarDeviceFrameResult {
+    pub iqe_proxy: f64,
+    pub delta_vnr_disorder_mv: f64,
+    pub mu_ratio_h_over_e: f64,
+    pub mobility_balance: f64,
+    pub collection_eff: f64,
+    pub recombination_eff: f64,
+    pub coulomb_capture_radius_nm: f64,
+    pub mean_kappa2: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +192,7 @@ pub struct FrameMorphologyOut {
     pub hole_transport: Option<TransportSpeciesResult>,
     pub elec_transport: Option<TransportSpeciesResult>,
     pub exciton: Option<ExcitonFrameResult>,
+    pub bipolar: Option<BipolarDeviceFrameResult>,
 }
 
 struct SplitMix64(u64);
@@ -417,15 +434,85 @@ fn compute_domain_purity(
     }
 }
 
+/// Compute unit eigenvector corresponding to the largest eigenvalue of a symmetric 3x3 matrix
+/// (molecular long axis / S0->S1 transition dipole orientation).
+fn largest_eigenvector_3x3(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..24 {
+        let mut p = 0;
+        let mut q = 1;
+        let mut max_off = a[0][1].abs();
+        if a[0][2].abs() > max_off {
+            max_off = a[0][2].abs();
+            p = 0;
+            q = 2;
+        }
+        if a[1][2].abs() > max_off {
+            max_off = a[1][2].abs();
+            p = 1;
+            q = 2;
+        }
+        if max_off < 1e-12 {
+            break;
+        }
+        let tau = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+        let app = a[p][p];
+        let aqq = a[q][q];
+        let apq = a[p][q];
+        a[p][p] = app - t * apq;
+        a[q][q] = aqq + t * apq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+        #[allow(clippy::needless_range_loop)]
+        for r in 0..3 {
+            if r != p && r != q {
+                let arp = a[r][p];
+                let arq = a[r][q];
+                a[r][p] = c * arp - s * arq;
+                a[p][r] = a[r][p];
+                a[r][q] = s * arp + c * arq;
+                a[q][r] = a[r][q];
+            }
+        }
+        for row in &mut v {
+            let vrp = row[p];
+            let vrq = row[q];
+            row[p] = c * vrp - s * vrq;
+            row[q] = s * vrp + c * vrq;
+        }
+    }
+    let mut best = 0usize;
+    if a[1][1] > a[best][best] {
+        best = 1;
+    }
+    if a[2][2] > a[best][best] {
+        best = 2;
+    }
+    let vec = [v[0][best], v[1][best], v[2][best]];
+    let nrm = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
+    if nrm > 1e-12 {
+        [vec[0] / nrm, vec[1] / nrm, vec[2] / nrm]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
+}
+
 #[inline]
 fn mol_core_center_and_normal(
     positions: &[[f64; 3]],
     sp: &MolSpan,
     cell: Cell,
-) -> ([f64; 3], [f64; 3], f64) {
+) -> ([f64; 3], [f64; 3], [f64; 3], f64) {
     let offsets = &sp.heavy_offsets;
     if offsets.is_empty() {
-        return ([0.0; 3], [0.0, 0.0, 1.0], 0.0);
+        return ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 0.0);
     }
     let r0 = positions[sp.start + offsets[0]];
     let mut sum = [0.0f64; 3];
@@ -458,14 +545,14 @@ fn mol_core_center_and_normal(
     cov[1][0] = cov[0][1];
     cov[2][0] = cov[0][2];
     cov[2][1] = cov[1][2];
-    let normal = if rel.len() >= 3 {
-        smallest_eigenvector_3x3(cov)
+    let (normal, dipole) = if rel.len() >= 3 {
+        (smallest_eigenvector_3x3(cov), largest_eigenvector_3x3(cov))
     } else {
-        [0.0, 0.0, 1.0]
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
     };
     let s = cell.fractional(com);
     let com_wrapped = cell.cartesian([s[0].rem_euclid(1.0), s[1].rem_euclid(1.0), s[2].rem_euclid(1.0)]);
-    (com_wrapped, normal, r_bound2.sqrt())
+    (com_wrapped, normal, dipole, r_bound2.sqrt())
 }
 
 #[derive(Clone, Debug)]
@@ -479,6 +566,7 @@ struct HopEdge {
 
 struct SpeciesNetwork {
     centers: Vec<[f64; 3]>,
+    dipoles: Vec<[f64; 3]>,
     mol_indices: Vec<usize>,
     adj: Vec<Vec<HopEdge>>,
     n_undirected_edges: usize,
@@ -494,13 +582,15 @@ fn build_species_network(
     cos_min: f64,
 ) -> SpeciesNetwork {
     let mut centers = Vec::new();
+    let mut dipoles = Vec::new();
     let mut mol_indices = Vec::new();
     let mut normals = Vec::new();
     let mut r_bounds = Vec::new();
     for (midx, sp) in ft.mol_spans.iter().enumerate() {
         if roles[ft.mol_tmpl_id[midx]] == target_role {
-            let (c, n, rb) = mol_core_center_and_normal(positions, sp, cell);
+            let (c, n, dip, rb) = mol_core_center_and_normal(positions, sp, cell);
             centers.push(c);
+            dipoles.push(dip);
             mol_indices.push(midx);
             normals.push(n);
             r_bounds.push(rb);
@@ -576,6 +666,7 @@ fn build_species_network(
 
     SpeciesNetwork {
         centers,
+        dipoles,
         mol_indices,
         adj,
         n_undirected_edges,
@@ -895,7 +986,7 @@ fn run_marcus_kmc(
     let mut total_dz_nm = 0.0f64;
     let mut total_te_s = 0.0f64;
 
-    let use_multi = matches!(cfg.kmc_mode, KmcMode::Multi | KmcMode::All) && active_sites.len() >= 2;
+    let use_multi = matches!(cfg.kmc_mode, KmcMode::Multi | KmcMode::Bipolar | KmcMode::All) && active_sites.len() >= 2;
 
     if use_multi {
         // Synchronous multi-carrier Pauli-exclusion BKL kMC (at most 1 carrier per site)
@@ -1067,14 +1158,79 @@ fn run_marcus_kmc(
     }
 }
 
-/// Singlet exciton Förster diffusion + D/A interface CT dissociation vs geminate recombination kMC.
-#[allow(clippy::too_many_arguments)]
-fn run_exciton_kmc(
+/// Transition-dipole orientation factor kappa^2 = (mu_i . mu_j - 3 (mu_i . r_hat)(mu_j . r_hat))^2.
+#[inline]
+fn forster_kappa2(mu_i: [f64; 3], mu_j: [f64; 3], r_hat: [f64; 3]) -> f64 {
+    let dot_ij = mu_i[0] * mu_j[0] + mu_i[1] * mu_j[1] + mu_i[2] * mu_j[2];
+    let dot_ir = mu_i[0] * r_hat[0] + mu_i[1] * r_hat[1] + mu_i[2] * r_hat[2];
+    let dot_jr = mu_j[0] * r_hat[0] + mu_j[1] * r_hat[1] + mu_j[2] * r_hat[2];
+    let k = dot_ij - 3.0 * dot_ir * dot_jr;
+    k * k
+}
+
+/// Identify D/A interface molecules (heavy-atom min distance <= perc_cutoff_nm) and return
+/// `(is_iface_combined, da_iface_pairs)` where `da_iface_pairs` are `(donor_local_idx, acceptor_local_idx, min_dist_nm)`.
+fn find_da_interface(
     positions: &[[f64; 3]],
     cell: Cell,
     ft: &FrameTopology,
     d_net: &SpeciesNetwork,
     a_net: &SpeciesNetwork,
+    cutoff_nm: f64,
+) -> (Vec<bool>, Vec<(usize, usize, f64)>) {
+    let nd = d_net.centers.len();
+    let na = a_net.centers.len();
+    let rc2 = cutoff_nm * cutoff_nm;
+    let mut is_iface = vec![false; nd + na];
+    let mut da_pairs = Vec::new();
+    for i in 0..nd {
+        let sp_i = &ft.mol_spans[d_net.mol_indices[i]];
+        for j in 0..na {
+            let d_com = mic_cell(
+                cell,
+                [
+                    a_net.centers[j][0] - d_net.centers[i][0],
+                    a_net.centers[j][1] - d_net.centers[i][1],
+                    a_net.centers[j][2] - d_net.centers[i][2],
+                ],
+            );
+            let r_com2 = d_com[0] * d_com[0] + d_com[1] * d_com[1] + d_com[2] * d_com[2];
+            if r_com2 > (cutoff_nm + 3.5).powi(2) {
+                continue;
+            }
+            let sp_j = &ft.mol_spans[a_net.mol_indices[j]];
+            let mut min_d2 = f64::INFINITY;
+            'scan: for &oi in &sp_i.heavy_offsets {
+                let pi = positions[sp_i.start + oi];
+                for &oj in &sp_j.heavy_offsets {
+                    let pj = positions[sp_j.start + oj];
+                    let ad = mic_cell(cell, [pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]]);
+                    let d2 = ad[0] * ad[0] + ad[1] * ad[1] + ad[2] * ad[2];
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                        if min_d2 <= 0.09 {
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            if min_d2 <= rc2 {
+                is_iface[i] = true;
+                is_iface[nd + j] = true;
+                da_pairs.push((i, j, min_d2.sqrt()));
+            }
+        }
+    }
+    (is_iface, da_pairs)
+}
+
+/// Singlet exciton long-range kappa^2 Förster diffusion (COM cutoff 2*R0) + D/A interface CT dissociation kMC.
+#[allow(clippy::too_many_arguments)]
+fn run_exciton_kmc(
+    cell: Cell,
+    d_net: &SpeciesNetwork,
+    a_net: &SpeciesNetwork,
+    is_iface: &[bool],
     d_site_e: &[f64],
     a_site_e: &[f64],
     cfg: &MorphologyConfig,
@@ -1090,78 +1246,80 @@ fn run_exciton_kmc(
             ct_dissociation_eff: 0.0,
             mean_lifetime_ps: 0.0,
             da_interface_sites: 0,
+            mean_kappa2: 0.0,
+            mean_fret_neighbors: 0.0,
         };
     }
 
-    // Identify D/A interface molecules (heavy-atom min distance <= perc_cutoff_nm)
-    let rc2 = cfg.perc_cutoff_nm * cfg.perc_cutoff_nm;
-    let mut is_iface = vec![false; n_tot];
-    for i in 0..nd {
-        let sp_i = &ft.mol_spans[d_net.mol_indices[i]];
-        for j in 0..na {
-            let d_com = mic_cell(
-                cell,
-                [
-                    a_net.centers[j][0] - d_net.centers[i][0],
-                    a_net.centers[j][1] - d_net.centers[i][1],
-                    a_net.centers[j][2] - d_net.centers[i][2],
-                ],
-            );
-            let r_com2 = d_com[0] * d_com[0] + d_com[1] * d_com[1] + d_com[2] * d_com[2];
-            if r_com2 > (cfg.perc_cutoff_nm + 3.5).powi(2) {
-                continue;
-            }
-            let sp_j = &ft.mol_spans[a_net.mol_indices[j]];
-            'scan: for &oi in &sp_i.heavy_offsets {
-                let pi = positions[sp_i.start + oi];
-                for &oj in &sp_j.heavy_offsets {
-                    let pj = positions[sp_j.start + oj];
-                    let ad = mic_cell(cell, [pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]]);
-                    if ad[0] * ad[0] + ad[1] * ad[1] + ad[2] * ad[2] <= rc2 {
-                        is_iface[i] = true;
-                        is_iface[nd + j] = true;
-                        break 'scan;
-                    }
-                }
-            }
-        }
-    }
     let da_interface_sites = is_iface.iter().filter(|&&b| b).count();
-
     let tau_s = (cfg.exciton_tau_ps.max(1.0)) * 1.0e-12;
     let k_decay = 1.0 / tau_s;
-    let r0_6 = cfg.forster_r0_nm.max(0.5).powi(6);
+    let r0 = cfg.forster_r0_nm.max(0.5);
+    let r0_6 = r0.powi(6);
+    let fret_rc = 2.0 * r0;
+    let fret_rc2 = fret_rc * fret_rc;
     let kbt_ev = (KB_EV_K * cfg.temp_k).max(1e-6);
     // Ultrafast D/A interface charge transfer rate (~1 ps^-1 = 1e12 s^-1)
     let k_ct = 1.0e12;
-    // CT dissociation vs geminate recombination competition (typical OPV: k_diss ~ 1e10, k_rec ~ 2e9)
     let k_rec_base = 2.0e9;
 
-    // Build intra-species Förster adjacency over combined index [0..nd (Donor), nd..nd+na (Acceptor)]
-    // Neutral singlet Frenkel excitons experience weak dipolar/quadrupolar disorder (scaled 0.15x
-    // relative to charged monopole carrier shift), and Förster hops use COM distance up to 2*R0.
+    // Build long-range COM Förster neighbor list up to 2*R0 with transition dipole kappa^2
+    // k_FRET = (1/tau) * (3/2) * kappa^2 * (R0 / r)^6 * exp(-max(0, dE) / kBT)
     let mut fret_adj: Vec<Vec<(usize, [f64; 3], f64)>> = vec![Vec::new(); n_tot];
-    let build_fret = |net: &SpeciesNetwork,
-                      site_e: &[f64],
-                      offset: usize,
-                      out: &mut [Vec<(usize, [f64; 3], f64)>]| {
-        for i in 0..net.centers.len() {
+    let mut kappa2_sum = 0.0f64;
+    let mut kappa2_cnt = 0usize;
+    let mut build_fret = |net: &SpeciesNetwork,
+                          site_e: &[f64],
+                          offset: usize,
+                          out: &mut [Vec<(usize, [f64; 3], f64)>]| {
+        let m = net.centers.len();
+        for i in 0..m {
             let ei = if cfg.use_disorder { 0.15 * site_e[i] } else { 0.0 };
-            for e in &net.adj[i] {
-                let r_com = (e.dr[0] * e.dr[0] + e.dr[1] * e.dr[1] + e.dr[2] * e.dr[2])
-                    .sqrt()
-                    .max(0.35);
-                let ej = if cfg.use_disorder { 0.15 * site_e[e.to] } else { 0.0 };
-                let up_barrier = (ej - ei).max(0.0);
-                let k_fret = k_decay * (r0_6 / r_com.powi(6)) * (-up_barrier / kbt_ev).exp();
-                if k_fret > 0.0 {
-                    out[offset + i].push((offset + e.to, e.dr, k_fret));
+            for j in (i + 1)..m {
+                let dr = mic_cell(
+                    cell,
+                    [
+                        net.centers[j][0] - net.centers[i][0],
+                        net.centers[j][1] - net.centers[i][1],
+                        net.centers[j][2] - net.centers[i][2],
+                    ],
+                );
+                let r2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
+                if r2 > fret_rc2 || r2 <= 1e-12 {
+                    continue;
+                }
+                let r_raw = r2.sqrt();
+                let r_hat = [dr[0] / r_raw, dr[1] / r_raw, dr[2] / r_raw];
+                let k2 = forster_kappa2(net.dipoles[i], net.dipoles[j], r_hat);
+                kappa2_sum += k2;
+                kappa2_cnt += 1;
+                let r_eff = r_raw.max(0.35);
+                let base_rate = k_decay * 1.5 * k2 * (r0_6 / r_eff.powi(6));
+                if base_rate <= 0.0 {
+                    continue;
+                }
+                let ej = if cfg.use_disorder { 0.15 * site_e[j] } else { 0.0 };
+                let k_ij = base_rate * (-(ej - ei).max(0.0) / kbt_ev).exp();
+                let k_ji = base_rate * (-(ei - ej).max(0.0) / kbt_ev).exp();
+                if k_ij > 0.0 {
+                    out[offset + i].push((offset + j, dr, k_ij));
+                }
+                if k_ji > 0.0 {
+                    out[offset + j].push((offset + i, [-dr[0], -dr[1], -dr[2]], k_ji));
                 }
             }
         }
     };
     build_fret(d_net, d_site_e, 0, &mut fret_adj);
     build_fret(a_net, a_site_e, nd, &mut fret_adj);
+
+    let mean_kappa2 = if kappa2_cnt > 0 {
+        kappa2_sum / (kappa2_cnt as f64)
+    } else {
+        2.0 / 3.0
+    };
+    let mean_fret_neighbors =
+        fret_adj.iter().map(|v| v.len() as f64).sum::<f64>() / (n_tot as f64);
 
     let n_ex = cfg.kmc_carriers.max(64) * 2;
     let mut rng = SplitMix64(cfg.seed ^ seed_offset ^ 0xE7C1_7041);
@@ -1185,14 +1343,15 @@ fn run_exciton_kmc(
             t_s += -u1.ln() / k_tot;
             let u2 = rng.next_f64() * k_tot;
             if u2 < k_decay {
-                // Bulk radiative/non-radiative decay
                 break;
             } else if u2 < k_decay + k_if {
-                // Reached D/A interface -> CT state formed
                 quenched += 1;
-                // Escape probability increases with same-species coordination (delocalization)
-                // and thermal energy against Coulombic binding
-                let deg = (fret_adj[cur].len() as f64).max(1.0);
+                // Escape probability increases with same-species pi-pi coordination
+                let deg = if cur < nd {
+                    (d_net.adj[cur].len() as f64).max(1.0)
+                } else {
+                    (a_net.adj[cur - nd].len() as f64).max(1.0)
+                };
                 let k_diss = 1.0e10 * (1.0 + 0.35 * deg);
                 let p_diss = k_diss / (k_diss + k_rec_base);
                 if rng.next_f64() < p_diss {
@@ -1200,7 +1359,6 @@ fn run_exciton_kmc(
                 }
                 break;
             } else {
-                // Förster hop
                 let mut acc = k_decay + k_if;
                 let mut chosen = fret_adj[cur].last().unwrap();
                 for item in &fret_adj[cur] {
@@ -1226,6 +1384,297 @@ fn run_exciton_kmc(
         ct_dissociation_eff: (dissociated as f64) / (n_ex as f64),
         mean_lifetime_ps: life_sum_ps / (n_ex as f64),
         da_interface_sites,
+        mean_kappa2,
+        mean_fret_neighbors,
+    }
+}
+
+/// 3D Bipolar Device Proxy kMC: synchronous hole (Donor) + electron (Acceptor) Pauli-exclusion
+/// transport with D/A interface bimolecular Coulomb-capture recombination (reduced Langevin factor),
+/// coupled with exciton diffusion/dissociation to yield IQE_proxy, Delta V_nr(sigma_E), and mu_h/mu_e.
+#[allow(clippy::too_many_arguments)]
+fn run_bipolar_device_kmc(
+    cell: Cell,
+    ft: &FrameTopology,
+    d_net: &SpeciesNetwork,
+    a_net: &SpeciesNetwork,
+    da_pairs: &[(usize, usize, f64)],
+    d_site_e: &[f64],
+    a_site_e: &[f64],
+    hole_res: &TransportSpeciesResult,
+    elec_res: &TransportSpeciesResult,
+    exciton_res: &ExcitonFrameResult,
+    lam_h: f64,
+    lam_e: f64,
+    cfg: &MorphologyConfig,
+    ext_coupling: Option<&ExternalCouplingTable>,
+    seed_offset: u64,
+) -> BipolarDeviceFrameResult {
+    let nd = d_net.centers.len();
+    let na = a_net.centers.len();
+    let kbt_ev = (KB_EV_K * cfg.temp_k).max(1e-6);
+    let eps_r = cfg.eps_r.max(1.0);
+    // Coulomb capture (Onsager) radius r_C = e^2 / (4*pi*eps_0*eps_r*kBT) in nm
+    let r_coulomb_nm = F_ELEC_EV_NM / (eps_r * kbt_ev);
+    // Disorder-induced non-radiative voltage loss Delta V_nr = (sigma_D^2 + sigma_A^2) / (2 * e * kBT) in mV
+    let delta_vnr_mv =
+        ((hole_res.sigma_e_ev.powi(2) + elec_res.sigma_e_ev.powi(2)) / (2.0 * kbt_ev)) * 1000.0;
+    let mu_h = hole_res.mu_iso_cm2_vs.max(0.0);
+    let mu_e = elec_res.mu_iso_cm2_vs.max(0.0);
+    let mu_ratio = if mu_e > 1e-30 {
+        mu_h / mu_e
+    } else if mu_h > 0.0 {
+        f64::INFINITY
+    } else {
+        1.0
+    };
+    let mob_bal = if mu_h.max(mu_e) > 1e-30 {
+        mu_h.min(mu_e) / mu_h.max(mu_e)
+    } else {
+        0.0
+    };
+
+    if nd == 0 || na == 0 || da_pairs.is_empty() {
+        return BipolarDeviceFrameResult {
+            iqe_proxy: 0.0,
+            delta_vnr_disorder_mv: delta_vnr_mv,
+            mu_ratio_h_over_e: if mu_ratio.is_finite() { mu_ratio } else { 0.0 },
+            mobility_balance: mob_bal,
+            collection_eff: 0.0,
+            recombination_eff: 1.0,
+            coulomb_capture_radius_nm: r_coulomb_nm,
+            mean_kappa2: exciton_res.mean_kappa2,
+        };
+    }
+
+    // Build Marcus hopping graphs under built-in field (+E_z for holes, -E_z for electrons)
+    let e_ev_nm = cfg.e_field_v_cm * 1.0e-7;
+    let build_rates = |net: &SpeciesNetwork,
+                       site_e: &[f64],
+                       lam: f64,
+                       q_sign: f64|
+     -> Vec<Vec<(usize, [f64; 3], f64)>> {
+        let m = net.centers.len();
+        let mut adj = vec![Vec::new(); m];
+        for i in 0..m {
+            let mi = net.mol_indices[i];
+            let tmpl_i = &ft.tmpl_names[ft.mol_tmpl_id[mi]];
+            for e in &net.adj[i] {
+                let mj = net.mol_indices[e.to];
+                let tmpl_j = &ft.tmpl_names[ft.mol_tmpl_id[mj]];
+                let key_a = format!("{mi}-{mj}");
+                let key_b = format!("{mj}-{mi}");
+                let v_ij = ext_coupling
+                    .and_then(|ex| {
+                        ex.pair_couplings_ev
+                            .get(&key_a)
+                            .or_else(|| ex.pair_couplings_ev.get(&key_b))
+                            .copied()
+                    })
+                    .unwrap_or_else(|| {
+                        let v0 = ext_coupling
+                            .and_then(|ex| {
+                                ex.template_v0_ev
+                                    .get(tmpl_i)
+                                    .or_else(|| ex.template_v0_ev.get(tmpl_j))
+                                    .copied()
+                            })
+                            .unwrap_or(cfg.v0_ev);
+                        v0 * (-cfg.beta_nm_inv * e.d_nm).exp() * e.abs_dot.max(0.1)
+                    });
+                let de_dis = if cfg.use_disorder {
+                    site_e[e.to] - site_e[i]
+                } else {
+                    0.0
+                };
+                let dg = de_dis - q_sign * e_ev_nm * e.dr[2];
+                let k = marcus_rate_s_inv(v_ij, lam, dg, cfg.temp_k);
+                if k > 0.0 {
+                    adj[i].push((e.to, e.dr, k));
+                }
+            }
+        }
+        adj
+    };
+    let h_adj = build_rates(d_net, d_site_e, lam_h, 1.0);
+    let e_adj = build_rates(a_net, a_site_e, lam_e, -1.0);
+
+    // Build D->A interface recombination map (reduced Langevin factor zeta = 0.05)
+    let zeta_red = 0.05f64;
+    let k_rec_0 = 2.0e10f64;
+    let mut da_rec_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nd];
+    for &(di, aj, d_min) in da_pairs {
+        // Rate enhanced when d_min << r_C, scaled by non-Langevin reduction factor zeta_red
+        let k_rec = zeta_red * k_rec_0 * (-d_min / 0.35).exp() * (r_coulomb_nm / 15.0).clamp(0.5, 2.0);
+        da_rec_adj[di].push((aj, k_rec));
+    }
+
+    let lz_collect = cell.diagonal[2].max(2.0);
+    let n_pairs = (cfg.kmc_carriers / 4).clamp(8, 32).min(da_pairs.len());
+    let mut rng = SplitMix64(cfg.seed ^ seed_offset ^ 0xB190_1A4F);
+
+    let mut occ_h: Vec<Option<usize>> = vec![None; nd];
+    let mut occ_e: Vec<Option<usize>> = vec![None; na];
+    let mut h_site: Vec<Option<usize>> = Vec::with_capacity(n_pairs);
+    let mut e_site: Vec<Option<usize>> = Vec::with_capacity(n_pairs);
+    let mut h_dz: Vec<f64> = Vec::with_capacity(n_pairs);
+    let mut e_dz: Vec<f64> = Vec::with_capacity(n_pairs);
+
+    // Seed initial dissociated electron-hole pairs at distinct D/A interface sites
+    let stride = (da_pairs.len() / n_pairs).max(1);
+    for p_idx in 0..da_pairs.len() {
+        if h_site.len() >= n_pairs {
+            break;
+        }
+        let (di, aj, _) = da_pairs[(p_idx * stride) % da_pairs.len()];
+        if occ_h[di].is_none() && occ_e[aj].is_none() {
+            let cid = h_site.len();
+            occ_h[di] = Some(cid);
+            occ_e[aj] = Some(cid);
+            h_site.push(Some(di));
+            e_site.push(Some(aj));
+            h_dz.push(0.0);
+            e_dz.push(0.0);
+        }
+    }
+
+    let n_seeded = h_site.len();
+    let mut collected = 0usize;
+    let mut recombined = 0usize;
+    let max_events = cfg.kmc_steps * n_seeded.max(1) * 4;
+
+    for _ in 0..max_events {
+        let mut k_sys = 0.0f64;
+        // Hole hops + bimolecular recombination with adjacent occupied electron sites
+        for &hs in &h_site {
+            if let Some(s) = hs {
+                for &(to, _, k) in &h_adj[s] {
+                    if occ_h[to].is_none() {
+                        k_sys += k;
+                    }
+                }
+                for &(aj, k_rec) in &da_rec_adj[s] {
+                    if occ_e[aj].is_some() {
+                        k_sys += k_rec;
+                    }
+                }
+            }
+        }
+        // Electron hops
+        for &es in &e_site {
+            if let Some(s) = es {
+                for &(to, _, k) in &e_adj[s] {
+                    if occ_e[to].is_none() {
+                        k_sys += k;
+                    }
+                }
+            }
+        }
+        if k_sys <= 0.0 {
+            break;
+        }
+        let u2 = rng.next_f64() * k_sys;
+        let mut acc = 0.0f64;
+        let mut done = false;
+
+        // Try hole hop or recombination
+        for cid in 0..n_seeded {
+            if let Some(s) = h_site[cid] {
+                for &(to, dr, k) in &h_adj[s] {
+                    if occ_h[to].is_none() {
+                        acc += k;
+                        if acc >= u2 {
+                            occ_h[s] = None;
+                            h_dz[cid] += dr[2];
+                            if h_dz[cid].abs() >= lz_collect {
+                                h_site[cid] = None;
+                                collected += 1;
+                            } else {
+                                occ_h[to] = Some(cid);
+                                h_site[cid] = Some(to);
+                            }
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                if done {
+                    break;
+                }
+                for &(aj, k_rec) in &da_rec_adj[s] {
+                    if let Some(ecid) = occ_e[aj] {
+                        acc += k_rec;
+                        if acc >= u2 {
+                            occ_h[s] = None;
+                            occ_e[aj] = None;
+                            h_site[cid] = None;
+                            e_site[ecid] = None;
+                            recombined += 2;
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+        if done {
+            continue;
+        }
+        // Try electron hop
+        'e_pick: for cid in 0..n_seeded {
+            if let Some(s) = e_site[cid] {
+                for &(to, dr, k) in &e_adj[s] {
+                    if occ_e[to].is_none() {
+                        acc += k;
+                        if acc >= u2 {
+                            occ_e[s] = None;
+                            e_dz[cid] += dr[2];
+                            if e_dz[cid].abs() >= lz_collect {
+                                e_site[cid] = None;
+                                collected += 1;
+                            } else {
+                                occ_e[to] = Some(cid);
+                                e_site[cid] = Some(to);
+                            }
+                            break 'e_pick;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Remaining carriers still mobile at cutoff time count toward partial collection if drifting
+    let total_resolved = collected + recombined;
+    let collection_eff = if total_resolved > 0 {
+        (collected as f64) / (total_resolved as f64)
+    } else if n_seeded > 0 {
+        // No recombination occurred during window: estimate from mobility balance & drift
+        let drifted = h_dz
+            .iter()
+            .chain(e_dz.iter())
+            .filter(|&&dz| dz.abs() > 0.1 * lz_collect)
+            .count();
+        ((drifted as f64) / ((2 * n_seeded) as f64)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let recombination_eff = (1.0 - collection_eff).clamp(0.0, 1.0);
+    // IQE_proxy = eta_CT_diss (which already includes eta_Q * p_diss) * eta_collection
+    let iqe_proxy = (exciton_res.ct_dissociation_eff * collection_eff).clamp(0.0, 1.0);
+
+    BipolarDeviceFrameResult {
+        iqe_proxy,
+        delta_vnr_disorder_mv: delta_vnr_mv,
+        mu_ratio_h_over_e: if mu_ratio.is_finite() { mu_ratio } else { 0.0 },
+        mobility_balance: mob_bal,
+        collection_eff,
+        recombination_eff,
+        coulomb_capture_radius_nm: r_coulomb_nm,
+        mean_kappa2: exciton_res.mean_kappa2,
     }
 }
 
@@ -1274,7 +1723,7 @@ pub fn compute_frame_morphology(
     let donor_perc = analyze_percolation(&d_net, lz, film_z_span);
     let acceptor_perc = analyze_percolation(&a_net, lz, film_z_span);
 
-    let (hole_transport, elec_transport, exciton) = if cfg.transport {
+    let (hole_transport, elec_transport, exciton, bipolar) = if cfg.transport {
         let (d_site_e, d_mean_e, d_sigma_e) = compute_electrostatic_site_energies(
             positions,
             cell,
@@ -1322,24 +1771,48 @@ pub fn compute_frame_morphology(
             ext_coupling,
             (frame_idx as u64).wrapping_mul(31) + 7,
         );
-        let ex_opt = if matches!(cfg.kmc_mode, KmcMode::Exciton | KmcMode::All) {
-            Some(run_exciton_kmc(
-                positions,
+        let need_ex = matches!(cfg.kmc_mode, KmcMode::Exciton | KmcMode::Bipolar | KmcMode::All);
+        let (ex_opt, bip_opt) = if need_ex {
+            let (is_iface, da_pairs) =
+                find_da_interface(positions, cell, ft, &d_net, &a_net, cfg.perc_cutoff_nm);
+            let ex = run_exciton_kmc(
                 cell,
-                ft,
                 &d_net,
                 &a_net,
+                &is_iface,
                 &d_site_e,
                 &a_site_e,
                 cfg,
                 (frame_idx as u64).wrapping_mul(53) + 13,
-            ))
+            );
+            let bip = if matches!(cfg.kmc_mode, KmcMode::Bipolar | KmcMode::All) {
+                Some(run_bipolar_device_kmc(
+                    cell,
+                    ft,
+                    &d_net,
+                    &a_net,
+                    &da_pairs,
+                    &d_site_e,
+                    &a_site_e,
+                    &h,
+                    &e,
+                    &ex,
+                    lam_h,
+                    lam_e,
+                    cfg,
+                    ext_coupling,
+                    (frame_idx as u64).wrapping_mul(71) + 29,
+                ))
+            } else {
+                None
+            };
+            (Some(ex), bip)
         } else {
-            None
+            (None, None)
         };
-        (Some(h), Some(e), ex_opt)
+        (Some(h), Some(e), ex_opt, bip_opt)
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
 
     FrameMorphologyOut {
@@ -1349,6 +1822,7 @@ pub fn compute_frame_morphology(
         hole_transport,
         elec_transport,
         exciton,
+        bipolar,
     }
 }
 
@@ -1429,12 +1903,36 @@ pub fn summarize_and_write_morphology(
         let eta_d = frames.iter().filter_map(|f| f.exciton.as_ref()).map(|x| x.ct_dissociation_eff).sum::<f64>() / nf;
         let tau_ps = frames.iter().filter_map(|f| f.exciton.as_ref()).map(|x| x.mean_lifetime_ps).sum::<f64>() / nf;
         let iface = frames.iter().filter_map(|f| f.exciton.as_ref()).map(|x| x.da_interface_sites as f64).sum::<f64>() / nf;
+        let mk2 = frames.iter().filter_map(|f| f.exciton.as_ref()).map(|x| x.mean_kappa2).sum::<f64>() / nf;
+        let mfn = frames.iter().filter_map(|f| f.exciton.as_ref()).map(|x| x.mean_fret_neighbors).sum::<f64>() / nf;
         summary["exciton_dynamics"] = json!({
             "diffusion_length_nm": ld,
             "quenching_eff": eta_q,
             "ct_dissociation_eff": eta_d,
             "mean_lifetime_ps": tau_ps,
             "mean_da_interface_sites": iface,
+            "mean_kappa2": mk2,
+            "mean_fret_neighbors": mfn,
+        });
+    }
+    if frames[0].bipolar.is_some() {
+        let iqe = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.iqe_proxy).sum::<f64>() / nf;
+        let dvnr = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.delta_vnr_disorder_mv).sum::<f64>() / nf;
+        let mur = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mu_ratio_h_over_e).sum::<f64>() / nf;
+        let mbal = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mobility_balance).sum::<f64>() / nf;
+        let coll = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.collection_eff).sum::<f64>() / nf;
+        let rec = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.recombination_eff).sum::<f64>() / nf;
+        let rc_nm = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.coulomb_capture_radius_nm).sum::<f64>() / nf;
+        let mk2 = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mean_kappa2).sum::<f64>() / nf;
+        summary["bipolar_device_proxy"] = json!({
+            "iqe_proxy": iqe,
+            "delta_vnr_disorder_mv": dvnr,
+            "mu_ratio_h_over_e": mur,
+            "mobility_balance": mbal,
+            "collection_eff": coll,
+            "recombination_eff": rec,
+            "coulomb_capture_radius_nm": rc_nm,
+            "mean_kappa2": mk2,
         });
     }
 
@@ -1477,11 +1975,22 @@ pub fn summarize_and_write_morphology(
         }
         if frames[0].exciton.is_some() {
             let mut w = BufWriter::new(File::create(dir.join("exciton_dynamics.csv")).map_err(|e| e.to_string())?);
-            writeln!(w, "step,time_ps,diffusion_length_nm,quenching_eff,ct_dissociation_eff,mean_lifetime_ps,da_interface_sites").map_err(|e| e.to_string())?;
+            writeln!(w, "step,time_ps,diffusion_length_nm,quenching_eff,ct_dissociation_eff,mean_lifetime_ps,da_interface_sites,mean_kappa2,mean_fret_neighbors").map_err(|e| e.to_string())?;
             for f in frames {
                 let p = &f.purity;
                 if let Some(ref ex) = f.exciton {
-                    writeln!(w, "{},{:.6},{:.6},{:.6},{:.6},{:.6},{}", p.step, p.time_ps, ex.diffusion_length_nm, ex.quenching_eff, ex.ct_dissociation_eff, ex.mean_lifetime_ps, ex.da_interface_sites).map_err(|e| e.to_string())?;
+                    writeln!(w, "{},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.4}", p.step, p.time_ps, ex.diffusion_length_nm, ex.quenching_eff, ex.ct_dissociation_eff, ex.mean_lifetime_ps, ex.da_interface_sites, ex.mean_kappa2, ex.mean_fret_neighbors).map_err(|e| e.to_string())?;
+                }
+            }
+            w.flush().map_err(|e| e.to_string())?;
+        }
+        if frames[0].bipolar.is_some() {
+            let mut w = BufWriter::new(File::create(dir.join("bipolar_device.csv")).map_err(|e| e.to_string())?);
+            writeln!(w, "step,time_ps,iqe_proxy,delta_vnr_disorder_mv,mu_ratio_h_over_e,mobility_balance,collection_eff,recombination_eff,coulomb_capture_radius_nm,mean_kappa2").map_err(|e| e.to_string())?;
+            for f in frames {
+                let p = &f.purity;
+                if let Some(ref b) = f.bipolar {
+                    writeln!(w, "{},{:.6},{:.6},{:.4},{:.6e},{:.6},{:.6},{:.6},{:.4},{:.6}", p.step, p.time_ps, b.iqe_proxy, b.delta_vnr_disorder_mv, b.mu_ratio_h_over_e, b.mobility_balance, b.collection_eff, b.recombination_eff, b.coulomb_capture_radius_nm, b.mean_kappa2).map_err(|e| e.to_string())?;
                 }
             }
             w.flush().map_err(|e| e.to_string())?;
@@ -1500,6 +2009,7 @@ mod tests {
         // 1. Bulk periodic Z-spanning chain of 3 nodes (lz = 3.0)
         let net_bulk = SpeciesNetwork {
             centers: vec![[0.0, 0.0, 0.5], [0.0, 0.0, 1.5], [0.0, 0.0, 2.5]],
+            dipoles: vec![[1.0, 0.0, 0.0]; 3],
             mol_indices: vec![0, 1, 2],
             adj: vec![
                 vec![
@@ -1525,6 +2035,7 @@ mod tests {
         // 2. Thin-film spanning (no PBC wrap across vacuum, spans >= 75% of film_z_span)
         let net_film = SpeciesNetwork {
             centers: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 2.0], [0.0, 0.0, 3.0]],
+            dipoles: vec![[1.0, 0.0, 0.0]; 3],
             mol_indices: vec![0, 1, 2],
             adj: vec![
                 vec![HopEdge { to: 1, dr: [0.0, 0.0, 1.0], d_nm: 0.4, abs_dot: 1.0, shift_z: 0 }],
@@ -1567,5 +2078,13 @@ mod tests {
             "Marcus detailed balance violated: {db_ratio} vs {exact_boltz}"
         );
         assert!(k_up < k_zero);
+
+        // 5. Forster transition dipole orientation factor kappa^2 exact values:
+        // Parallel side-by-side (mu || x, r || z): kappa^2 = 1.0
+        assert!((forster_kappa2([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]) - 1.0).abs() < 1e-12);
+        // Collinear head-to-tail (mu || x, r || x): kappa^2 = 4.0
+        assert!((forster_kappa2([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]) - 4.0).abs() < 1e-12);
+        // Perpendicular (mu_i || x, mu_j || y, r || z): kappa^2 = 0.0
+        assert!(forster_kappa2([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).abs() < 1e-12);
     }
 }

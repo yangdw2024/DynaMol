@@ -1819,6 +1819,14 @@ __global__ void k_res_spme_kspace_z_weighted(
         grid[0].x = 0.0; grid[0].y = 0.0;
         return;
     }
+    bool is_tric = (fabs(ecell.bx) > 1e-12 || fabs(ecell.cx) > 1e-12 || fabs(ecell.cy) > 1e-12);
+    bool is_nyq = (((nx & 1) == 0 && ix == (nx >> 1))
+                || ((ny & 1) == 0 && iy == (ny >> 1))
+                || ((nz & 1) == 0 && iz == (nz >> 1)));
+    if (is_tric && is_nyq) {
+        grid[tid].x = 0.0; grid[tid].y = 0.0;
+        return;
+    }
     int kxi = (ix <= nx / 2) ? ix : (ix - nx);
     int kyi = (iy <= ny / 2) ? iy : (iy - ny);
     int kzi = (iz <= nz / 2) ? iz : (iz - nz);
@@ -2062,7 +2070,7 @@ __global__ void k_res_alchemical_excl14_f64(
                 double dx, dy, dz;
                 mic_vec(cell, pos[3*j] - pos[3*i], pos[3*j+1] - pos[3*i+1], pos[3*j+2] - pos[3*i+2], dx, dy, dz);
                 double r2 = dx*dx + dy*dy + dz*dz;
-                if (r2 <= 1e-24) continue;
+                if (r2 <= 1e-24) { atomicOr(err_flag, 1u); return; }
                 double r = sqrt(r2), ir = 1.0 / r, ir2 = 1.0 / r2;
                 double br = beta * r, erf_br = erf(br), em = exp(-br * br);
                 double qq_a = kFElec * qi_a * qj_a;
@@ -2356,6 +2364,32 @@ __global__ void k_res_3dc_apply(const double* q, int n, const double* d_mz,
         atomicAdd(&vir6[2],  0.5 * e);
     }
     forces[3 * i + 2] += (-2.0 * pref * mz) * q[i];
+}
+
+__global__ void k_res_3dc_apply_weighted(const double* q, int n, const double* d_mz,
+                                         double vol_ext, double weight, double dhdl_sign,
+                                         double* forces, double* e_3dc, double* dhdl_coul_out,
+                                         double* vir6) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    double mz = *d_mz;
+    double pref = (2.0 * kPi / vol_ext) * kFElec;
+    if (i == 0) {
+        double e = pref * mz * mz;
+        if (weight != 0.0) {
+            double we = weight * e;
+            atomicAdd(e_3dc, we);
+            atomicAdd(&vir6[0], -0.5 * we);
+            atomicAdd(&vir6[1], -0.5 * we);
+            atomicAdd(&vir6[2],  0.5 * we);
+        }
+        if (dhdl_sign != 0.0) {
+            atomicAdd(dhdl_coul_out, dhdl_sign * e);
+        }
+    }
+    if (weight != 0.0) {
+        forces[3 * i + 2] += (-2.0 * pref * mz * weight) * q[i];
+    }
 }
 
 __global__ void k_res_3dc_apply_f32(const double* q, int n, const double* d_mz,
@@ -4408,6 +4442,9 @@ struct ResidentHandle {
     int32_t metad_atoms[4];
     int32_t *d_metad_a, *d_metad_b;
     double *d_metad_wa, *d_metad_wb, *d_metad_hills, *d_metad_last_cv;
+    int32_t *d_ext_idx;
+    double *d_ext_buf;
+    int ext_cap;
     int alchemical_active, alc_sc_power, alc_sc_coul, alc_couple_intramol;
     double alc_lambda_vdw, alc_lambda_coul, alc_sc_alpha, alc_sc_sigma, alc_dhdl_self;
     uint8_t *d_alc_mask;
@@ -5540,9 +5577,20 @@ int dynamol_cuda_resident_eval_and_step(
         }
     }
     if (h->enable_3dc) {
-        k_res_3dc_mz<<<ab, 256>>>(h->d_pos, h->d_q, n, h->cell.cz, &h->d_energies[10], h->d_err);
         double vol_ext = h->cell.ax * h->cell.by * h->cell.cz * h->ewald_zfac;
-        k_res_3dc_apply<<<ab, 256>>>(h->d_q, n, &h->d_energies[10], vol_ext, h->d_forces, &h->d_energies[8], d_vir6);
+        if (h->alchemical_active) {
+            double wa = 1.0 - h->alc_lambda_coul;
+            double wb = h->alc_lambda_coul;
+            cudaMemset(&h->d_energies[10], 0, sizeof(double));
+            k_res_3dc_mz<<<ab, 256>>>(h->d_pos, h->d_q_orig, n, h->cell.cz, &h->d_energies[10], h->d_err);
+            k_res_3dc_apply_weighted<<<ab, 256>>>(h->d_q_orig, n, &h->d_energies[10], vol_ext, wa, -1.0, h->d_forces, &h->d_energies[8], &h->d_energies[kDhdlCoulOff], d_vir6);
+            cudaMemset(&h->d_energies[10], 0, sizeof(double));
+            k_res_3dc_mz<<<ab, 256>>>(h->d_pos, h->d_q, n, h->cell.cz, &h->d_energies[10], h->d_err);
+            k_res_3dc_apply_weighted<<<ab, 256>>>(h->d_q, n, &h->d_energies[10], vol_ext, wb, 1.0, h->d_forces, &h->d_energies[8], &h->d_energies[kDhdlCoulOff], d_vir6);
+        } else {
+            k_res_3dc_mz<<<ab, 256>>>(h->d_pos, h->d_q, n, h->cell.cz, &h->d_energies[10], h->d_err);
+            k_res_3dc_apply<<<ab, 256>>>(h->d_q, n, &h->d_energies[10], vol_ext, h->d_forces, &h->d_energies[8], d_vir6);
+        }
     }
     if (h->enable_walls) {
         k_res_zwalls<<<ab, 256>>>(h->d_pos, h->d_wsig, h->d_weps, n, h->cell.cz, h->wall_rho, h->wall_r_linpot, h->d_forces, &h->d_energies[9], d_vir6, h->d_err);
@@ -5625,6 +5673,178 @@ int dynamol_cuda_resident_eval_and_step(
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
             *h_vram_out = static_cast<uint64_t>(total_b - free_b);
         }
+    }
+    return static_cast<int>(st);
+}
+
+__global__ void k_res_gather_subset_pos(const double* __restrict__ pos,
+                                        const int32_t* __restrict__ idx, int n_sub,
+                                        double* __restrict__ out_pos) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n_sub) return;
+    int a = idx[k];
+    out_pos[3 * k + 0] = pos[3 * a + 0];
+    out_pos[3 * k + 1] = pos[3 * a + 1];
+    out_pos[3 * k + 2] = pos[3 * a + 2];
+}
+
+__global__ void k_res_add_subset_forces_f64(const int32_t* __restrict__ idx, int n_sub, int n_atoms,
+                                            const double* __restrict__ in_frc,
+                                            double* __restrict__ forces,
+                                            const double* __restrict__ vir6_in,
+                                            double* __restrict__ vir6_dev,
+                                            uint32_t* __restrict__ err_flag) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < n_sub) {
+        int a = idx[k];
+        if (a < 0 || a >= n_atoms) {
+            if (err_flag) atomicOr(err_flag, 4u);
+        } else {
+            double fx = in_frc[3 * k + 0];
+            double fy = in_frc[3 * k + 1];
+            double fz = in_frc[3 * k + 2];
+            if (!isfinite(fx) || !isfinite(fy) || !isfinite(fz) ||
+                fabs(fx) > kForceGuard || fabs(fy) > kForceGuard || fabs(fz) > kForceGuard) {
+                if (err_flag) atomicOr(err_flag, 4u);
+            } else {
+                atomicAdd(&forces[3 * a + 0], fx);
+                atomicAdd(&forces[3 * a + 1], fy);
+                atomicAdd(&forces[3 * a + 2], fz);
+            }
+        }
+    }
+    if (k == 0 && vir6_in && vir6_dev) {
+        for (int m = 0; m < 6; ++m) {
+            atomicAdd(&vir6_dev[m], vir6_in[m]);
+        }
+    }
+}
+
+int dynamol_cuda_resident_gather_subset_pos(
+    void* ptr, const int32_t* h_subset_idx, int n_subset,
+    double* h_pos_out, double* h_cell6_out
+) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (n_subset <= 0 || !h_subset_idx || !h_pos_out) return 0;
+    if (n_subset > h->ext_cap) {
+        if (h->d_ext_idx) { cudaFree(h->d_ext_idx); h->d_ext_idx = nullptr; }
+        if (h->d_ext_buf) { cudaFree(h->d_ext_buf); h->d_ext_buf = nullptr; }
+        h->ext_cap = 0;
+        int cap = std::max(n_subset, 64);
+        cudaError_t st1 = cudaMalloc(&h->d_ext_idx, sizeof(int32_t) * cap);
+        if (st1 != cudaSuccess) { h->d_ext_idx = nullptr; return static_cast<int>(st1); }
+        cudaError_t st2 = cudaMalloc(&h->d_ext_buf, sizeof(double) * (3 * cap + 6));
+        if (st2 != cudaSuccess) {
+            cudaFree(h->d_ext_idx); h->d_ext_idx = nullptr; h->d_ext_buf = nullptr;
+            return static_cast<int>(st2);
+        }
+        h->ext_cap = cap;
+    }
+    cudaError_t st = cudaMemcpy(h->d_ext_idx, h_subset_idx, sizeof(int32_t) * n_subset, cudaMemcpyHostToDevice);
+    if (st != cudaSuccess) return static_cast<int>(st);
+    k_res_gather_subset_pos<<<(n_subset + 255) / 256, 256>>>(h->d_pos, h->d_ext_idx, n_subset, h->d_ext_buf);
+    st = cudaMemcpy(h_pos_out, h->d_ext_buf, sizeof(double) * 3 * n_subset, cudaMemcpyDeviceToHost);
+    if (h_cell6_out) {
+        h_cell6_out[0] = h->cell.ax; h_cell6_out[1] = h->cell.by; h_cell6_out[2] = h->cell.cz;
+        h_cell6_out[3] = h->cell.bx; h_cell6_out[4] = h->cell.cx; h_cell6_out[5] = h->cell.cy;
+    }
+    return static_cast<int>(st);
+}
+
+int dynamol_cuda_resident_add_subset_forces(
+    void* ptr, const int32_t* h_subset_idx, int n_subset,
+    const double* h_forces_in, const double* h_vir6_in
+) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (h->fast_mode) return 2;
+    if (n_subset <= 0 || !h_subset_idx || !h_forces_in) return 0;
+    if (n_subset > h->ext_cap) {
+        if (h->d_ext_idx) { cudaFree(h->d_ext_idx); h->d_ext_idx = nullptr; }
+        if (h->d_ext_buf) { cudaFree(h->d_ext_buf); h->d_ext_buf = nullptr; }
+        h->ext_cap = 0;
+        int cap = std::max(n_subset, 64);
+        cudaError_t st1 = cudaMalloc(&h->d_ext_idx, sizeof(int32_t) * cap);
+        if (st1 != cudaSuccess) { h->d_ext_idx = nullptr; return static_cast<int>(st1); }
+        cudaError_t st2 = cudaMalloc(&h->d_ext_buf, sizeof(double) * (3 * cap + 6));
+        if (st2 != cudaSuccess) {
+            cudaFree(h->d_ext_idx); h->d_ext_idx = nullptr; h->d_ext_buf = nullptr;
+            return static_cast<int>(st2);
+        }
+        h->ext_cap = cap;
+    }
+    cudaError_t st = cudaMemcpy(h->d_ext_idx, h_subset_idx, sizeof(int32_t) * n_subset, cudaMemcpyHostToDevice);
+    if (st != cudaSuccess) return static_cast<int>(st);
+    st = cudaMemcpy(h->d_ext_buf, h_forces_in, sizeof(double) * 3 * n_subset, cudaMemcpyHostToDevice);
+    if (st != cudaSuccess) return static_cast<int>(st);
+    double* d_vir_tmp = nullptr;
+    if (h_vir6_in) {
+        d_vir_tmp = h->d_ext_buf + 3 * n_subset;
+        st = cudaMemcpy(d_vir_tmp, h_vir6_in, sizeof(double) * 6, cudaMemcpyHostToDevice);
+        if (st != cudaSuccess) return static_cast<int>(st);
+    }
+    k_res_add_subset_forces_f64<<<(n_subset + 255) / 256, 256>>>(
+        h->d_ext_idx, n_subset, h->n_atoms, h->d_ext_buf, h->d_forces, d_vir_tmp, &h->d_energies[kVirOff], h->d_err);
+    return static_cast<int>(cudaGetLastError());
+}
+
+int dynamol_cuda_resident_integrate_f64(
+    void* ptr, double dt, double v_scale, double mu_xy, double mu_z,
+    double* h_ke_out, double* h_virial6_out, double* h_ke_diag3_out, uint32_t* h_err_out
+) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (h->fast_mode) return 2;
+    int n = h->n_atoms;
+    int ab = (n + 255) / 256;
+    double* d_vir6 = &h->d_energies[kVirOff];
+    if (h->n_vsites > 0) {
+        k_res_vsite_redistribute_f64<true><<<(h->n_vsites + 255) / 256, 256>>>(h->d_pos, h->d_vsites, h->n_vsites, h->cell, h->d_forces, d_vir6, h->d_err);
+    }
+    k_res_leapfrog_unconstr<<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_forces, h->d_inv_m, n, dt);
+    if (h->lincs_csr_f64.nc > 0) {
+        launch_lincs_csr<true>(h->d_pos, h->d_old_pos, h->d_inv_m, h->lincs_csr_f64, h->cell, dt, d_vir6, h->d_err, h->d_lincs_more, h->h_pinned_lincs_more, h->lincs_order, h->lincs_iter, 0);
+    }
+    if (h->n_settles > 0) {
+        int sb = (h->n_settles + 255) / 256;
+        k_res_settle<true><<<sb, 256>>>(h->d_pos, h->d_old_pos, h->d_inv_m, h->d_settles, h->n_settles, h->cell, dt, d_vir6, h->d_err);
+    }
+    if (h->n_vsites > 0) {
+        k_res_construct_vsites<<<(h->n_vsites + 255) / 256, 256>>>(h->d_pos, h->d_vsites, h->n_vsites, h->cell, h->d_err);
+    }
+    if (h->remove_com_mode > 0) {
+        k_res_finalize_vel_ke_t<false><<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
+        cudaMemset(h->d_com_p, 0, sizeof(double) * 4);
+        k_res_com_accum<<<ab, 256>>>(h->d_vel, h->d_inv_m, n, h->d_com_p);
+        k_res_com_sub_ke<<<ab, 256>>>(h->d_vel, h->d_inv_m, n, h->d_com_p, h->remove_com_mode, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
+    } else {
+        k_res_finalize_vel_ke<<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
+    }
+    if (mu_xy != 1.0 || mu_z != 1.0) {
+        k_res_scale_box<<<ab, 256>>>(h->d_pos, n, mu_xy, mu_z);
+        h->cell.ax *= mu_xy;
+        h->cell.by *= mu_xy;
+        h->cell.cz *= mu_z;
+        h->cell.bx *= mu_xy;
+        h->cell.cx *= mu_xy;
+        h->cell.cy *= mu_xy;
+        if (h->n_vsites > 0) {
+            k_res_construct_vsites<<<(h->n_vsites + 255) / 256, 256>>>(h->d_pos, h->d_vsites, h->n_vsites, h->cell, h->d_err);
+        }
+    }
+    h->step_counter++;
+    cudaError_t st = cudaDeviceSynchronize();
+    if (h_ke_out || h_virial6_out || h_ke_diag3_out) {
+        double tmp[kNumEnergySlots];
+        cudaMemcpy(tmp, h->d_energies, sizeof(double) * kNumEnergySlots, cudaMemcpyDeviceToHost);
+        if (h_ke_out) *h_ke_out = tmp[11];
+        if (h_virial6_out) {
+            for (int k = 0; k < 6; ++k) h_virial6_out[k] = tmp[kVirOff + k];
+        }
+        if (h_ke_diag3_out) {
+            for (int k = 0; k < 6; ++k) h_ke_diag3_out[k] = tmp[kKeDiagOff + k];
+        }
+    }
+    if (h_err_out) {
+        cudaMemcpy(h_err_out, h->d_err, sizeof(uint32_t), cudaMemcpyDeviceToHost);
     }
     return static_cast<int>(st);
 }
@@ -6062,6 +6282,28 @@ int dynamol_cuda_resident_set_metad_hills(void* ptr, const double* h_hills3, int
 int dynamol_cuda_resident_get_metad_cv(void* ptr, double* h_cv_out) {
     auto* h = static_cast<ResidentHandle*>(ptr);
     if (!h->d_metad_last_cv || !h_cv_out) return 0;
+    cudaStream_t strm = h->fast_mode ? h->stream_nb : nullptr;
+    if (h->metad_cv_kind > 0) {
+        cudaMemsetAsync(h->d_err, 0, sizeof(uint32_t), strm);
+        // Re-evaluate CV on the current (post-integration) d_pos so CUDA hill deposition
+        // timing matches CPU exactly (n_hills = 0 => CV-only, zero force/energy mutation).
+        k_res_metad_impl<false, double><<<1, 256, 0, strm>>>(
+            h->d_pos, h->metad_cv_kind, h->metad_periodic,
+            h->metad_atoms[0], h->metad_atoms[1], h->metad_atoms[2], h->metad_atoms[3],
+            h->d_metad_a, h->d_metad_wa, h->n_metad_a,
+            h->d_metad_b, h->d_metad_wb, h->n_metad_b,
+            nullptr, 0, h->cell,
+            nullptr, nullptr, nullptr, h->d_metad_last_cv, h->d_err);
+        uint32_t cv_err = 0;
+        cudaError_t est = cudaMemcpyAsync(&cv_err, h->d_err, sizeof(uint32_t), cudaMemcpyDeviceToHost, strm);
+        if (est != cudaSuccess) return static_cast<int>(est);
+        cudaError_t cst = cudaMemcpyAsync(h_cv_out, h->d_metad_last_cv, sizeof(double), cudaMemcpyDeviceToHost, strm);
+        if (cst != cudaSuccess) return static_cast<int>(cst);
+        cudaError_t sst = cudaStreamSynchronize(strm);
+        if (sst != cudaSuccess) return static_cast<int>(sst);
+        if (cv_err != 0) return 4;
+        return 0;
+    }
     cudaError_t st = cudaMemcpy(h_cv_out, h->d_metad_last_cv, sizeof(double), cudaMemcpyDeviceToHost);
     return static_cast<int>(st);
 }
@@ -6075,6 +6317,19 @@ int dynamol_cuda_resident_set_alchemical(
     clear_graph_cache(h);
     if (h->fast_mode) return 2;
     if (n_atoms != h->n_atoms) return 1;
+    std::vector<double> q_b(n_atoms);
+    double q2_a = 0.0, q2_b = 0.0, q_tot_b = 0.0;
+    for (int i = 0; i < n_atoms; ++i) {
+        double qa = h_q_orig[i];
+        double qb = h_mask[i] ? 0.0 : qa;
+        q_b[i] = qb;
+        q2_a += qa * qa;
+        q2_b += qb * qb;
+        q_tot_b += qb;
+    }
+    if (h->enable_3dc && (!std::isfinite(q_tot_b) || std::fabs(q_tot_b) > 1e-4)) {
+        return 3;
+    }
     if (!h->d_alc_mask) {
         cudaError_t st = cudaMalloc(&h->d_alc_mask, sizeof(uint8_t) * n_atoms);
         if (st != cudaSuccess) return static_cast<int>(st);
@@ -6085,15 +6340,6 @@ int dynamol_cuda_resident_set_alchemical(
     }
     cudaMemcpy(h->d_alc_mask, h_mask, sizeof(uint8_t) * n_atoms, cudaMemcpyHostToDevice);
     cudaMemcpy(h->d_q_orig, h_q_orig, sizeof(double) * n_atoms, cudaMemcpyHostToDevice);
-    std::vector<double> q_b(n_atoms);
-    double q2_a = 0.0, q2_b = 0.0;
-    for (int i = 0; i < n_atoms; ++i) {
-        double qa = h_q_orig[i];
-        double qb = h_mask[i] ? 0.0 : qa;
-        q_b[i] = qb;
-        q2_a += qa * qa;
-        q2_b += qb * qb;
-    }
     cudaMemcpy(h->d_q, q_b.data(), sizeof(double) * n_atoms, cudaMemcpyHostToDevice);
     double self_fac = (h->beta > 0.0) ? (-kFElec * h->beta / sqrt(kPi)) : 0.0;
     double e_self_a = self_fac * q2_a;
@@ -6339,6 +6585,8 @@ void dynamol_cuda_resident_destroy(void* ptr) {
     if (h->d_metad_last_cv) cudaFree(h->d_metad_last_cv);
     if (h->d_alc_mask) cudaFree(h->d_alc_mask);
     if (h->d_q_orig) cudaFree(h->d_q_orig);
+    if (h->d_ext_idx) cudaFree(h->d_ext_idx);
+    if (h->d_ext_buf) cudaFree(h->d_ext_buf);
     cleanup_io_handles(h);
     cudaFreeHost(h->h_pinned_energies); cudaFreeHost(h->h_pinned_err); cudaFreeHost(h->h_pinned_lincs_more);
     cudaFreeHost(h->h_pinned_nb_flag); cudaFreeHost(h->h_pinned_evap_hit);

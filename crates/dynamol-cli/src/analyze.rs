@@ -1347,8 +1347,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     "single" => crate::morphology::KmcMode::Single,
                     "multi" => crate::morphology::KmcMode::Multi,
                     "exciton" => crate::morphology::KmcMode::Exciton,
+                    "bipolar" => crate::morphology::KmcMode::Bipolar,
                     "all" => crate::morphology::KmcMode::All,
-                    other => return Err(format!("unknown --kmc-mode '{other}' (expected single|multi|exciton|all)")),
+                    other => return Err(format!("unknown --kmc-mode '{other}' (expected single|multi|exciton|bipolar|all)")),
                 };
                 i += 2;
             }
