@@ -640,6 +640,183 @@ pub fn evaluate_spme(
     })
 }
 
+pub type SpmeRecipDhdl = (f64, f64, Vec<Vec3>, [[f64; 3]; 3]);
+
+/// Evaluate only the SPME reciprocal-space term for effective charges `charges` and
+/// also compute the exact analytical derivative `dU_recip/dlambda = sum_i dq_dlam[i] * phi_recip(r_i)`
+/// in the same single FFT pass.
+pub fn evaluate_spme_recip_with_dhdl(
+    cell: Cell,
+    positions: &[Vec3],
+    charges: &[f64],
+    dq_dlam: &[f64],
+    params: SpmeParams,
+) -> Result<SpmeRecipDhdl, String> {
+    let n = positions.len();
+    if charges.len() != n || dq_dlam.len() != n {
+        return Err("SPME recip_with_dhdl array length mismatch".into());
+    }
+    let beta = params.beta()?;
+    let [nx, ny, nz] = params.grid;
+    let order = params.order;
+    let mut forces = vec![[0.0; 3]; n];
+    let mut virial = [[0.0; 3]; 3];
+    let mut q_grid = vec![C64::default(); nx * ny * nz];
+
+    let [ax, by, cz] = cell.diagonal;
+    let [bx, cx, cy] = cell.tilt;
+    let inv_h: [[f64; 3]; 3] = [
+        [1.0 / ax, -bx / (ax * by), (bx * cy - by * cx) / (ax * by * cz)],
+        [0.0, 1.0 / by, -cy / (by * cz)],
+        [0.0, 0.0, 1.0 / cz],
+    ];
+
+    let mut mx = vec![0.0; order];
+    let mut my = vec![0.0; order];
+    let mut mz = vec![0.0; order];
+    let mut dmx = vec![0.0; order];
+    let mut dmy = vec![0.0; order];
+    let mut dmz = vec![0.0; order];
+
+    for (i, &pos) in positions.iter().enumerate() {
+        let q = charges[i];
+        if q == 0.0 {
+            continue;
+        }
+        let s = cell.fractional(pos);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [
+            u[0].floor() as isize,
+            u[1].floor() as isize,
+            u[2].floor() as isize,
+        ];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            let qx = q * mx[ix];
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let qxy = qx * my[iy];
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    q_grid[row + gz].re += qxy * mz[iz];
+                }
+            }
+        }
+    }
+
+    fft_3d(&mut q_grid, [nx, ny, nz], false);
+
+    let bx_m = bspline_moduli_sq(nx, order);
+    let by_m = bspline_moduli_sq(ny, order);
+    let bz_m = bspline_moduli_sq(nz, order);
+    let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+    let pref = 2.0 * PI * F_ELEC / vol;
+    let inv_4b2 = 1.0 / (4.0 * beta * beta);
+    let inv_2b2 = 1.0 / (2.0 * beta * beta);
+
+    let mut energy_recip = 0.0;
+    for ix in 0..nx {
+        let kx_i = if ix <= nx / 2 { ix as f64 } else { (ix as f64) - (nx as f64) };
+        for iy in 0..ny {
+            let ky_i = if iy <= ny / 2 { iy as f64 } else { (iy as f64) - (ny as f64) };
+            let row = (ix * ny + iy) * nz;
+            for iz in 0..nz {
+                if ix == 0 && iy == 0 && iz == 0 {
+                    q_grid[0] = C64::default();
+                    continue;
+                }
+                let kz_i = if iz <= nz / 2 { iz as f64 } else { (iz as f64) - (nz as f64) };
+                let k = [
+                    2.0 * PI * (inv_h[0][0] * kx_i + inv_h[1][0] * ky_i + inv_h[2][0] * kz_i),
+                    2.0 * PI * (inv_h[0][1] * kx_i + inv_h[1][1] * ky_i + inv_h[2][1] * kz_i),
+                    2.0 * PI * (inv_h[0][2] * kx_i + inv_h[1][2] * ky_i + inv_h[2][2] * kz_i),
+                ];
+                let k2 = k[0] * k[0] + k[1] * k[1] + k[2] * k[2];
+                let g = pref * (-k2 * inv_4b2).exp() / k2 * bx_m[ix] * by_m[iy] * bz_m[iz];
+                let qk = q_grid[row + iz];
+                let e_term = g * qk.norm_sq();
+                energy_recip += e_term;
+                let v_factor = 2.0 / k2 + inv_2b2;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let delta = if a == b { 1.0 } else { 0.0 };
+                        virial[a][b] += 0.5 * e_term * (v_factor * k[a] * k[b] - delta);
+                    }
+                }
+                let scale = 2.0 * g * ((nx * ny * nz) as f64);
+                q_grid[row + iz] = C64::new(qk.re * scale, qk.im * scale);
+            }
+        }
+    }
+
+    fft_3d(&mut q_grid, [nx, ny, nz], true);
+
+    let mut dhdl_recip = 0.0;
+    for (i, &pos) in positions.iter().enumerate() {
+        let q = charges[i];
+        let dq = dq_dlam[i];
+        if q == 0.0 && dq == 0.0 {
+            continue;
+        }
+        let s = cell.fractional(pos);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [
+            u[0].floor() as isize,
+            u[1].floor() as isize,
+            u[2].floor() as isize,
+        ];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        let mut grad_u = [0.0; 3];
+        let mut phi_atom = 0.0;
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    let phi = q_grid[row + gz].re;
+                    phi_atom += mx[ix] * my[iy] * mz[iz] * phi;
+                    grad_u[0] += dmx[ix] * my[iy] * mz[iz] * phi;
+                    grad_u[1] += mx[ix] * dmy[iy] * mz[iz] * phi;
+                    grad_u[2] += mx[ix] * my[iy] * dmz[iz] * phi;
+                }
+            }
+        }
+        if dq != 0.0 {
+            dhdl_recip += dq * phi_atom;
+        }
+        if q != 0.0 {
+            let grad_s = [
+                grad_u[0] * (nx as f64),
+                grad_u[1] * (ny as f64),
+                grad_u[2] * (nz as f64),
+            ];
+            for a in 0..3 {
+                let d_u_dr =
+                    inv_h[0][a] * grad_s[0] + inv_h[1][a] * grad_s[1] + inv_h[2][a] * grad_s[2];
+                forces[i][a] -= q * d_u_dr;
+            }
+        }
+    }
+
+    Ok((energy_recip, dhdl_recip, forces, virial))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

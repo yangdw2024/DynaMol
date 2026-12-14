@@ -5,16 +5,19 @@
 //! - M3A LINCS + Leap-frog, V-rescale, C-rescale (isotropic / semi-isotropic), atomic checkpoints
 //! - M3B 2D film (extended electrostatic box, 3dc dipole correction, dual 9-3 Z-walls)
 
+use crate::alchemical::{AlchemicalConfig, evaluate_alchemical_nonbonded};
 use crate::bonded::{self, Potential as BondedPot};
 use crate::ensemble::{BarostatMode, CRescale, Checkpoint, KB, RngState, VRescale};
 use crate::film::{WallAtomParams, ZWallConfig, evaluate_3dc, evaluate_z_walls_93};
 use crate::lincs::{BondConstraint, LincsSystem, leapfrog_step_with_settle};
+use crate::metad::{GaussianHill, MetadynamicsState, evaluate_metadynamics};
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
 use crate::spme::{SpmeParams, evaluate_spme};
 use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
+use dynamol_core::external_force::ExternalForceHook;
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -79,6 +82,9 @@ pub struct FullTopology {
     pub cmaps: Vec<CmapTerm>,
     pub cmap_grids: Vec<CmapGrid>,
     pub umbrella: Option<UmbrellaRestraint>,
+    pub metad: Option<MetadynamicsState>,
+    pub alchemical: Option<AlchemicalConfig>,
+    pub external_forces: Vec<ExternalForceHook>,
     pub wall_params: Vec<WallAtomParams>,
     pub comb_rule: u8,
 }
@@ -162,6 +168,77 @@ impl FullTopology {
             return 0.0;
         }
         ((sum_all - sum_self - sum_excl) / (n_unex as f64)).max(0.0)
+    }
+
+    /// Return `(avg_c6(lambda_vdw), d_avg_c6 / d_lambda_vdw)` for alchemical `DispCorr = EnerPres`.
+    pub fn avg_c6_alchemical(&self, alc: &AlchemicalConfig) -> (f64, f64) {
+        let n = self.atom_type_ids.len();
+        if n < 2 || self.atom_types.is_empty() {
+            return (0.0, 0.0);
+        }
+        let nt = self.atom_types.len();
+        let mut c6_mat = vec![0.0f64; nt * nt];
+        if self.lj_pair_matrix.len() == nt * nt {
+            for (dst, pair) in c6_mat.iter_mut().zip(&self.lj_pair_matrix) {
+                *dst = pair[0];
+            }
+        } else {
+            for ti in 0..nt {
+                let ai = &self.atom_types[ti];
+                for tj in 0..nt {
+                    let aj = &self.atom_types[tj];
+                    let sig = if self.comb_rule == 3 {
+                        (ai.sigma * aj.sigma).sqrt()
+                    } else {
+                        0.5 * (ai.sigma + aj.sigma)
+                    };
+                    let eps = (ai.epsilon * aj.epsilon).sqrt();
+                    c6_mat[ti * nt + tj] = 4.0 * eps * sig.powi(6);
+                }
+            }
+        }
+        let mut cnt_p = vec![0usize; nt];
+        let mut cnt_u = vec![0usize; nt];
+        for (i, &tid) in self.atom_type_ids.iter().enumerate() {
+            if alc.perturbed_atoms.get(i).copied().unwrap_or(false) {
+                cnt_p[tid] += 1;
+            } else {
+                cnt_u[tid] += 1;
+            }
+        }
+        let mut sum_pert_all = 0.0;
+        for ti in 0..nt {
+            let pi = cnt_p[ti] as f64;
+            let ui = cnt_u[ti] as f64;
+            for tj in 0..nt {
+                let pj = cnt_p[tj] as f64;
+                let uj = cnt_u[tj] as f64;
+                let c6 = c6_mat[ti * nt + tj];
+                // Solute-solvent cross pairs (both orderings)
+                sum_pert_all += (pi * uj + ui * pj) * c6;
+                if alc.couple_intramol {
+                    sum_pert_all += pi * pj * c6;
+                }
+            }
+            if alc.couple_intramol {
+                sum_pert_all -= pi * c6_mat[ti * nt + ti];
+            }
+        }
+        let mut sum_pert_excl = 0.0;
+        for &(a, b) in &self.excl_set {
+            if alc.is_pair_perturbed(a, b) {
+                let ta = self.atom_type_ids[a];
+                let tb = self.atom_type_ids[b];
+                sum_pert_excl += 2.0 * c6_mat[ta * nt + tb];
+            }
+        }
+        let n_unex = (n * (n - 1)).saturating_sub(2 * self.excl_set.len());
+        if n_unex == 0 {
+            return (0.0, 0.0);
+        }
+        let c6_a = self.avg_c6();
+        let c6_pert = ((sum_pert_all - sum_pert_excl) / (n_unex as f64)).max(0.0);
+        ((c6_a - alc.lambda_vdw * c6_pert).max(0.0), -c6_pert)
     }
 
     /// Hot-rebuild full topology, exclusions, 1-4 pairs, bonded terms, and LINCS constraints
@@ -337,6 +414,9 @@ impl FullTopology {
             cmaps,
             cmap_grids: self.cmap_grids.clone(),
             umbrella,
+            metad: None,
+            alchemical: None,
+            external_forces: Vec::new(),
             wall_params,
             comb_rule: self.comb_rule,
         }
@@ -443,6 +523,10 @@ pub struct EnergyBreakdown {
     pub z_walls: f64,
     pub posres: f64,
     pub umbrella: f64,
+    pub metad: f64,
+    pub external: f64,
+    pub dhdl_vdw: f64,
+    pub dhdl_coul: f64,
 }
 
 impl EnergyBreakdown {
@@ -463,6 +547,8 @@ impl EnergyBreakdown {
             + self.z_walls
             + self.posres
             + self.umbrella
+            + self.metad
+            + self.external
     }
 }
 
@@ -484,6 +570,8 @@ pub struct StepRecord {
     pub pressure_bar: f64,
     pub pressure_diag_bar: [f64; 3],
     pub box_diag: [f64; 3],
+    pub dhdl_vdw: f64,
+    pub dhdl_coul: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -510,6 +598,7 @@ pub struct RunSummary {
     pub sampled_frames: Vec<SampledFrame>,
     pub evaporation_events: Vec<EvaporationEvent>,
     pub final_segment_counts: Vec<usize>,
+    pub final_metad_hills: Vec<GaussianHill>,
 }
 
 fn add_virial(dst: &mut [[f64; 3]; 3], src: &[[f64; 3]; 3]) {
@@ -677,64 +766,135 @@ pub fn evaluate_full(
         add_virial(&mut virial, &sp.virial);
     }
 
-    // 2. Multi-type LJ + exclusions + LJ-14
-    let nb_in = NbInput {
-        positions: eval_pos,
-        types: &topo.atom_types,
-        atom_types: &topo.atom_type_ids,
-        exclusions: &topo.exclusions,
-        pairs: &topo.lj_pairs,
-        cutoff: cfg.lj_cutoff_nm,
-        modifier: cfg.lj_modifier,
-    };
-    let nb_out = if topo.lj_pair_matrix.len() == topo.atom_types.len() * topo.atom_types.len()
-        && topo.lj_pair_14_c6_c12.len() == topo.lj_pairs.len()
-    {
-        molecular::evaluate_with_pair_matrix(
-            cell,
-            &nb_in,
-            &topo.lj_pair_matrix,
-            &topo.lj_pair_14_c6_c12,
-        )?
-    } else {
-        molecular::evaluate_with_comb_rule(cell, &nb_in, topo.comb_rule)?
-    };
-    energies.lj_sr = nb_out.regular.energy;
-    energies.lj_14 = nb_out.special.energy;
-    for (dst, (f_reg, f_sp)) in forces
-        .iter_mut()
-        .zip(nb_out.regular.forces.iter().zip(&nb_out.special.forces))
-    {
-        for a in 0..3 {
-            dst[a] += f_reg[a] + f_sp[a];
-        }
-    }
-    add_virial(&mut virial, &nb_out.regular.virial);
-    add_virial(&mut virial, &nb_out.special.virial);
-
-    // 3. SPME electrostatics (with optional ewald_zfac extended Z box for 3dc slabs)
-    if let Some(spme_params) = cfg.spme {
+    // 2 & 3. Nonbonded LJ + SPME electrostatics (standard or Alchemical FEP/TI soft-core)
+    if let Some(ref alc) = topo.alchemical {
         let mut ewald_cell = cell;
         ewald_cell.diagonal[2] *= cfg.ewald_zfac;
-        let spme_out = evaluate_spme(
+        let lj_14_pairs: Vec<[usize; 2]> = topo.lj_pairs.iter().map(|p| p.atoms).collect();
+        let nt = topo.atom_types.len();
+        let pair_mat: Vec<[f64; 2]> = if topo.lj_pair_matrix.len() == nt * nt {
+            topo.lj_pair_matrix.clone()
+        } else {
+            let mut m = vec![[0.0; 2]; nt * nt];
+            for ti in 0..nt {
+                for tj in 0..nt {
+                    let ai = &topo.atom_types[ti];
+                    let aj = &topo.atom_types[tj];
+                    let sig = if topo.comb_rule == 3 {
+                        (ai.sigma * aj.sigma).sqrt()
+                    } else {
+                        0.5 * (ai.sigma + aj.sigma)
+                    };
+                    let eps = (ai.epsilon * aj.epsilon).sqrt();
+                    m[ti * nt + tj] = [4.0 * eps * sig.powi(6), 4.0 * eps * sig.powi(12)];
+                }
+            }
+            m
+        };
+        let pair_14_c: Vec<[f64; 2]> = if topo.lj_pair_14_c6_c12.len() == topo.lj_pairs.len() {
+            topo.lj_pair_14_c6_c12.clone()
+        } else {
+            topo.lj_pairs
+                .iter()
+                .map(|p| {
+                    let s = p.parameters.sigma;
+                    let e = p.parameters.epsilon;
+                    [4.0 * e * s.powi(6), 4.0 * e * s.powi(12)]
+                })
+                .collect()
+        };
+        let alc_out = evaluate_alchemical_nonbonded(
+            cell,
             ewald_cell,
             eval_pos,
+            &topo.atom_type_ids,
+            nt,
+            &pair_mat,
+            &lj_14_pairs,
+            &pair_14_c,
             &topo.charges,
             &topo.excl_set,
             &topo.coul_14_scales,
-            spme_params,
+            cfg.lj_cutoff_nm,
+            cfg.lj_modifier,
+            cfg.spme,
+            alc,
         )?;
-        energies.coul_direct = spme_out.energy_direct;
-        energies.coul_recip = spme_out.energy_recip;
-        energies.coul_self = spme_out.energy_self;
-        energies.coul_excl = spme_out.energy_excl;
-        energies.coul_14 = spme_out.energy_coul_14;
-        for (dst, src) in forces.iter_mut().zip(&spme_out.forces) {
+        energies.lj_sr = alc_out.lj_sr;
+        energies.lj_14 = alc_out.lj_14;
+        energies.coul_direct = alc_out.coul_direct;
+        energies.coul_recip = alc_out.coul_recip;
+        energies.coul_self = alc_out.coul_self;
+        energies.coul_excl = alc_out.coul_excl;
+        energies.coul_14 = alc_out.coul_14;
+        energies.dhdl_vdw = alc_out.dhdl_vdw;
+        energies.dhdl_coul = alc_out.dhdl_coul;
+        for (dst, src) in forces.iter_mut().zip(&alc_out.forces) {
             for a in 0..3 {
                 dst[a] += src[a];
             }
         }
-        add_virial(&mut virial, &spme_out.virial);
+        add_virial(&mut virial, &alc_out.virial);
+    } else {
+        // 2. Multi-type LJ + exclusions + LJ-14
+        let nb_in = NbInput {
+            positions: eval_pos,
+            types: &topo.atom_types,
+            atom_types: &topo.atom_type_ids,
+            exclusions: &topo.exclusions,
+            pairs: &topo.lj_pairs,
+            cutoff: cfg.lj_cutoff_nm,
+            modifier: cfg.lj_modifier,
+        };
+        let nb_out = if topo.lj_pair_matrix.len() == topo.atom_types.len() * topo.atom_types.len()
+            && topo.lj_pair_14_c6_c12.len() == topo.lj_pairs.len()
+        {
+            molecular::evaluate_with_pair_matrix(
+                cell,
+                &nb_in,
+                &topo.lj_pair_matrix,
+                &topo.lj_pair_14_c6_c12,
+            )?
+        } else {
+            molecular::evaluate_with_comb_rule(cell, &nb_in, topo.comb_rule)?
+        };
+        energies.lj_sr = nb_out.regular.energy;
+        energies.lj_14 = nb_out.special.energy;
+        for (dst, (f_reg, f_sp)) in forces
+            .iter_mut()
+            .zip(nb_out.regular.forces.iter().zip(&nb_out.special.forces))
+        {
+            for a in 0..3 {
+                dst[a] += f_reg[a] + f_sp[a];
+            }
+        }
+        add_virial(&mut virial, &nb_out.regular.virial);
+        add_virial(&mut virial, &nb_out.special.virial);
+
+        // 3. SPME electrostatics (with optional ewald_zfac extended Z box for 3dc slabs)
+        if let Some(spme_params) = cfg.spme {
+            let mut ewald_cell = cell;
+            ewald_cell.diagonal[2] *= cfg.ewald_zfac;
+            let spme_out = evaluate_spme(
+                ewald_cell,
+                eval_pos,
+                &topo.charges,
+                &topo.excl_set,
+                &topo.coul_14_scales,
+                spme_params,
+            )?;
+            energies.coul_direct = spme_out.energy_direct;
+            energies.coul_recip = spme_out.energy_recip;
+            energies.coul_self = spme_out.energy_self;
+            energies.coul_excl = spme_out.energy_excl;
+            energies.coul_14 = spme_out.energy_coul_14;
+            for (dst, src) in forces.iter_mut().zip(&spme_out.forces) {
+                for a in 0..3 {
+                    dst[a] += src[a];
+                }
+            }
+            add_virial(&mut virial, &spme_out.virial);
+        }
     }
 
     // 4. M3B 3dc Yeh-Berkowitz dipole correction
@@ -772,6 +932,38 @@ pub fn evaluate_full(
             evaluate_umbrella_restraint(cell, eval_pos, umb, &mut forces, &mut virial)?;
         energies.umbrella = u_umb;
     }
+    // 5a''. Well-Tempered Metadynamics bias
+    if let Some(ref metad) = topo.metad {
+        let (u_metad, _) =
+            evaluate_metadynamics(cell, eval_pos, metad, &mut forces, &mut virial)?;
+        energies.metad = u_metad;
+    }
+    // 5a'''. Custom External Force / ML-MM Plugin Hooks
+    if !topo.external_forces.is_empty() {
+        for hook in &topo.external_forces {
+            let subset = hook.0.subset_atoms();
+            let mut sub_pos = Vec::with_capacity(subset.len());
+            for &idx in subset {
+                if idx >= n {
+                    return Err(format!(
+                        "external force '{}' atom {idx} out of bounds ({n})",
+                        hook.0.name()
+                    ));
+                }
+                sub_pos.push(eval_pos[idx]);
+            }
+            let mut sub_f = vec![[0.0; 3]; subset.len()];
+            let mut sub_v = [[0.0; 3]; 3];
+            let u_ext = hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+            energies.external += u_ext;
+            for (&idx, f) in subset.iter().zip(&sub_f) {
+                for a in 0..3 {
+                    forces[idx][a] += f[a];
+                }
+            }
+            add_virial(&mut virial, &sub_v);
+        }
+    }
 
     // 5b. Redistribute virtual site forces & transfer virial onto constructing atoms
     if let Some(ref vs) = vsite_sys {
@@ -781,15 +973,31 @@ pub fn evaluate_full(
     // 6. Analytical isotropic long-range LJ dispersion correction (DispCorr = EnerPres)
     if cfg.disp_corr == DispCorr::EnerPres {
         let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+        let (avg_c6_eff, d_avg_c6_dlam) = if let Some(ref alc) = topo.alchemical {
+            topo.avg_c6_alchemical(alc)
+        } else {
+            (topo.avg_c6(), 0.0)
+        };
         let (u_dc, vir_dc) = dispersion_correction(
             n,
             vol,
-            topo.avg_c6(),
+            avg_c6_eff,
             cfg.lj_cutoff_nm,
             cfg.lj_modifier,
             cfg.disp_corr,
         );
         energies.disp_corr = u_dc;
+        if d_avg_c6_dlam != 0.0 {
+            let (du_dc, _) = dispersion_correction(
+                n,
+                vol,
+                -d_avg_c6_dlam,
+                cfg.lj_cutoff_nm,
+                cfg.lj_modifier,
+                cfg.disp_corr,
+            );
+            energies.dhdl_vdw -= du_dc;
+        }
         virial[0][0] += vir_dc;
         virial[1][1] += vir_dc;
         virial[2][2] += vir_dc;
@@ -956,6 +1164,8 @@ pub fn run_md(
             pressure_bar: p_iso,
             pressure_diag_bar: [p_t[0][0], p_t[1][1], p_t[2][2]],
             box_diag: cell.diagonal,
+            dhdl_vdw: cur_eval.energies.dhdl_vdw,
+            dhdl_coul: cur_eval.energies.dhdl_coul,
         });
     } else {
         for s in 1..=cfg.steps {
@@ -1050,6 +1260,19 @@ pub fn run_md(
                 }
             }
 
+            // Well-Tempered Metadynamics hill deposition every `pace` steps
+            if let Some(ref mut metad) = active_topo.metad
+                && metad.pace > 0
+                && step.is_multiple_of(metad.pace)
+            {
+                let mut f_dummy = vec![[0.0; 3]; positions.len()];
+                let mut v_dummy = [[0.0; 3]; 3];
+                let (_, cv_val) =
+                    evaluate_metadynamics(cell, &positions, metad, &mut f_dummy, &mut v_dummy)?;
+                let period = metad.period(cell);
+                metad.deposit_hill(cv_val, period);
+            }
+
             cur_eval = evaluate_full(cell, &positions, &active_topo, cfg)?;
 
             if s == 1 || s == cfg.steps || (cfg.stride > 0 && s.is_multiple_of(cfg.stride)) {
@@ -1065,6 +1288,8 @@ pub fn run_md(
                     pressure_bar: p_iso,
                     pressure_diag_bar: [p_tensor[0][0], p_tensor[1][1], p_tensor[2][2]],
                     box_diag: cell.diagonal,
+                    dhdl_vdw: cur_eval.energies.dhdl_vdw,
+                    dhdl_coul: cur_eval.energies.dhdl_coul,
                 });
                 sampled_frames.push(SampledFrame {
                     topology_version: topo_ver,
@@ -1097,6 +1322,12 @@ pub fn run_md(
         .map(|(ds, _, _)| ds.segment_counts.clone())
         .unwrap_or_default();
 
+    let final_metad_hills = active_topo
+        .metad
+        .as_ref()
+        .map(|m| m.hills.clone())
+        .unwrap_or_default();
+
     Ok(RunSummary {
         final_step: step,
         final_time_ps: time_ps,
@@ -1111,6 +1342,7 @@ pub fn run_md(
         sampled_frames,
         evaporation_events,
         final_segment_counts,
+        final_metad_hills,
     })
 }
 

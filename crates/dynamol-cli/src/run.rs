@@ -3,7 +3,9 @@
 use dynamol_core::Modifier;
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
+use dynamol_core::external_force::{ExternalForceHook, Morse3BodyRefPotential};
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
+use dynamol_cpu::alchemical::AlchemicalConfig;
 use dynamol_cpu::bonded::Potential as BondedPot;
 #[cfg(feature = "cuda")]
 use dynamol_cpu::engine::{
@@ -21,6 +23,7 @@ use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
 use dynamol_cpu::lincs::{BondConstraint, LincsSystem};
 #[cfg(not(feature = "cuda"))]
 use dynamol_cpu::lincs::BondConstraint;
+use dynamol_cpu::metad::{CollectiveVariable, MetadynamicsState};
 #[cfg(feature = "cuda")]
 use dynamol_cpu::settle::{SettleConstraint, SettleSystem};
 #[cfg(not(feature = "cuda"))]
@@ -637,6 +640,9 @@ pub(crate) fn build_full_topology_with_options(
         cmaps,
         cmap_grids,
         umbrella: None,
+        metad: None,
+        alchemical: None,
+        external_forces: Vec::new(),
         wall_params,
         comb_rule: model.top.defaults.comb_rule as u8,
     })
@@ -832,6 +838,28 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut pull_group: Option<String> = None;
     let mut pull_ref: Option<String> = None;
     let mut pmf_out: Option<PathBuf> = None;
+    let mut metad_enable = false;
+    let mut metad_cv = String::from("dist");
+    let mut metad_atoms: Option<String> = None;
+    let mut metad_group_a: Option<String> = None;
+    let mut metad_group_b: Option<String> = None;
+    let mut metad_hill_height: f64 = 1.2;
+    let mut metad_hill_width: f64 = 0.1;
+    let mut metad_biasfactor: f64 = 10.0;
+    let mut metad_pace: u64 = 100;
+    let mut metad_hills_out: Option<PathBuf> = None;
+    let mut metad_fes_out: Option<PathBuf> = None;
+    let mut lambda_vdw: Option<f64> = None;
+    let mut lambda_coul: Option<f64> = None;
+    let mut sc_alpha: f64 = 0.5;
+    let mut sc_power: u32 = 1;
+    let mut sc_sigma: f64 = 0.3;
+    let mut sc_coul = false;
+    let mut couple_moltype: Option<String> = None;
+    let mut couple_intramol = false;
+    let mut dhdl_out: Option<PathBuf> = None;
+    let mut external_force_spec: Option<String> = None;
+    let mut external_force_atoms: Option<String> = None;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
     let mut p = CommonSimParams::default();
@@ -869,6 +897,28 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--pull-group" => { pull_group = Some(next(i)?.to_string()); i += 2; }
             "--pull-ref" => { pull_ref = Some(next(i)?.to_string()); i += 2; }
             "--pmf-out" => { pmf_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--metad" => { metad_enable = true; i += 1; }
+            "--cv" => { metad_cv = next(i)?.to_ascii_lowercase(); i += 2; }
+            "--cv-atoms" => { metad_atoms = Some(next(i)?.to_string()); i += 2; }
+            "--cv-group-a" => { metad_group_a = Some(next(i)?.to_string()); i += 2; }
+            "--cv-group-b" => { metad_group_b = Some(next(i)?.to_string()); i += 2; }
+            "--hill-height" => { metad_hill_height = next(i)?.parse().map_err(|_| "bad --hill-height")?; i += 2; }
+            "--hill-width" => { metad_hill_width = next(i)?.parse().map_err(|_| "bad --hill-width")?; i += 2; }
+            "--biasfactor" => { metad_biasfactor = next(i)?.parse().map_err(|_| "bad --biasfactor")?; i += 2; }
+            "--pace" => { metad_pace = next(i)?.parse().map_err(|_| "bad --pace")?; i += 2; }
+            "--metad-hills" => { metad_hills_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--metad-fes" => { metad_fes_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--lambda-vdw" => { lambda_vdw = Some(next(i)?.parse().map_err(|_| "bad --lambda-vdw")?); i += 2; }
+            "--lambda-coul" => { lambda_coul = Some(next(i)?.parse().map_err(|_| "bad --lambda-coul")?); i += 2; }
+            "--sc-alpha" => { sc_alpha = next(i)?.parse().map_err(|_| "bad --sc-alpha")?; i += 2; }
+            "--sc-power" => { sc_power = next(i)?.parse().map_err(|_| "bad --sc-power")?; i += 2; }
+            "--sc-sigma" => { sc_sigma = next(i)?.parse().map_err(|_| "bad --sc-sigma")?; i += 2; }
+            "--sc-coul" => { sc_coul = true; i += 1; }
+            "--couple-moltype" => { couple_moltype = Some(next(i)?.to_string()); i += 2; }
+            "--couple-intramol" => { couple_intramol = true; i += 1; }
+            "--dhdl-out" => { dhdl_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--external-force" => { external_force_spec = Some(next(i)?.to_string()); i += 2; }
+            "--external-force-atoms" => { external_force_atoms = Some(next(i)?.to_string()); i += 2; }
             "--umbrella" => {
                 let parts: Vec<&str> = next(i)?.split(',').collect();
                 if parts.len() < 2 {
@@ -1155,6 +1205,228 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             z0_nm,
             k_kj_mol_nm2: k_umb,
         });
+    }
+    if metad_enable {
+        let resolve_metad_group = |spec_opt: Option<&str>, default_mol_idx: usize| -> Result<(Vec<usize>, Vec<f64>), String> {
+            let indices: Vec<usize> = match spec_opt {
+                Some(spec) => {
+                    let s = spec.trim();
+                    if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(".."))
+                        && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                    {
+                        if start == 0 || end < start || end > topo.masses.len() {
+                            return Err(format!("atom range {s} out of 1..={}", topo.masses.len()));
+                        }
+                        (start - 1..end).collect()
+                    } else if s.chars().all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace()) {
+                        let mut v = Vec::new();
+                        for tok in s.split(',') {
+                            let idx: usize = tok.trim().parse().map_err(|_| format!("bad atom index {tok}"))?;
+                            if idx == 0 || idx > topo.masses.len() {
+                                return Err(format!("atom index {idx} out of 1..={}", topo.masses.len()));
+                            }
+                            v.push(idx - 1);
+                        }
+                        v
+                    } else {
+                        let mut v = Vec::new();
+                        let mut off = 0usize;
+                        for block in &model.top.blocks {
+                            let tmpl = &model.top.templates[&block.name];
+                            let n_m = tmpl.atoms.len();
+                            for _ in 0..block.count {
+                                if block.name.eq_ignore_ascii_case(s) {
+                                    v.extend(off..off + n_m);
+                                }
+                                off += n_m;
+                            }
+                        }
+                        if v.is_empty() {
+                            return Err(format!("MetaD group '{s}' matched 0 atoms"));
+                        }
+                        v
+                    }
+                }
+                None => {
+                    let mut mol_ranges = Vec::new();
+                    let mut off = 0usize;
+                    for block in &model.top.blocks {
+                        let n_m = model.top.templates[&block.name].atoms.len();
+                        for _ in 0..block.count {
+                            mol_ranges.push(off..off + n_m);
+                            off += n_m;
+                        }
+                    }
+                    if let Some(r) = mol_ranges.get(default_mol_idx) {
+                        r.clone().collect()
+                    } else if default_mol_idx == 0 {
+                        (0..topo.masses.len()).collect()
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            if indices.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            let m_tot: f64 = indices.iter().map(|&idx| topo.masses[idx]).sum();
+            let weights: Vec<f64> = if m_tot > 0.0 {
+                indices.iter().map(|&idx| topo.masses[idx] / m_tot).collect()
+            } else {
+                vec![1.0 / (indices.len() as f64); indices.len()]
+            };
+            Ok((indices, weights))
+        };
+        let parse_atoms_n = |spec_opt: Option<&str>, expected: usize| -> Result<Vec<usize>, String> {
+            if let Some(spec) = spec_opt {
+                let mut v = Vec::new();
+                for tok in spec.split(',') {
+                    let idx: usize = tok.trim().parse().map_err(|_| format!("bad --cv-atoms index {tok}"))?;
+                    if idx == 0 || idx > topo.masses.len() {
+                        return Err(format!("--cv-atoms index {idx} out of 1..={}", topo.masses.len()));
+                    }
+                    v.push(idx - 1);
+                }
+                if v.len() != expected {
+                    return Err(format!("--cv {metad_cv} requires {expected} atom indices in --cv-atoms"));
+                }
+                Ok(v)
+            } else {
+                if topo.masses.len() < expected {
+                    return Err(format!("system has < {expected} atoms for --cv {metad_cv}"));
+                }
+                Ok((0..expected).collect())
+            }
+        };
+        let ga_spec = metad_group_a.as_deref().or(pull_group.as_deref());
+        let gb_spec = metad_group_b.as_deref().or(pull_ref.as_deref());
+        let cv = match metad_cv.as_str() {
+            "dist" | "distance" => {
+                let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
+                let (group_b, weights_b) = resolve_metad_group(gb_spec, 1)?;
+                CollectiveVariable::ComDist {
+                    group_a,
+                    weights_a,
+                    group_b,
+                    weights_b,
+                }
+            }
+            "z" | "comz" => {
+                let (group_a, weights_a) = resolve_metad_group(ga_spec, 0)?;
+                let (group_b, weights_b) = if gb_spec.is_some() {
+                    resolve_metad_group(gb_spec, 1)?
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                CollectiveVariable::ComZ {
+                    group_a,
+                    weights_a,
+                    group_b,
+                    weights_b,
+                    periodic: true,
+                }
+            }
+            "angle" => {
+                let a = parse_atoms_n(metad_atoms.as_deref(), 3)?;
+                CollectiveVariable::Angle {
+                    atoms: [a[0], a[1], a[2]],
+                }
+            }
+            "dihedral" | "torsion" => {
+                let a = parse_atoms_n(metad_atoms.as_deref(), 4)?;
+                CollectiveVariable::Dihedral {
+                    atoms: [a[0], a[1], a[2], a[3]],
+                }
+            }
+            other => return Err(format!("unknown --cv '{other}' (expected dist|z|angle|dihedral)")),
+        };
+        let t_metad = p.temp_ref_k.unwrap_or(300.0);
+        topo.metad = Some(MetadynamicsState::new(
+            cv,
+            metad_hill_height,
+            metad_hill_width,
+            metad_biasfactor,
+            t_metad,
+            metad_pace,
+        )?);
+    }
+    if lambda_vdw.is_some() || lambda_coul.is_some() || dhdl_out.is_some() {
+        let lv = lambda_vdw.unwrap_or(0.0);
+        let lc = lambda_coul.unwrap_or(0.0);
+        let mut perturbed_atoms = vec![false; topo.masses.len()];
+        let target_mol = couple_moltype
+            .clone()
+            .or_else(|| model.top.blocks.first().map(|b| b.name.clone()))
+            .ok_or_else(|| "no [ molecules ] entries for alchemical decoupling".to_string())?;
+        let mut off = 0usize;
+        let mut matched = 0usize;
+        for block in &model.top.blocks {
+            let n_m = model.top.templates[&block.name].atoms.len();
+            for _ in 0..block.count {
+                if block.name.eq_ignore_ascii_case(&target_mol) {
+                    for slot in &mut perturbed_atoms[off..off + n_m] {
+                        *slot = true;
+                    }
+                    matched += n_m;
+                }
+                off += n_m;
+            }
+        }
+        if matched == 0 {
+            return Err(format!("--couple-moltype '{target_mol}' matched 0 atoms"));
+        }
+        let alc = AlchemicalConfig {
+            perturbed_atoms,
+            lambda_vdw: lv,
+            lambda_coul: lc,
+            sc_alpha,
+            sc_power,
+            sc_sigma,
+            sc_coul,
+            couple_intramol,
+        };
+        alc.validate(topo.masses.len())?;
+        topo.alchemical = Some(alc);
+    }
+    if let Some(ref ext_spec) = external_force_spec {
+        let subset: Vec<usize> = match external_force_atoms.as_deref() {
+            Some(spec) => {
+                let s = spec.trim();
+                if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(".."))
+                    && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                {
+                    if start == 0 || end < start || end > topo.masses.len() {
+                        return Err(format!("--external-force-atoms range {s} out of 1..={}", topo.masses.len()));
+                    }
+                    (start - 1..end).collect()
+                } else {
+                    let mut v = Vec::new();
+                    for tok in s.split(',') {
+                        let idx: usize = tok.trim().parse().map_err(|_| format!("bad --external-force-atoms {tok}"))?;
+                        if idx == 0 || idx > topo.masses.len() {
+                            return Err(format!("--external-force-atoms index {idx} out of 1..={}", topo.masses.len()));
+                        }
+                        v.push(idx - 1);
+                    }
+                    v
+                }
+            }
+            None => (0..topo.masses.len()).collect(),
+        };
+        match ext_spec.to_ascii_lowercase().as_str() {
+            "morse3body" | "morse_3body_ref" => {
+                let pot = Morse3BodyRefPotential {
+                    subset,
+                    ..Default::default()
+                };
+                topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(pot)));
+            }
+            other => {
+                return Err(format!(
+                    "unknown --external-force '{other}' (supported: morse3body)"
+                ));
+            }
+        }
     }
     let velocities: Vec<[f64; 3]> = model
         .gro
@@ -1548,6 +1820,95 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         w.flush().map_err(|e| e.to_string())?;
     }
 
+    if let Some(ref hills_path) = metad_hills_out {
+        if let Some(parent) = hills_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+        }
+        let mut w = BufWriter::new(
+            File::create(hills_path)
+                .map_err(|e| format!("create {} failed: {e}", hills_path.display()))?,
+        );
+        writeln!(w, "hill_idx,center,height_kj_mol,sigma").map_err(|e| e.to_string())?;
+        for (idx, h) in summary.final_metad_hills.iter().enumerate() {
+            writeln!(w, "{},{:.8},{:.8},{:.8}", idx, h.center, h.height, h.sigma)
+                .map_err(|e| e.to_string())?;
+        }
+        w.flush().map_err(|e| e.to_string())?;
+    }
+    if let Some(ref fes_path) = metad_fes_out
+        && let Some(ref mut metad) = topo.metad
+    {
+        metad.hills = summary.final_metad_hills.clone();
+        let period = metad.period(summary.final_cell);
+        let (lo, hi) = if let Some(per) = period {
+            if matches!(metad.cv, CollectiveVariable::Dihedral { .. }) {
+                (-std::f64::consts::PI, std::f64::consts::PI)
+            } else {
+                (0.0, per)
+            }
+        } else if !metad.hills.is_empty() {
+            let min_c = metad.hills.iter().map(|h| h.center).fold(f64::INFINITY, f64::min);
+            let max_c = metad.hills.iter().map(|h| h.center).fold(f64::NEG_INFINITY, f64::max);
+            (min_c - 2.0 * metad.hill_width, max_c + 2.0 * metad.hill_width)
+        } else {
+            (0.0, 1.0)
+        };
+        let n_grid = 100usize;
+        let grid: Vec<f64> = (0..n_grid)
+            .map(|k| lo + (hi - lo) * (k as f64) / ((n_grid - 1) as f64))
+            .collect();
+        let fes = metad.reconstruct_fes(&grid, period);
+        if let Some(parent) = fes_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+        }
+        let mut w = BufWriter::new(
+            File::create(fes_path)
+                .map_err(|e| format!("create {} failed: {e}", fes_path.display()))?,
+        );
+        writeln!(w, "cv,fes_kj_mol").map_err(|e| e.to_string())?;
+        for (&s, &f) in grid.iter().zip(&fes) {
+            writeln!(w, "{:.8},{:.8}", s, f).map_err(|e| e.to_string())?;
+        }
+        w.flush().map_err(|e| e.to_string())?;
+    }
+    if let Some(ref dhdl_path) = dhdl_out {
+        if let Some(parent) = dhdl_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+        }
+        let mut w = BufWriter::new(
+            File::create(dhdl_path)
+                .map_err(|e| format!("create {} failed: {e}", dhdl_path.display()))?,
+        );
+        let lv = topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_vdw);
+        let lc = topo.alchemical.as_ref().map_or(0.0, |a| a.lambda_coul);
+        writeln!(
+            w,
+            "step,time_ps,lambda_vdw,lambda_coul,dhdl_vdw_kj_mol,dhdl_coul_kj_mol,dhdl_total_kj_mol"
+        )
+        .map_err(|e| e.to_string())?;
+        for t in &summary.trajectory {
+            writeln!(
+                w,
+                "{},{:.6},{:.6},{:.6},{:.8},{:.8},{:.8}",
+                t.step,
+                t.time_ps,
+                lv,
+                lc,
+                t.dhdl_vdw,
+                t.dhdl_coul,
+                t.dhdl_vdw + t.dhdl_coul
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        w.flush().map_err(|e| e.to_string())?;
+    }
+
     let e = &summary.initial_eval.energies;
     let mut out = json!({
         "device": device,
@@ -1565,6 +1926,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         "atoms": model.gro.atoms.len(),
         "final_step": summary.final_step,
         "final_time_ps": summary.final_time_ps,
+        "metad_hills_count": summary.final_metad_hills.len(),
         "final_topology_version": summary.final_topology_version,
         "final_segment_counts": summary.final_segment_counts,
         "evaporation_events": evap_events_json,
@@ -1586,6 +1948,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "z_walls": e.z_walls,
             "posres": e.posres,
             "umbrella": e.umbrella,
+            "metad": e.metad,
+            "external": e.external,
+            "dhdl_vdw_kj_mol": e.dhdl_vdw,
+            "dhdl_coul_kj_mol": e.dhdl_coul,
             "total_potential": e.total_potential(),
         },
         "initial_virial_kj_mol": summary.initial_eval.virial,
@@ -1919,6 +2285,79 @@ pub(crate) fn build_resident_gpu_engine(
             &umb.weights_b,
             umb.z0_nm,
             umb.k_kj_mol_nm2,
+        )?;
+    }
+    if let Some(ref metad) = topo.metad {
+        let mut flat_hills = Vec::with_capacity(metad.hills.len() * 3);
+        for h in &metad.hills {
+            flat_hills.push(h.center);
+            flat_hills.push(h.height);
+            flat_hills.push(h.sigma);
+        }
+        match &metad.cv {
+            CollectiveVariable::ComZ {
+                group_a,
+                weights_a,
+                group_b,
+                weights_b,
+                periodic,
+            } => {
+                let ga: Vec<i32> = group_a.iter().map(|&a| a as i32).collect();
+                let gb: Vec<i32> = group_b.iter().map(|&a| a as i32).collect();
+                eng.set_metad(1, *periodic, [0; 4], &ga, weights_a, &gb, weights_b, &flat_hills)?;
+            }
+            CollectiveVariable::ComDist {
+                group_a,
+                weights_a,
+                group_b,
+                weights_b,
+            } => {
+                let ga: Vec<i32> = group_a.iter().map(|&a| a as i32).collect();
+                let gb: Vec<i32> = group_b.iter().map(|&a| a as i32).collect();
+                eng.set_metad(2, false, [0; 4], &ga, weights_a, &gb, weights_b, &flat_hills)?;
+            }
+            CollectiveVariable::Angle { atoms } => {
+                eng.set_metad(
+                    3,
+                    false,
+                    [atoms[0] as i32, atoms[1] as i32, atoms[2] as i32, 0],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &flat_hills,
+                )?;
+            }
+            CollectiveVariable::Dihedral { atoms } => {
+                eng.set_metad(
+                    4,
+                    true,
+                    [
+                        atoms[0] as i32,
+                        atoms[1] as i32,
+                        atoms[2] as i32,
+                        atoms[3] as i32,
+                    ],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &flat_hills,
+                )?;
+            }
+        }
+    }
+    if let Some(ref alc) = topo.alchemical {
+        eng.set_alchemical(
+            &alc.perturbed_atoms,
+            &topo.charges,
+            alc.lambda_vdw,
+            alc.lambda_coul,
+            alc.sc_alpha,
+            alc.sc_power,
+            alc.sc_sigma,
+            alc.sc_coul,
+            alc.couple_intramol,
         )?;
     }
     Ok(eng)
@@ -2261,6 +2700,14 @@ fn run_md_cuda(
     read_initial_forces: bool,
     traj_sink: Option<(&Path, bool)>,
 ) -> Result<(RunSummary, GpuRunStats), String> {
+    if !topo.external_forces.is_empty() {
+        return Err(
+            "Custom --external-force ML/MM hooks currently run on --device cpu (CUDA callback bridge is planned for a future release)"
+                .into(),
+        );
+    }
+    let effective_fast = fast_mode && topo.alchemical.is_none();
+    let fast_mode = effective_fast;
     let mut step_offset = 0u64;
     let mut time_ps = 0.0f64;
     let mut rng = RngState::from_seed(cfg.rng_seed);
@@ -2366,14 +2813,32 @@ fn run_md_cuda(
     };
 
     let vol0 = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+    let (avg_c6_eff, d_avg_c6_dlam) = if let Some(ref alc) = active_topo.alchemical {
+        active_topo.avg_c6_alchemical(alc)
+    } else {
+        (avg_c6, 0.0)
+    };
     let (u_dc0, vir_dc0) = dispersion_correction(
         active_topo.masses.len(),
         vol0,
-        avg_c6,
+        avg_c6_eff,
         cfg.lj_cutoff_nm,
         cfg.lj_modifier,
         cfg.disp_corr,
     );
+    let du_dc0_dhdl = if d_avg_c6_dlam != 0.0 {
+        -dispersion_correction(
+            active_topo.masses.len(),
+            vol0,
+            -d_avg_c6_dlam,
+            cfg.lj_cutoff_nm,
+            cfg.lj_modifier,
+            cfg.disp_corr,
+        )
+        .0
+    } else {
+        0.0
+    };
     let mut vir0 = e0.virial;
     vir0[0][0] += vir_dc0;
     vir0[1][1] += vir_dc0;
@@ -2397,6 +2862,10 @@ fn run_md_cuda(
             z_walls: e0.z_walls,
             posres: e0.posres,
             umbrella: e0.umbrella,
+            metad: e0.metad,
+            external: 0.0,
+            dhdl_vdw: e0.dhdl_vdw + du_dc0_dhdl,
+            dhdl_coul: e0.dhdl_coul,
         },
         forces: initial_forces,
         virial: vir0,
@@ -2433,7 +2902,9 @@ fn run_md_cuda(
                        ke_d: [f64; 3],
                        vir: [[f64; 3]; 3],
                        cur_dof: usize,
-                       c: dynamol_core::Cell| {
+                       c: dynamol_core::Cell,
+                       dhdl_v: f64,
+                       dhdl_c: f64| {
         let temp_k = 2.0 * ke / (cur_dof as f64 * KB);
         let vol = c.diagonal[0] * c.diagonal[1] * c.diagonal[2];
         let p_xx = (2.0 / vol) * (ke_d[0] - vir[0][0]) * KJ_MOL_NM3_TO_BAR;
@@ -2450,6 +2921,8 @@ fn run_md_cuda(
             pressure_bar: p_bar,
             pressure_diag_bar: [p_xx, p_yy, p_zz],
             box_diag: c.diagonal,
+            dhdl_vdw: dhdl_v,
+            dhdl_coul: dhdl_c,
         });
     };
 
@@ -2463,6 +2936,8 @@ fn run_md_cuda(
         vir0,
         dof,
         cell,
+        e0.dhdl_vdw + du_dc0_dhdl,
+        e0.dhdl_coul,
     );
     let mut async_writer = match traj_sink {
         Some((p, comp)) => {
@@ -2495,6 +2970,13 @@ fn run_md_cuda(
             let rem = evap_every - ((s - 1) % evap_every);
             chunk = chunk.min(rem);
         }
+        if let Some(ref metad) = active_topo.metad
+            && metad.pace > 0
+        {
+            let abs_prev = step_offset + s - 1;
+            let rem = metad.pace - (abs_prev % metad.pace);
+            chunk = chunk.min(rem);
+        }
         let s_end = s + chunk - 1;
         let dt_eff = cfg.dt_ps * (chunk as f64);
 
@@ -2522,14 +3004,32 @@ fn run_md_cuda(
         };
         peak_vram = peak_vram.max(vram_s);
         let vol_prev = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+        let (avg_c6_s, d_avg_c6_s) = if let Some(ref alc) = active_topo.alchemical {
+            active_topo.avg_c6_alchemical(alc)
+        } else {
+            (avg_c6, 0.0)
+        };
         let (u_dc_s, vir_dc_s) = dispersion_correction(
             active_topo.masses.len(),
             vol_prev,
-            avg_c6,
+            avg_c6_s,
             cfg.lj_cutoff_nm,
             cfg.lj_modifier,
             cfg.disp_corr,
         );
+        let du_dc_s_dhdl = if d_avg_c6_s != 0.0 {
+            -dispersion_correction(
+                active_topo.masses.len(),
+                vol_prev,
+                -d_avg_c6_s,
+                cfg.lj_cutoff_nm,
+                cfg.lj_modifier,
+                cfg.disp_corr,
+            )
+            .0
+        } else {
+            0.0
+        };
         let mut cur_virial = es.virial;
         cur_virial[0][0] += vir_dc_s;
         cur_virial[1][1] += vir_dc_s;
@@ -2658,6 +3158,8 @@ fn run_md_cuda(
                 cur_virial,
                 dof,
                 cell,
+                es.dhdl_vdw + du_dc_s_dhdl,
+                es.dhdl_coul,
             );
         }
 
@@ -2742,6 +3244,22 @@ fn run_md_cuda(
             eng.queue_async_pos_copy(slot)?;
             pending_io = Some((slot, abs_step, time_ps, cur_topo_version, active_topo.masses.len()));
         }
+        if let Some(ref mut metad) = active_topo.metad
+            && metad.pace > 0
+            && (step_offset + s_end).is_multiple_of(metad.pace)
+        {
+            let cv_val = eng.last_metad_cv()?;
+            let period = metad.period(cell);
+            metad.deposit_hill(cv_val, period);
+            let mut flat = Vec::with_capacity(metad.hills.len() * 3);
+            for h in &metad.hills {
+                flat.push(h.center);
+                flat.push(h.height);
+                flat.push(h.sigma);
+            }
+            eng.set_metad_hills(&flat)?;
+        }
+
         s = s_end + 1;
     }
 
@@ -2810,6 +3328,11 @@ fn run_md_cuda(
             sampled_frames,
             evaporation_events,
             final_segment_counts,
+            final_metad_hills: active_topo
+                .metad
+                .as_ref()
+                .map(|m| m.hills.clone())
+                .unwrap_or_default(),
         },
         GpuRunStats {
             peak_vram_bytes: peak_vram,

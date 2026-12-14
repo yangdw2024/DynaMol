@@ -2,6 +2,31 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.10.0] - 2026-12-14
+
+Backward-compatible minor feature release adding enhanced sampling & alchemical free energy (built-in **WHAM** solver with bootstrap error bars, multi-CV **Well-Tempered Metadynamics** on CPU `f64` & CUDA, and GROMACS-aligned **Beutler soft-core FEP/TI** with dual-grid SPME and exact analytical $\partial H/\partial\lambda$), OPV **local electrostatic energetic disorder** ($\sigma_E$) + **multi-carrier Pauli-exclusion kMC** + **singlet exciton Förster diffusion/CT dissociation** ($L_D, \eta_{\text{diss}}$) + CalChem/Gaussian dimer bridge (`DynaMolEngine.export_kmc_pairs`), and the **Custom External Force / ML-MM Plugin Interface** (`dynamol_core::external_force`, C-ABI callback + `Morse3BodyRefPotential` NVE validation).
+
+### Added
+- **Built-in WHAM Solver (`dynamol wham`, `crates/dynamol-cli/src/wham.rs`)**:
+  - Log-space numerically stable Weighted Histogram Analysis Method supporting both periodic (`--periodic`) and non-periodic reaction coordinates, deterministic bootstrap uncertainty (`--boot`), direct ingestion of `dynamol run --pmf-out` CSV globs or `windows.json` manifests, and CSV/JSON output.
+  - Verified against analytical harmonic PMF (`RMSE = 0.0412 kJ/mol`), periodic dihedral barrier recovery, closed-loop 4-window DynaMol Umbrella Sampling (`--pmf-out`), and WSL `GROMACS 2026.3 gmx_d wham` (`RMSE = 0.0054 kJ/mol`).
+- **Multi-CV Well-Tempered Metadynamics (`dynamol-cpu/src/metad.rs`, `dynamol-cuda`, `dynamol-cli`)**:
+  - Added `--metad --cv <dist|z|angle|dihedral> --hill-height --hill-width --biasfactor --pace` plus `--metad-hills` and `--metad-fes` export across CPU `f64` and CUDA (`k_res_metad_impl`, zero overhead when disabled).
+  - Verified exact analytical forces (`< 1e-7`) and affine-strain virials (`< 1e-6`) via central finite differences in triclinic PBC, 1D double-well free energy reconstruction regression, and CPU vs CUDA parity across all 4 CVs.
+- **Alchemical FEP/TI Beutler Soft-Core & Dual-Grid SPME (`dynamol-cpu/src/alchemical.rs`, `dynamol-cuda`, `dynamol-cli`)**:
+  - Added `--lambda-vdw --lambda-coul --sc-alpha 0.5 --sc-power 1 --sc-sigma 0.3 --couple-moltype --dhdl-out` implementing singularity-free Beutler soft-core LJ/Coulomb, GROMACS-exact dual-grid linear SPME interpolation, `couple-intramol = no` handling, alchemical `DispCorr = EnerPres`, and exact analytical $\partial H/\partial\lambda_{\text{vdW}}$ and $\partial H/\partial\lambda_{\text{coul}}$ on both CPU `f64` and CUDA (`k_res_alchemical_direct_f64`, `k_res_alchemical_excl14_f64`, `k_res_spme_kspace_z_weighted`).
+  - Verified across a 9-state polar solute hydration $\lambda$-curve against WSL `GROMACS 2026.3 gmx_d`: `max|dU| = 6.38e-7 kJ/mol`, `max|d(dH/dlambda_coul)| = 2.30e-9 kJ/mol`, `max|d(dH/dlambda_vdw)| = 4.34e-9 kJ/mol`, and CPU `f64` vs CUDA parity `<= 3.64e-12 kJ/mol`.
+- **OPV Energetic Disorder ($\sigma_E$), Multi-Carrier Pauli kMC, Exciton Dynamics ($L_D, \eta_{\text{diss}}$) & QC Bridge (`morphology.rs`, `packaging/pypi/src/dynamol/sdk.py`)**:
+  - Added triclinic-safe 3D cell-list local electrostatic site-energy calculation (`--eps-r`, `--elec-cutoff`, `--no-disorder`) computing $\sigma_{E,D}, \sigma_{E,A}$ (eV) and substituting $\Delta G_{ij} = \Delta E_j - \Delta E_i - q\mathbf{E}\cdot\mathbf{d}_{ij}$ into Marcus hopping rates.
+  - Added `--kmc-mode <single|multi|exciton|all>` supporting synchronous multi-carrier Pauli-exclusion BKL kMC and singlet exciton Förster diffusion + D/A interface CT dissociation vs geminate recombination (`diffusion_length_nm`, `quenching_eff`, `ct_dissociation_eff`, `mean_lifetime_ps`).
+  - Extended `--coupling-json` (`site_energies_ev`, `lambda_hole_ev`, `lambda_elec_ev`) and added `DynaMolEngine.export_kmc_pairs(...)` to export MIC-unwrapped D-A / A-A / D-D dimer `.xyz` files and `coupling_template.json` for CalChem / Gaussian.
+  - Verified across `Binary` + `BT1..BT4` with 300-DPI 4-panel chart (`docs/images/v1_10_0_opv_disorder_exciton.png`).
+- **Custom External Force / ML-MM Plugin Interface (`dynamol-core/src/external_force.rs`, `dynamol-cpu`, `packaging/pypi`)**:
+  - Added versioned `ExternalForceCallback` C-ABI contract (`EXTERNAL_FORCE_ABI_VERSION = 1`), `ExternalForceProvider` trait, `CAbiExternalForce`, `Morse3BodyRefPotential` (smooth Behler–Parrinello cutoff Morse + 3-body angular reference potential), `--external-force morse3body --external-force-atoms`, and Python SDK `ExternalForceSpec`.
+  - Verified analytical force finite differences (`< 1e-7`), C-ABI round-trip, and 0.2 ps NVE symplectic $\Delta t$-convergence (`span(0.5 fs) = 2.161e-3 -> span(0.25 fs) = 1.083e-3 kJ/mol`, `2.00x` ratio) with zero impact on pure-classical CUDA Graph hot paths.
+- **Independent Audit & Verification (`verification/verify_v1_10_0_features.py`, `docs/V1_10_0_RELEASE_REPORT.md`)**:
+  - Completed independent read-only physics & code audit resolving CUDA `set_umbrella` pointer-cleanup isolation, triclinic cell-list deduplication in `compute_electrostatic_site_energies`, soft-core zero-distance & `kForceGuard` checks, FFI input validation, off-diagonal virial symmetry, and explicit CUDA guard for CPU-only external force hooks.
+
 ## [1.9.0] - 2026-12-14
 
 Backward-compatible minor feature, GPU-scheduling, OPV mesoscale transport, enhanced sampling, and force-field compatibility release introducing CUDA Graph burst capture/replay, bounded-memory streaming `dynamol analyze`, 3D voxel domain purity / $\pi$-$\pi$ 3D Z-percolation / Marcus kMC carrier mobility (`dynamol transport` & `analyze --morphology-adv --transport`), CHARMM `[ cmaptypes ]` / `[ cmap ]` bicubic splines, Z-COM Umbrella Sampling (`--pull-z` / `--pmf-out`), and the Python SDK (`DynaMolEngine`).

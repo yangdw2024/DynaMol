@@ -41,10 +41,10 @@ pub(crate) struct MolSpan {
 
 pub(crate) struct FrameTopology {
     atom_templates: Vec<String>,
-    atom_mol_id: Vec<usize>,
+    pub(crate) atom_mol_id: Vec<usize>,
     pub(crate) atom_is_heavy: Vec<bool>,
     atom_is_selected: Vec<bool>,
-    atom_charges: Vec<f64>,
+    pub(crate) atom_charges: Vec<f64>,
     atom_vdw_radii: Vec<f64>,
     pub(crate) mol_spans: Vec<MolSpan>,
     orient_spans: Vec<usize>,
@@ -1340,6 +1340,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--coupling-json" => {
                 morph_cfg.coupling_json = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--kmc-mode" => {
+                morph_cfg.kmc_mode = match next(i)?.to_ascii_lowercase().as_str() {
+                    "single" => crate::morphology::KmcMode::Single,
+                    "multi" => crate::morphology::KmcMode::Multi,
+                    "exciton" => crate::morphology::KmcMode::Exciton,
+                    "all" => crate::morphology::KmcMode::All,
+                    other => return Err(format!("unknown --kmc-mode '{other}' (expected single|multi|exciton|all)")),
+                };
+                i += 2;
+            }
+            "--eps-r" => {
+                morph_cfg.eps_r = next(i)?.parse().map_err(|_| "bad --eps-r")?;
+                i += 2;
+            }
+            "--elec-cutoff" => {
+                morph_cfg.elec_cutoff_nm = next(i)?.parse().map_err(|_| "bad --elec-cutoff")?;
+                i += 2;
+            }
+            "--no-disorder" => {
+                morph_cfg.use_disorder = false;
+                i += 1;
+            }
+            "--forster-r0" => {
+                morph_cfg.forster_r0_nm = next(i)?.parse().map_err(|_| "bad --forster-r0")?;
+                i += 2;
+            }
+            "--exciton-tau-ps" => {
+                morph_cfg.exciton_tau_ps = next(i)?.parse().map_err(|_| "bad --exciton-tau-ps")?;
                 i += 2;
             }
             "--seed" => {

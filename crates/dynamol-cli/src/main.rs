@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 mod analyze;
 mod bonded;
 mod export;
@@ -10,6 +11,7 @@ mod morphology;
 mod nve;
 mod rerun;
 mod run;
+mod wham;
 mod workflow;
 use std::{env, path::Path, process::ExitCode};
 
@@ -27,6 +29,7 @@ CORE SUBCOMMANDS:
   workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
   analyze         Compute OPV observables from .dmtj or .xtc (IE, FVR, rho(z), selective pi-pi RDF, MSD/D, P2)
   transport       Compute OPV 3D domain purity, pi-pi percolation & Marcus kMC mobility (--morphology-adv --transport)
+  wham            Reconstruct PMF free energy profiles with bootstrap error bars from Umbrella Sampling windows
   export          Export .dmtj or GROMACS .xtc trajectories to .gro / .pdb / .xtc for GROMACS / MolNova / VMD
   inspect         Validate and summarize GROMACS .gro + .top/.itp molecular topologies
 
@@ -58,6 +61,9 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "workflow") {
         return workflow::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "wham") {
+        return wham::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "analyze") {
         return analyze::run(&args[1..]);

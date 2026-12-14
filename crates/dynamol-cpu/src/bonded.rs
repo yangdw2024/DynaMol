@@ -51,7 +51,7 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-struct DihedralGeom {
+pub(crate) struct DihedralGeom {
     a: Vec3,
     b: Vec3,
     c: Vec3,
@@ -61,10 +61,10 @@ struct DihedralGeom {
     length: f64,
     x: f64,
     y: f64,
-    phi: f64,
+    pub(crate) phi: f64,
 }
 
-fn dihedral_geom(a: Vec3, b: Vec3, c: Vec3) -> Result<DihedralGeom, String> {
+pub(crate) fn dihedral_geom(a: Vec3, b: Vec3, c: Vec3) -> Result<DihedralGeom, String> {
     let n1 = cross(a, b);
     let n2 = cross(b, c);
     if dot(n1, n1) == 0.0 || dot(n2, n2) == 0.0 {
@@ -89,7 +89,7 @@ fn dihedral_geom(a: Vec3, b: Vec3, c: Vec3) -> Result<DihedralGeom, String> {
     })
 }
 
-fn dihedral_link_grads(g: &DihedralGeom, dphi: f64) -> [Vec3; 3] {
+pub(crate) fn dihedral_link_grads(g: &DihedralGeom, dphi: f64) -> [Vec3; 3] {
     let denominator = g.x * g.x + g.y * g.y;
     let gx = -dphi * g.y / denominator;
     let gy = dphi * g.x / denominator;

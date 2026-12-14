@@ -30,8 +30,9 @@ jobs:
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
           python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py
-          python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.9.0'; assert hasattr(dynamol, 'DynaMolEngine')"
+          python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.10.0'; assert hasattr(dynamol, 'DynaMolEngine'); assert hasattr(dynamol, 'ExternalForceSpec')"
           cargo run --release --bin dynamol --locked -- --version
+          cargo run --release --bin dynamol --locked -- wham --help
           cargo run --release --bin dynamol --locked -- transport --help
       - name: Verify npm wrapper package manifest & tarball
         run: |

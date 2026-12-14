@@ -2,6 +2,7 @@
 pub type Vec3 = [f64; 3];
 pub mod cmap;
 pub mod evaporation;
+pub mod external_force;
 pub mod molecule;
 pub mod nonbonded;
 pub mod verlet;

@@ -120,6 +120,9 @@ pub struct ResidentEnergies {
     pub coul_self: f64,
     pub posres: f64,
     pub umbrella: f64,
+    pub metad: f64,
+    pub dhdl_vdw: f64,
+    pub dhdl_coul: f64,
     pub kinetic_kj: f64,
     pub virial: [[f64; 3]; 3],
     pub ke_diag: [f64; 3],
@@ -141,6 +144,7 @@ impl ResidentEnergies {
             + self.coul_self
             + self.posres
             + self.umbrella
+            + self.metad
     }
 }
 
@@ -300,6 +304,44 @@ unsafe extern "C" {
         n_b: i32,
         z0: f64,
         k_umb: f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_metad(
+        ptr: *mut c_void,
+        cv_kind: i32,
+        periodic: i32,
+        h_atoms4: *const i32,
+        h_a: *const i32,
+        h_wa: *const f64,
+        n_a: i32,
+        h_b: *const i32,
+        h_wb: *const f64,
+        n_b: i32,
+        h_hills3: *const f64,
+        n_hills: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_set_metad_hills(
+        ptr: *mut c_void,
+        h_hills3: *const f64,
+        n_hills: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_get_metad_cv(ptr: *mut c_void, h_cv_out: *mut f64) -> i32;
+
+    #[allow(clippy::too_many_arguments)]
+    fn dynamol_cuda_resident_set_alchemical(
+        ptr: *mut c_void,
+        h_mask: *const u8,
+        h_q_orig: *const f64,
+        n_atoms: i32,
+        lambda_vdw: f64,
+        lambda_coul: f64,
+        sc_alpha: f64,
+        sc_power: i32,
+        sc_sigma: f64,
+        sc_coul: i32,
+        couple_intramol: i32,
     ) -> i32;
 
     fn dynamol_cuda_resident_set_pair_matrix(
@@ -673,7 +715,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 13];
+        let mut e = [0.0f64; 16];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -728,6 +770,9 @@ impl ResidentGpuEngine {
                 coul_self: e[10],
                 posres: e[11],
                 umbrella: e[12],
+                metad: e[13],
+                dhdl_vdw: e[14],
+                dhdl_coul: e[15],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -745,7 +790,7 @@ impl ResidentGpuEngine {
         mu_xy: f64,
         mu_z: f64,
     ) -> Result<(ResidentEnergies, u64), String> {
-        let mut e = [0.0f64; 13];
+        let mut e = [0.0f64; 16];
         let mut ke = 0.0f64;
         let mut v6 = [0.0f64; 6];
         let mut ke6 = [0.0f64; 6];
@@ -800,6 +845,9 @@ impl ResidentGpuEngine {
                 coul_self: e[10],
                 posres: e[11],
                 umbrella: e[12],
+                metad: e[13],
+                dhdl_vdw: e[14],
+                dhdl_coul: e[15],
                 kinetic_kj: ke,
                 virial,
                 ke_diag: [ke6[0], ke6[1], ke6[2]],
@@ -1136,6 +1184,145 @@ impl ResidentGpuEngine {
         };
         if st != 0 {
             return Err(format!("CUDA set_umbrella failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_metad(
+        &mut self,
+        cv_kind: i32,
+        periodic: bool,
+        atoms4: [i32; 4],
+        group_a: &[i32],
+        weights_a: &[f64],
+        group_b: &[i32],
+        weights_b: &[f64],
+        hills_flat: &[f64],
+    ) -> Result<(), String> {
+        if !(1..=4).contains(&cv_kind) {
+            return Err(format!("ResidentGpuEngine::set_metad invalid cv_kind {cv_kind} (expected 1..=4)"));
+        }
+        if group_a.len() != weights_a.len() || group_b.len() != weights_b.len() {
+            return Err("metad group/weight length mismatch".into());
+        }
+        if (cv_kind == 1 || cv_kind == 2) && group_a.is_empty() {
+            return Err("ResidentGpuEngine::set_metad COM CV requires non-empty group_a".into());
+        }
+        if cv_kind == 2 && group_b.is_empty() {
+            return Err("ResidentGpuEngine::set_metad ComDist requires non-empty group_b".into());
+        }
+        for &a in group_a.iter().chain(group_b.iter()) {
+            if a < 0 || (a as usize) >= self.n_atoms {
+                return Err(format!("ResidentGpuEngine::set_metad atom {a} out of bounds"));
+            }
+        }
+        if cv_kind == 3 || cv_kind == 4 {
+            let arity = if cv_kind == 3 { 3 } else { 4 };
+            for &a in &atoms4[..arity] {
+                if a < 0 || (a as usize) >= self.n_atoms {
+                    return Err(format!("ResidentGpuEngine::set_metad CV atom {a} out of bounds"));
+                }
+            }
+        }
+        if !hills_flat.len().is_multiple_of(3) {
+            return Err("metad hills_flat length must be a multiple of 3".into());
+        }
+        for chunk in hills_flat.as_chunks::<3>().0 {
+            if !chunk[0].is_finite() || !chunk[1].is_finite() || !(chunk[2].is_finite() && chunk[2] > 0.0) {
+                return Err("ResidentGpuEngine::set_metad invalid hill parameters".into());
+            }
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_metad(
+                self.ptr,
+                cv_kind,
+                i32::from(periodic),
+                atoms4.as_ptr(),
+                if group_a.is_empty() { std::ptr::null() } else { group_a.as_ptr() },
+                if weights_a.is_empty() { std::ptr::null() } else { weights_a.as_ptr() },
+                group_a.len() as i32,
+                if group_b.is_empty() { std::ptr::null() } else { group_b.as_ptr() },
+                if weights_b.is_empty() { std::ptr::null() } else { weights_b.as_ptr() },
+                group_b.len() as i32,
+                if hills_flat.is_empty() { std::ptr::null() } else { hills_flat.as_ptr() },
+                (hills_flat.len() / 3) as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_metad failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_metad_hills(&mut self, hills_flat: &[f64]) -> Result<(), String> {
+        if !hills_flat.len().is_multiple_of(3) {
+            return Err("metad hills_flat length must be a multiple of 3".into());
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_metad_hills(
+                self.ptr,
+                if hills_flat.is_empty() { std::ptr::null() } else { hills_flat.as_ptr() },
+                (hills_flat.len() / 3) as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_metad_hills failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn last_metad_cv(&self) -> Result<f64, String> {
+        let mut cv = 0.0f64;
+        let st = unsafe { dynamol_cuda_resident_get_metad_cv(self.ptr, &mut cv) };
+        if st != 0 {
+            return Err(format!("CUDA get_metad_cv failed with status {st}"));
+        }
+        Ok(cv)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_alchemical(
+        &mut self,
+        mask: &[bool],
+        q_orig: &[f64],
+        lambda_vdw: f64,
+        lambda_coul: f64,
+        sc_alpha: f64,
+        sc_power: u32,
+        sc_sigma: f64,
+        sc_coul: bool,
+        couple_intramol: bool,
+    ) -> Result<(), String> {
+        if mask.len() != self.n_atoms || q_orig.len() != self.n_atoms {
+            return Err("alchemical mask/q_orig length mismatch".into());
+        }
+        if !(lambda_vdw.is_finite() && (0.0..=1.0).contains(&lambda_vdw))
+            || !(lambda_coul.is_finite() && (0.0..=1.0).contains(&lambda_coul))
+            || !(sc_alpha.is_finite() && sc_alpha >= 0.0)
+            || (sc_power != 1 && sc_power != 2)
+            || !(sc_sigma.is_finite() && sc_sigma > 0.0)
+        {
+            return Err("ResidentGpuEngine::set_alchemical invalid parameters".into());
+        }
+        let mask_u8: Vec<u8> = mask.iter().map(|&b| u8::from(b)).collect();
+        let st = unsafe {
+            dynamol_cuda_resident_set_alchemical(
+                self.ptr,
+                mask_u8.as_ptr(),
+                q_orig.as_ptr(),
+                self.n_atoms as i32,
+                lambda_vdw,
+                lambda_coul,
+                sc_alpha,
+                sc_power as i32,
+                sc_sigma,
+                i32::from(sc_coul),
+                i32::from(couple_intramol),
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_alchemical failed with status {st}"));
         }
         Ok(())
     }
