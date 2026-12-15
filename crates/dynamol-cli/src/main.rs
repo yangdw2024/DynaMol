@@ -74,10 +74,13 @@ fn run() -> Result<(), String> {
         return analyze::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "transport") {
-        if args.len() < 2 || matches!(args[1].as_str(), "-h" | "--help" | "help") {
-            return Err(
-                "usage: dynamol transport <traj.dmtj|traj.xtc> --top <system.top> [--voxel-nm 0.5] [--perc-cutoff 0.7] [--lambda-hole 0.20] [--lambda-elec 0.25] [--v0 0.05] [--beta 5.0] [--coupling-json <file.json>] [--csv-dir <dir>]".into()
-            );
+        let usage = "usage: dynamol transport <traj.dmtj|traj.xtc> --top <system.top> [--kmc-mode single|multi|exciton|bipolar|all] [--voxel-nm 0.5] [--perc-cutoff 0.7] [--lambda-hole 0.20] [--lambda-elec 0.25] [--v0 0.05] [--beta 5.0] [--coupling-json <file.json>] [--csv-dir <dir>]";
+        if args.get(1).is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help")) {
+            println!("{usage}");
+            return Ok(());
+        }
+        if args.len() < 2 {
+            return Err(usage.into());
         }
         let mut fwd: Vec<String> = args[1..].to_vec();
         fwd.push("--morphology-adv".to_string());

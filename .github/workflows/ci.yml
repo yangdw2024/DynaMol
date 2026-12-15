@@ -33,6 +33,7 @@ jobs:
           python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.11.0'; assert hasattr(dynamol, 'DynaMolEngine'); assert hasattr(dynamol, 'ExternalForceSpec'); assert hasattr(dynamol, 'MLMMForceServer')"
           cargo run --release --bin dynamol --locked -- --version
           cargo run --release --bin dynamol --locked -- wham --help
+          cargo run --release --bin dynamol --locked -- mbar --help
           cargo run --release --bin dynamol --locked -- transport --help
       - name: Verify npm wrapper package manifest & tarball
         run: |
