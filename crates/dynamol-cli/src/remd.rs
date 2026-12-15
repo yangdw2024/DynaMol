@@ -13,8 +13,10 @@ use crate::run::{
 };
 #[cfg(feature = "cuda")]
 use crate::run::build_resident_gpu_engine;
+use dynamol_core::nonbonded::AtomType;
 use dynamol_core::{Cell, Modifier, Vec3};
 use dynamol_cpu::alchemical::AlchemicalConfig;
+use dynamol_cpu::bonded::Potential as BondedPot;
 #[cfg(feature = "cuda")]
 use dynamol_cpu::engine::{DispCorr, dispersion_correction};
 use dynamol_cpu::engine::{
@@ -23,7 +25,10 @@ use dynamol_cpu::engine::{
 use dynamol_cpu::ensemble::{KB, RngState};
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
-use dynamol_cuda::resident::ResidentGpuEngine;
+use dynamol_cuda::resident::{
+    AngleGpu, BondGpu, DihedralGpu, HarmonicImproperGpu, Pair14Gpu, RbDihedralGpu,
+    ResidentGpuEngine, UbAngleGpu,
+};
 use dynamol_io::traj::{TrajFrame, TrajWriter, count_trajectory_frames_strided};
 use dynamol_io::xtc::XtcWriter;
 use serde::{Deserialize, Serialize};
@@ -38,6 +43,7 @@ pub enum RemdMode {
     Tremd,
     Hrex,
     Reus,
+    Rest2,
 }
 
 impl RemdMode {
@@ -46,7 +52,245 @@ impl RemdMode {
             Self::Tremd => "tremd",
             Self::Hrex => "hrex",
             Self::Reus => "reus",
+            Self::Rest2 => "rest2",
         }
+    }
+}
+
+/// Exact REST2 Hamiltonian scaling (Wang, Friesner, Berne 2011):
+/// - Solute-solute bonded (bonds, angles, UB, dihedrals, RB, impropers) & 1-4 LJ: scaled by `lambda = T_0 / T_m`
+/// - Solute-solvent 1-4 LJ: scaled by `sqrt(lambda)`
+/// - Solute partial charges: scaled by `sqrt(lambda)` (yields `lambda` for S-S, `sqrt(lambda)` for S-W, `1` for W-W)
+/// - Solute atom types duplicated with `epsilon *= lambda` (geometric/LB combining gives `lambda` for S-S, `sqrt(lambda)` for S-W)
+fn scale_topology_rest2(
+    base: &FullTopology,
+    solute_mask: &[bool],
+    lambda: f64,
+) -> FullTopology {
+    let mut t = base.clone();
+    let sq_lam = lambda.sqrt();
+    for (i, q) in t.charges.iter_mut().enumerate() {
+        if solute_mask[i] {
+            *q *= sq_lam;
+        }
+    }
+
+    let n_orig = base.atom_types.len();
+    t.atom_types.reserve(n_orig);
+    for at in &base.atom_types {
+        t.atom_types.push(AtomType {
+            sigma: at.sigma,
+            epsilon: at.epsilon * lambda,
+        });
+    }
+    for (i, tid) in t.atom_type_ids.iter_mut().enumerate() {
+        if solute_mask[i] {
+            *tid += n_orig;
+        }
+    }
+    if base.lj_pair_matrix.len() == n_orig * n_orig {
+        let n2 = 2 * n_orig;
+        let mut new_mat = vec![[0.0f64; 2]; n2 * n2];
+        for r in 0..n2 {
+            let r_sol = r >= n_orig;
+            let r0 = r % n_orig;
+            for c in 0..n2 {
+                let c_sol = c >= n_orig;
+                let c0 = c % n_orig;
+                let base_p = base.lj_pair_matrix[r0 * n_orig + c0];
+                let sc = match (r_sol, c_sol) {
+                    (true, true) => lambda,
+                    (true, false) | (false, true) => sq_lam,
+                    (false, false) => 1.0,
+                };
+                new_mat[r * n2 + c] = [base_p[0] * sc, base_p[1] * sc];
+            }
+        }
+        t.lj_pair_matrix = new_mat;
+    }
+
+    for (idx, p) in t.lj_pairs.iter_mut().enumerate() {
+        let n_sol = usize::from(solute_mask[p.atoms[0]]) + usize::from(solute_mask[p.atoms[1]]);
+        let sc = match n_sol {
+            2 => lambda,
+            1 => sq_lam,
+            _ => 1.0,
+        };
+        if sc != 1.0 {
+            p.parameters.epsilon *= sc;
+            if let Some(c612) = t.lj_pair_14_c6_c12.get_mut(idx) {
+                c612[0] *= sc;
+                c612[1] *= sc;
+            }
+        }
+    }
+
+    for term in &mut t.bonded {
+        let n_sol = term.atoms.iter().filter(|&&a| solute_mask[a]).count();
+        let sc = if n_sol == term.atoms.len() {
+            lambda
+        } else if n_sol > 0 {
+            sq_lam
+        } else {
+            1.0
+        };
+        if sc != 1.0 {
+            match &mut term.potential {
+                BondedPot::Bond { k, .. } => *k *= sc,
+                BondedPot::Angle { k, .. } => *k *= sc,
+                BondedPot::UreyBradley { k_theta, k_ub, .. } => {
+                    *k_theta *= sc;
+                    *k_ub *= sc;
+                }
+                BondedPot::Periodic { k, .. } => *k *= sc,
+                BondedPot::RyckaertBellemans { c } => {
+                    for ci in c.iter_mut() {
+                        *ci *= sc;
+                    }
+                }
+                BondedPot::ImproperHarmonic { k, .. } => *k *= sc,
+            }
+        }
+    }
+    t
+}
+
+#[cfg(feature = "cuda")]
+struct Rest2GpuPayload {
+    charges: Vec<f64>,
+    pair_c6: Vec<f64>,
+    pair_c12: Vec<f64>,
+    bonds: Vec<BondGpu>,
+    angles: Vec<AngleGpu>,
+    ub_angles: Vec<UbAngleGpu>,
+    dihs: Vec<DihedralGpu>,
+    rb_dihs: Vec<RbDihedralGpu>,
+    harm_imps: Vec<HarmonicImproperGpu>,
+    pairs_14: Vec<Pair14Gpu>,
+}
+
+#[cfg(feature = "cuda")]
+fn build_cuda_rest2_payload(topo: &FullTopology) -> Rest2GpuPayload {
+    let n_types = topo.atom_types.len();
+    let mut pair_c6 = vec![0.0f64; n_types * n_types];
+    let mut pair_c12 = vec![0.0f64; n_types * n_types];
+    for ti in 0..n_types {
+        for tj in 0..n_types {
+            if topo.lj_pair_matrix.len() == n_types * n_types {
+                let [c6, c12] = topo.lj_pair_matrix[ti * n_types + tj];
+                pair_c6[ti * n_types + tj] = c6;
+                pair_c12[ti * n_types + tj] = c12;
+            } else {
+                let sig = if topo.comb_rule == 3 {
+                    (topo.atom_types[ti].sigma * topo.atom_types[tj].sigma).sqrt()
+                } else {
+                    0.5 * (topo.atom_types[ti].sigma + topo.atom_types[tj].sigma)
+                };
+                let eps = (topo.atom_types[ti].epsilon * topo.atom_types[tj].epsilon).sqrt();
+                let s6 = sig.powi(6);
+                pair_c6[ti * n_types + tj] = 4.0 * eps * s6;
+                pair_c12[ti * n_types + tj] = 4.0 * eps * s6 * s6;
+            }
+        }
+    }
+    let mut bonds = Vec::new();
+    let mut angles = Vec::new();
+    let mut ub_angles = Vec::new();
+    let mut dihs = Vec::new();
+    let mut rb_dihs = Vec::new();
+    let mut harm_imps = Vec::new();
+    for term in &topo.bonded {
+        match term.potential {
+            BondedPot::Bond { length_nm, k } => bonds.push(BondGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                r0: length_nm,
+                k,
+            }),
+            BondedPot::Angle { radians, k } => angles.push(AngleGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                theta0: radians,
+                k_theta: k,
+            }),
+            BondedPot::UreyBradley { radians, k_theta, r13_nm, k_ub } => ub_angles.push(UbAngleGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                theta0: radians,
+                k_theta,
+                r13_0: r13_nm,
+                k_ub,
+            }),
+            BondedPot::Periodic { phase_radians, k, multiplicity } => dihs.push(DihedralGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                l: term.atoms[3] as i32,
+                phi0: phase_radians,
+                k_phi: k,
+                mult: multiplicity as i32,
+            }),
+            BondedPot::RyckaertBellemans { c } => rb_dihs.push(RbDihedralGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                l: term.atoms[3] as i32,
+                c,
+            }),
+            BondedPot::ImproperHarmonic { xi0_radians, k } => harm_imps.push(HarmonicImproperGpu {
+                i: term.atoms[0] as i32,
+                j: term.atoms[1] as i32,
+                k: term.atoms[2] as i32,
+                l: term.atoms[3] as i32,
+                xi0: xi0_radians,
+                k_xi: k,
+            }),
+        }
+    }
+    let mut pairs_14 = Vec::with_capacity(topo.lj_pairs.len());
+    let mut seen_coul_14 = std::collections::HashSet::<(usize, usize)>::new();
+    for (idx, p) in topo.lj_pairs.iter().enumerate() {
+        let (a, b) = if p.atoms[0] < p.atoms[1] {
+            (p.atoms[0], p.atoms[1])
+        } else {
+            (p.atoms[1], p.atoms[0])
+        };
+        let fudge_qq = if seen_coul_14.insert((a, b)) {
+            topo.coul_14_scales.get(&(a, b)).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let [c6, c12] = topo
+            .lj_pair_14_c6_c12
+            .get(idx)
+            .copied()
+            .unwrap_or_else(|| {
+                let s6 = p.parameters.sigma.powi(6);
+                [4.0 * p.parameters.epsilon * s6, 4.0 * p.parameters.epsilon * s6 * s6]
+            });
+        pairs_14.push(Pair14Gpu {
+            i: a as i32,
+            j: b as i32,
+            sigma: p.parameters.sigma,
+            epsilon: p.parameters.epsilon,
+            fudge_qq,
+            c6,
+            c12,
+        });
+    }
+    Rest2GpuPayload {
+        charges: topo.charges.clone(),
+        pair_c6,
+        pair_c12,
+        bonds,
+        angles,
+        ub_angles,
+        dihs,
+        rb_dihs,
+        harm_imps,
+        pairs_14,
     }
 }
 
@@ -802,10 +1046,11 @@ fn print_remd_usage() {
         "DynaMol Native Replica Exchange MD (T-REMD, Alchemical lambda-HREX & Umbrella REUS)
 
 USAGE:
-  dynamol remd --gro <in.gro> --top <in.top> --mode tremd|hrex|reus [OPTIONS]
+  dynamol remd --gro <in.gro> --top <in.top> --mode tremd|hrex|reus|rest2 [OPTIONS]
 
 MODES:
   --mode tremd --temps t0,t1,...               Temperature REMD (exact sqrt(T_new/T_old) velocity scaling)
+  --mode rest2 --solute-group <spec> --temps t0,t1,...  Replica Exchange with Solute Tempering (REST2)
   --mode hrex --lambdas l0,l1,...              Alchemical lambda-HREX (exports u_nk.json/csv for `dynamol mbar`)
   --mode reus --umbrella-centers z0,z1,...     Replica Exchange Umbrella Sampling (exports pmf_win_*.csv -> `dynamol wham`)
 
@@ -820,7 +1065,8 @@ COMMON OPTIONS:
   --no-spme                            Disable SPME electrostatics
   --constraints none|h-bonds|all-bonds Constraint mode (default: none)
   --device cpu|cuda                    Execution backend (default: cpu)
-  --fast                               Enable CUDA mixed-precision 8x8 cluster + Graph backend (T-REMD / REUS)
+  --fast                               Enable CUDA mixed-precision 8x8 cluster + Graph backend (T-REMD / REUS / HREX / REST2)
+  --solute-group <spec>                Solute atom range/list or template name for --mode rest2
   --nstcouple <N>                      Thermostat coupling & Graph burst stride for --fast (default: 1)
   --seed <u64>                         Master RNG seed (default: 42)
   --umbrella-centers <z0,z1,...>       Umbrella window centers in nm for --mode reus
@@ -891,6 +1137,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut umbrella_k = 1000.0f64;
     let mut umbrella_group: Option<String> = None;
     let mut umbrella_ref: Option<String> = None;
+    let mut solute_group: Option<String> = None;
     let mut steps_opt: Option<u64> = None;
     let mut exchange_every = 50u64;
     let mut dt_opt: Option<f64> = None;
@@ -932,7 +1179,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     "tremd" | "t-remd" | "temp" => RemdMode::Tremd,
                     "hrex" | "lambda-hrex" | "fep-remd" => RemdMode::Hrex,
                     "reus" | "umbrella" | "us-remd" => RemdMode::Reus,
-                    _ => return Err(format!("unknown --mode '{m}' (expected tremd|hrex|reus)")),
+                    "rest2" | "rest" => RemdMode::Rest2,
+                    _ => return Err(format!("unknown --mode '{m}' (expected tremd|hrex|reus|rest2)")),
                 });
             }
             "--temps" => temps_spec = Some(next_val(&mut i, "--temps")?),
@@ -948,6 +1196,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--umbrella-group" => umbrella_group = Some(next_val(&mut i, "--umbrella-group")?),
             "--umbrella-ref" => umbrella_ref = Some(next_val(&mut i, "--umbrella-ref")?),
+            "--solute-group" => solute_group = Some(next_val(&mut i, "--solute-group")?),
             "--alchemical-atoms" => {
                 alchemical_atoms_spec = Some(next_val(&mut i, "--alchemical-atoms")?)
             }
@@ -1071,12 +1320,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let gro_path = gro_path.ok_or("missing required --gro <file.gro>")?;
     let top_path = top_path.ok_or("missing required --top <file.top>")?;
-    let mode = mode.ok_or("missing required --mode tremd|hrex|reus")?;
+    let mode = mode.ok_or("missing required --mode tremd|hrex|reus|rest2")?;
     if exchange_every == 0 {
         return Err("--exchange-every must be > 0".into());
-    }
-    if fast_mode && mode == RemdMode::Hrex {
-        return Err("--mode hrex does not support --fast (alchemical kernels require f64)".into());
     }
 
     let mut p = CommonSimParams::default();
@@ -1130,9 +1376,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     struct RemdLadder {
         temps: Vec<f64>,
+        effective_temps: Vec<f64>,
         lambdas_vdw: Vec<f64>,
         lambdas_coul: Vec<f64>,
         perturbed_atoms: Option<Vec<bool>>,
+        solute_mask: Option<Vec<bool>>,
         umbrella_centers: Vec<f64>,
         base_umbrella: Option<UmbrellaRestraint>,
     }
@@ -1140,9 +1388,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // Build ladder of states
     let RemdLadder {
         temps,
+        effective_temps,
         lambdas_vdw,
         lambdas_coul,
         perturbed_atoms,
+        solute_mask,
         umbrella_centers,
         base_umbrella,
     } = match mode {
@@ -1160,10 +1410,50 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             let k = ts.len();
             RemdLadder {
+                effective_temps: ts.clone(),
                 temps: ts,
                 lambdas_vdw: vec![0.0; k],
                 lambdas_coul: vec![0.0; k],
                 perturbed_atoms: None,
+                solute_mask: None,
+                umbrella_centers: Vec::new(),
+                base_umbrella: None,
+            }
+        }
+        RemdMode::Rest2 => {
+            let ts = parse_f64_list(
+                temps_spec
+                    .as_deref()
+                    .ok_or("--mode rest2 requires --temps t0,t1,...")?,
+                "--temps",
+            )?;
+            for &t in &ts {
+                if !(t.is_finite() && t > 0.0) {
+                    return Err(format!("all temperatures in --temps must be > 0 (got {t})"));
+                }
+            }
+            let sg_spec = solute_group
+                .as_deref()
+                .ok_or("--mode rest2 requires --solute-group <spec>")?;
+            let (sol_idx, _) =
+                resolve_mass_group(&model, &base_topo.masses, Some(sg_spec), false)?;
+            if sol_idx.is_empty() {
+                return Err(format!("REST2 --solute-group '{sg_spec}' matched 0 atoms"));
+            }
+            let mut smask = vec![false; model.gro.atoms.len()];
+            for idx in sol_idx {
+                smask[idx] = true;
+            }
+            let t0 = ts[0];
+            let k = ts.len();
+            let lams: Vec<f64> = ts.iter().map(|&tm| t0 / tm).collect();
+            RemdLadder {
+                temps: vec![t0; k],
+                effective_temps: ts,
+                lambdas_vdw: lams.clone(),
+                lambdas_coul: lams,
+                perturbed_atoms: None,
+                solute_mask: Some(smask),
                 umbrella_centers: Vec::new(),
                 base_umbrella: None,
             }
@@ -1226,9 +1516,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             RemdLadder {
                 temps: vec![t_ref; k],
+                effective_temps: vec![t_ref; k],
                 lambdas_vdw: l_vdw,
                 lambdas_coul: l_coul,
                 perturbed_atoms: Some(mask),
+                solute_mask: None,
                 umbrella_centers: Vec::new(),
                 base_umbrella: None,
             }
@@ -1273,9 +1565,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let k = centers.len();
             RemdLadder {
                 temps: vec![t_ref; k],
+                effective_temps: vec![t_ref; k],
                 lambdas_vdw: vec![0.0; k],
                 lambdas_coul: vec![0.0; k],
                 perturbed_atoms: None,
+                solute_mask: None,
                 umbrella_centers: centers,
                 base_umbrella: Some(umb),
             }
@@ -1320,7 +1614,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut state_topos: Vec<FullTopology> = Vec::with_capacity(k_states);
     let mut state_cfgs: Vec<RunConfig> = Vec::with_capacity(k_states);
     for s in 0..k_states {
-        let mut t = base_topo.clone();
+        let mut t = if mode == RemdMode::Rest2 {
+            scale_topology_rest2(&base_topo, solute_mask.as_ref().unwrap(), lambdas_vdw[s])
+        } else {
+            base_topo.clone()
+        };
         if let Some(ref umb) = base_umbrella {
             let mut u = umb.clone();
             u.z0_nm = umbrella_centers[s];
@@ -1826,6 +2124,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             cur_cv[rep_b],
                             replicas[rep_a].cell.diagonal[2],
                         ),
+                        RemdMode::Rest2 => {
+                            let u_j_xa = eval_cpu_total_potential(
+                                replicas[rep_a].cell,
+                                &replicas[rep_a].positions,
+                                &state_topos[st_j],
+                                &state_cfgs[st_j],
+                            )?;
+                            let u_i_xb = eval_cpu_total_potential(
+                                replicas[rep_b].cell,
+                                &replicas[rep_b].positions,
+                                &state_topos[st_i],
+                                &state_cfgs[st_i],
+                            )?;
+                            metropolis_hrex_delta(
+                                temps[0],
+                                cur_u[rep_a],
+                                u_j_xa,
+                                u_i_xb,
+                                cur_u[rep_b],
+                            )
+                        }
                     };
 
                     let accept = delta <= 0.0 || exchange_rng.uniform_open0() < (-delta).exp();
@@ -1909,6 +2228,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             #[cfg(feature = "cuda")]
             {
+                let rest2_payloads: Vec<Rest2GpuPayload> = if mode == RemdMode::Rest2 {
+                    state_topos.iter().map(build_cuda_rest2_payload).collect()
+                } else {
+                    Vec::new()
+                };
                 let ndof = {
                     let n_real = base_topo.masses.iter().filter(|&&m| m > 0.0).count();
                     let n_con = base_topo.active_constraints(!base_topo.constraints.is_empty()).len()
@@ -2172,6 +2496,45 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 cur_cv[rep_b],
                                 replicas[rep_a].cell.diagonal[2],
                             ),
+                            RemdMode::Rest2 => {
+                                let pj = &rest2_payloads[st_j];
+                                replicas[rep_a].eng.set_rest2_params(
+                                    &pj.charges, &pj.pair_c6, &pj.pair_c12,
+                                    &pj.bonds, &pj.angles, &pj.ub_angles,
+                                    &pj.dihs, &pj.rb_dihs, &pj.harm_imps, &pj.pairs_14,
+                                )?;
+                                last_cuda_state[rep_a] = st_j;
+                                let cell_a = replicas[rep_a].cell;
+                                let u_j_xa = eval_cuda_total_potential(
+                                    &mut replicas[rep_a].eng,
+                                    &state_topos[st_j],
+                                    &state_cfgs[st_j],
+                                    p.dt_ps,
+                                    cell_a,
+                                )?;
+                                let pi = &rest2_payloads[st_i];
+                                replicas[rep_b].eng.set_rest2_params(
+                                    &pi.charges, &pi.pair_c6, &pi.pair_c12,
+                                    &pi.bonds, &pi.angles, &pi.ub_angles,
+                                    &pi.dihs, &pi.rb_dihs, &pi.harm_imps, &pi.pairs_14,
+                                )?;
+                                last_cuda_state[rep_b] = st_i;
+                                let cell_b = replicas[rep_b].cell;
+                                let u_i_xb = eval_cuda_total_potential(
+                                    &mut replicas[rep_b].eng,
+                                    &state_topos[st_i],
+                                    &state_cfgs[st_i],
+                                    p.dt_ps,
+                                    cell_b,
+                                )?;
+                                metropolis_hrex_delta(
+                                    temps[0],
+                                    cur_u[rep_a],
+                                    u_j_xa,
+                                    u_i_xb,
+                                    cur_u[rep_b],
+                                )
+                            }
                         };
 
                         let accept = delta <= 0.0 || exchange_rng.uniform_open0() < (-delta).exp();
@@ -2198,7 +2561,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         }
                         st_i += 2;
                     }
-                    // Synchronize each GPU replica to its post-exchange alchemical state once
+                    // Synchronize each GPU replica to its post-exchange alchemical / REST2 state once
                     if mode == RemdMode::Hrex {
                         for r in 0..k_states {
                             let target_s = state_of_replica[r];
@@ -2215,6 +2578,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                     alc.sc_coul,
                                     alc.couple_intramol,
                                 )?;
+                            }
+                        }
+                    } else if mode == RemdMode::Rest2 {
+                        for r in 0..k_states {
+                            let target_s = state_of_replica[r];
+                            if last_cuda_state[r] != target_s {
+                                let pt = &rest2_payloads[target_s];
+                                replicas[r].eng.set_rest2_params(
+                                    &pt.charges, &pt.pair_c6, &pt.pair_c12,
+                                    &pt.bonds, &pt.angles, &pt.ub_angles,
+                                    &pt.dihs, &pt.rb_dihs, &pt.harm_imps, &pt.pairs_14,
+                                )?;
+                                last_cuda_state[r] = target_s;
                             }
                         }
                     }
@@ -2485,6 +2861,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "n_rounds": n_rounds,
         "completed_rounds": completed_rounds,
         "temps_k": temps,
+        "effective_temps_k": effective_temps,
         "lambdas_vdw": lambdas_vdw,
         "lambdas_coul": lambdas_coul,
         "umbrella_centers": umbrella_centers,

@@ -2,7 +2,7 @@
 //! Supports both golden `f64` mode (`CUFFT_Z2Z`) and fast mixed `f32`/`f64` mode
 //! (cached device-side Verlet neighbor list + `CUFFT_C2C` + GPU LINCS + V-rescale/C-rescale).
 
-use crate::m3::{AngleGpu, BondGpu, DihedralGpu};
+pub use crate::m3::{AngleGpu, BondGpu, DihedralGpu};
 use dynamol_core::{Cell, Vec3};
 use std::ffi::c_void;
 
@@ -375,6 +375,13 @@ unsafe extern "C" {
         h_pos_out: *mut f64,
         h_cell6_out: *mut f64,
     ) -> i32;
+    fn dynamol_cuda_resident_gather_pme_potential(
+        ptr: *mut c_void,
+        h_subset_idx: *const i32,
+        n_subset: i32,
+        h_phi_out: *mut f64,
+        h_efield_out: *mut f64,
+    ) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn dynamol_cuda_resident_gather_env_atoms(
         ptr: *mut c_void,
@@ -388,6 +395,13 @@ unsafe extern "C" {
         h_env_pos_out: *mut f64,
         h_env_q_out: *mut f64,
         out_cap: i32,
+    ) -> i32;
+    fn dynamol_cuda_resident_read_gathered_env(
+        ptr: *mut c_void,
+        n_env: i32,
+        h_env_idx_out: *mut i32,
+        h_env_pos_out: *mut f64,
+        h_env_q_out: *mut f64,
     ) -> i32;
     fn dynamol_cuda_resident_add_subset_forces(
         ptr: *mut c_void,
@@ -421,6 +435,28 @@ unsafe extern "C" {
         sc_sigma: f64,
         sc_coul: i32,
         couple_intramol: i32,
+    ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn dynamol_cuda_resident_set_rest2_params(
+        ptr: *mut c_void,
+        h_q: *const f64,
+        n_atoms: i32,
+        h_pair_c6: *const f64,
+        h_pair_c12: *const f64,
+        h_bonds: *const BondGpu,
+        n_bonds: i32,
+        h_angles: *const AngleGpu,
+        n_angles: i32,
+        h_ub_angles: *const UbAngleGpu,
+        n_ub_angles: i32,
+        h_dihs: *const DihedralGpu,
+        n_dihs: i32,
+        h_rb_dihs: *const RbDihedralGpu,
+        n_rb_dihs: i32,
+        h_harm_imps: *const HarmonicImproperGpu,
+        n_harm_imps: i32,
+        h_pairs: *const Pair14Gpu,
+        n_pairs: i32,
     ) -> i32;
 
     fn dynamol_cuda_resident_set_pair_matrix(
@@ -1575,6 +1611,47 @@ impl ResidentGpuEngine {
         Ok((cell, pos))
     }
 
+    /// Gather long-range SPME reciprocal potential `phi_MM` (kJ/(mol*e)) and electric field
+    /// `E_MM` (kJ/(mol*nm*e)) at each ML/MM subset atom position from the resident SPME grid.
+    pub fn gather_pme_potential(
+        &self,
+        subset: &[usize],
+    ) -> Result<(Vec<f64>, Vec<Vec3>), String> {
+        let n = subset.len();
+        if n == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut idx_i32 = Vec::with_capacity(n);
+        for &i in subset {
+            if i >= self.n_atoms {
+                return Err(format!(
+                    "gather_pme_potential atom index {i} out of 0..{}",
+                    self.n_atoms
+                ));
+            }
+            let ii = i32::try_from(i).map_err(|_| "subset index exceeds i32::MAX".to_string())?;
+            idx_i32.push(ii);
+        }
+        let mut phi = vec![0.0f64; n];
+        let mut ef_flat = vec![0.0f64; 3 * n];
+        let st = unsafe {
+            dynamol_cuda_resident_gather_pme_potential(
+                self.ptr,
+                idx_i32.as_ptr(),
+                n as i32,
+                phi.as_mut_ptr(),
+                ef_flat.as_mut_ptr(),
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA gather_pme_potential failed with status {st}"));
+        }
+        let efield: Vec<Vec3> = (0..n)
+            .map(|k| [ef_flat[3 * k], ef_flat[3 * k + 1], ef_flat[3 * k + 2]])
+            .collect();
+        Ok((phi, efield))
+    }
+
     /// Gather ML/MM subset coordinates AND GPU-screened non-subset MM environment atoms within
     /// `env_cutoff_nm` under exact MIC PBC, with ZERO full-box D2H position/velocity copy.
     #[allow(clippy::type_complexity)]
@@ -1641,22 +1718,16 @@ impl ResidentGpuEngine {
             self.env_pos_scratch.resize(3 * cap, 0.0);
             self.env_q_scratch.resize(cap, 0.0);
             let st2 = unsafe {
-                dynamol_cuda_resident_gather_env_atoms(
+                dynamol_cuda_resident_read_gathered_env(
                     self.ptr,
-                    idx_i32.as_ptr(),
-                    n_sub as i32,
-                    env_cutoff_nm,
-                    sub_flat.as_mut_ptr(),
-                    c6.as_mut_ptr(),
-                    &mut n_env_i32,
+                    cap as i32,
                     self.env_idx_scratch.as_mut_ptr(),
                     self.env_pos_scratch.as_mut_ptr(),
                     self.env_q_scratch.as_mut_ptr(),
-                    cap as i32,
                 )
             };
             if st2 != 0 {
-                return Err(format!("CUDA gather_env_atoms retry failed with status {st2}"));
+                return Err(format!("CUDA read_gathered_env failed with status {st2}"));
             }
         }
         let final_n = (n_env_i32.max(0) as usize).min(cap);
@@ -1821,6 +1892,52 @@ impl ResidentGpuEngine {
         }
         if st != 0 {
             return Err(format!("CUDA set_alchemical failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_rest2_params(
+        &mut self,
+        charges: &[f64],
+        pair_c6: &[f64],
+        pair_c12: &[f64],
+        bonds: &[BondGpu],
+        angles: &[AngleGpu],
+        ub_angles: &[UbAngleGpu],
+        dihs: &[DihedralGpu],
+        rb_dihs: &[RbDihedralGpu],
+        harm_imps: &[HarmonicImproperGpu],
+        pairs_14: &[Pair14Gpu],
+    ) -> Result<(), String> {
+        if charges.len() != self.n_atoms {
+            return Err("set_rest2_params charge length mismatch".into());
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_rest2_params(
+                self.ptr,
+                charges.as_ptr(),
+                self.n_atoms as i32,
+                pair_c6.as_ptr(),
+                pair_c12.as_ptr(),
+                if bonds.is_empty() { std::ptr::null() } else { bonds.as_ptr() },
+                bonds.len() as i32,
+                if angles.is_empty() { std::ptr::null() } else { angles.as_ptr() },
+                angles.len() as i32,
+                if ub_angles.is_empty() { std::ptr::null() } else { ub_angles.as_ptr() },
+                ub_angles.len() as i32,
+                if dihs.is_empty() { std::ptr::null() } else { dihs.as_ptr() },
+                dihs.len() as i32,
+                if rb_dihs.is_empty() { std::ptr::null() } else { rb_dihs.as_ptr() },
+                rb_dihs.len() as i32,
+                if harm_imps.is_empty() { std::ptr::null() } else { harm_imps.as_ptr() },
+                harm_imps.len() as i32,
+                if pairs_14.is_empty() { std::ptr::null() } else { pairs_14.as_ptr() },
+                pairs_14.len() as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_rest2_params failed with status {st}"));
         }
         Ok(())
     }

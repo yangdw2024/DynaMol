@@ -873,6 +873,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut external_force_shm: Option<PathBuf> = None;
     let mut external_force_config: Option<String> = None;
     let mut external_force_atoms: Option<String> = None;
+    let mut external_force_pme = false;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
     let mut p = CommonSimParams::default();
@@ -940,6 +941,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--external-force-shm" => { external_force_shm = Some(PathBuf::from(next(i)?)); i += 2; }
             "--external-force-config" => { external_force_config = Some(next(i)?.to_string()); i += 2; }
             "--external-force-atoms" => { external_force_atoms = Some(next(i)?.to_string()); i += 2; }
+            "--external-force-pme" => { external_force_pme = true; i += 1; }
             "--umbrella" => {
                 let parts: Vec<&str> = next(i)?.split(',').collect();
                 if parts.len() < 2 {
@@ -1129,7 +1131,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         };
         p.spme_grid = [to_grid(diag[0]), to_grid(diag[1]), to_grid(z_ext)];
     }
-    let positions: Vec<[f64; 3]> = model.gro.atoms.iter().map(|a| a.position).collect();
+    let mut positions: Vec<[f64; 3]> = model.gro.atoms.iter().map(|a| a.position).collect();
     let ref_positions: Vec<[f64; 3]> = if let Some(ref rg) = ref_gro {
         let rgro = dynamol_io::gro::read_gro(rg)?;
         if rgro.atoms.len() != model.gro.atoms.len() {
@@ -1441,13 +1443,18 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(prov)));
         }
     }
-    let velocities: Vec<[f64; 3]> = model
+    let mut velocities: Vec<[f64; 3]> = model
         .gro
         .atoms
         .iter()
         .map(|a| a.velocity.unwrap_or([0.0; 3]))
         .collect();
     let mut p_init = [0.0f64; 3];
+    if external_force_pme && !topo.external_forces.iter().any(|h| h.0.pme_enabled()) {
+        return Err(
+            "--external-force-pme requires an SHM v3 ML/MM server (enable_pme=True)".into(),
+        );
+    }
     for (v, &m) in velocities.iter().zip(&topo.masses) {
         if m > 0.0 {
             p_init[0] += m * v[0];
@@ -1545,6 +1552,74 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+
+    if let Some(ref cpt) = resume_cpt
+        && (cpt.topology_version > 0
+            || (!cpt.surviving_mol_ids.is_empty() && cpt.positions.len() != positions.len()))
+    {
+        if cpt.surviving_mol_ids.is_empty() {
+            return Err(format!(
+                "checkpoint was saved after evaporation (topology_version={}, {} atoms vs {} in --gro), but lacks surviving_mol_ids metadata; resume with the evaporated --gro-out/--top-out files",
+                cpt.topology_version,
+                cpt.positions.len(),
+                positions.len()
+            ));
+        }
+        if !cpt.segment_counts.is_empty() && cpt.segment_counts.len() != model.top.blocks.len() {
+            return Err(format!(
+                "evaporated checkpoint segment_counts length ({}) != --top [molecules] block count ({})",
+                cpt.segment_counts.len(),
+                model.top.blocks.len()
+            ));
+        }
+        let surviving_set: HashSet<u64> = cpt.surviving_mol_ids.iter().copied().collect();
+        let mut off = 0usize;
+        let mut mid = 1u64;
+        let mut kept_indices = Vec::with_capacity(cpt.positions.len());
+        let mut kept_mols = Vec::with_capacity(cpt.surviving_mol_ids.len());
+        for (seg_idx, block) in model.top.blocks.iter().enumerate() {
+            let n_m = model.top.templates[&block.name].atoms.len();
+            for _ in 0..block.count {
+                if surviving_set.contains(&mid) {
+                    let ids: Vec<u64> = (off..(off + n_m)).map(|x| x as u64).collect();
+                    kept_indices.extend(off..(off + n_m));
+                    kept_mols.push(MoleculeInstance {
+                        mol_id: mid,
+                        template_name: block.name.clone(),
+                        segment_index: seg_idx,
+                        stable_atom_ids: ids,
+                    });
+                }
+                mid += 1;
+                off += n_m;
+            }
+        }
+        if kept_indices.len() != cpt.positions.len() {
+            return Err(format!(
+                "evaporated checkpoint surviving_mol_ids resolved to {} atoms, but checkpoint has {} atoms (verify --top matches original system)",
+                kept_indices.len(),
+                cpt.positions.len()
+            ));
+        }
+        topo = topo.rebuild_from_kept_indices(&kept_indices);
+        positions = cpt.positions.clone();
+        velocities = cpt.velocities.clone();
+        if evap_z.is_some() {
+            let mut ds = DynamicSystemState::new(
+                kept_mols,
+                positions.clone(),
+                velocities.clone(),
+                topo.masses.clone(),
+                topo.charges.clone(),
+                model.top.blocks.len(),
+            )?;
+            ds.topology_version = cpt.topology_version;
+            if !cpt.segment_counts.is_empty() {
+                ds.segment_counts = cpt.segment_counts.clone();
+            }
+            dyn_state_opt = Some(ds);
+        }
+    }
     let evap_set: HashSet<String> = if evap_templates.is_empty() {
         HashSet::from([String::from("CF")])
     } else {
@@ -3025,8 +3100,7 @@ fn run_md_cuda(
     traj_sink: Option<(&Path, bool)>,
     collect_frames: bool,
 ) -> Result<(RunSummary, GpuRunStats), String> {
-    let effective_fast =
-        fast_mode && topo.alchemical.is_none() && topo.external_forces.is_empty();
+    let effective_fast = fast_mode && topo.alchemical.is_none();
     let fast_mode = effective_fast;
     let mut step_offset = 0u64;
     let mut time_ps = 0.0f64;
@@ -3121,20 +3195,40 @@ fn run_md_cuda(
                     let subset = hook.0.subset_atoms();
                     let mut sub_f = vec![[0.0; 3]; subset.len()];
                     let mut sub_v = [[0.0; 3]; 3];
+                    let pme_pair = if hook.0.pme_enabled() {
+                        Some(eng.gather_pme_potential(subset)?)
+                    } else {
+                        None
+                    };
                     if let Some(rc_env) = hook.0.env_cutoff_nm() {
                         let (cur_cell, sub_pos, env_idx, env_pos, env_q) =
                             eng.gather_env_atoms(subset, rc_env)?;
                         let mut env_f = vec![[0.0; 3]; env_idx.len()];
-                        let _ = hook.0.evaluate_with_env(
-                            cur_cell,
-                            &sub_pos,
-                            &env_idx,
-                            &env_pos,
-                            &env_q,
-                            &mut sub_f,
-                            &mut env_f,
-                            &mut sub_v,
-                        )?;
+                        let _ = if let Some((ref phi, ref ef)) = pme_pair {
+                            hook.0.evaluate_with_env_pme(
+                                cur_cell,
+                                &sub_pos,
+                                &env_idx,
+                                &env_pos,
+                                &env_q,
+                                phi,
+                                ef,
+                                &mut sub_f,
+                                &mut env_f,
+                                &mut sub_v,
+                            )?
+                        } else {
+                            hook.0.evaluate_with_env(
+                                cur_cell,
+                                &sub_pos,
+                                &env_idx,
+                                &env_pos,
+                                &env_q,
+                                &mut sub_f,
+                                &mut env_f,
+                                &mut sub_v,
+                            )?
+                        };
                         let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
                         all_idx.extend_from_slice(subset);
                         all_idx.extend_from_slice(&env_idx);
@@ -3144,7 +3238,22 @@ fn run_md_cuda(
                         eng.add_subset_forces(&all_idx, &all_f, sub_v)?;
                     } else {
                         let (sub_cell, sub_pos) = eng.gather_subset_pos(subset)?;
-                        let _ = hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+                        let _ = if let Some((ref phi, ref ef)) = pme_pair {
+                            hook.0.evaluate_with_env_pme(
+                                sub_cell,
+                                &sub_pos,
+                                &[],
+                                &[],
+                                &[],
+                                phi,
+                                ef,
+                                &mut sub_f,
+                                &mut [],
+                                &mut sub_v,
+                            )?
+                        } else {
+                            hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)?
+                        };
                         eng.add_subset_forces(subset, &sub_f, sub_v)?;
                     }
                 }
@@ -3203,6 +3312,11 @@ fn run_md_cuda(
             let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| positions[idx]).collect();
             let mut sub_f = vec![[0.0; 3]; subset.len()];
             let mut sub_v = [[0.0; 3]; 3];
+            let pme_pair = if hook.0.pme_enabled() {
+                Some(eng.gather_pme_potential(subset)?)
+            } else {
+                None
+            };
             if let Some(rc_env) = hook.0.env_cutoff_nm() {
                 let (env_idx, env_pos, env_q) = select_env_atoms(
                     cell,
@@ -3212,16 +3326,31 @@ fn run_md_cuda(
                     rc_env,
                 );
                 let mut env_f = vec![[0.0; 3]; env_idx.len()];
-                ext_e0 += hook.0.evaluate_with_env(
-                    cell,
-                    &sub_pos,
-                    &env_idx,
-                    &env_pos,
-                    &env_q,
-                    &mut sub_f,
-                    &mut env_f,
-                    &mut sub_v,
-                )?;
+                ext_e0 += if let Some((ref phi, ref ef)) = pme_pair {
+                    hook.0.evaluate_with_env_pme(
+                        cell,
+                        &sub_pos,
+                        &env_idx,
+                        &env_pos,
+                        &env_q,
+                        phi,
+                        ef,
+                        &mut sub_f,
+                        &mut env_f,
+                        &mut sub_v,
+                    )?
+                } else {
+                    hook.0.evaluate_with_env(
+                        cell,
+                        &sub_pos,
+                        &env_idx,
+                        &env_pos,
+                        &env_q,
+                        &mut sub_f,
+                        &mut env_f,
+                        &mut sub_v,
+                    )?
+                };
                 if read_initial_forces {
                     for (&gidx, ef) in env_idx.iter().zip(&env_f) {
                         if let Some(dst) = initial_forces.get_mut(gidx) {
@@ -3232,7 +3361,22 @@ fn run_md_cuda(
                     }
                 }
             } else {
-                ext_e0 += hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+                ext_e0 += if let Some((ref phi, ref ef)) = pme_pair {
+                    hook.0.evaluate_with_env_pme(
+                        cell,
+                        &sub_pos,
+                        &[],
+                        &[],
+                        &[],
+                        phi,
+                        ef,
+                        &mut sub_f,
+                        &mut [],
+                        &mut sub_v,
+                    )?
+                } else {
+                    hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?
+                };
             }
             for a in 0..3 {
                 for b in 0..3 {
@@ -3370,7 +3514,11 @@ fn run_md_cuda(
     let mut next_io_slot = 0usize;
     let mut pending_io: Option<(usize, u64, f64, u64, usize)> = None;
 
-    let burst_stride = if fast_mode { nstcouple.max(1) as u64 } else { 1 };
+    let burst_stride = if fast_mode && active_topo.external_forces.is_empty() {
+        nstcouple.max(1) as u64
+    } else {
+        1
+    };
     let mut s = 1u64;
     let mut loop_err: Option<String> = None;
     while s <= cfg.steps {
@@ -3430,20 +3578,47 @@ fn run_md_cuda(
                 let subset = hook.0.subset_atoms();
                 let mut sub_f = vec![[0.0; 3]; subset.len()];
                 let mut sub_v = [[0.0; 3]; 3];
+                let pme_pair = if hook.0.pme_enabled() {
+                    match eng.gather_pme_potential(subset) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            ext_err = Some(e);
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
                 if let Some(rc_env) = hook.0.env_cutoff_nm() {
                     match eng.gather_env_atoms(subset, rc_env) {
                         Ok((cur_cell, sub_pos, env_idx, env_pos, env_q)) => {
                             let mut env_f = vec![[0.0; 3]; env_idx.len()];
-                            match hook.0.evaluate_with_env(
-                                cur_cell,
-                                &sub_pos,
-                                &env_idx,
-                                &env_pos,
-                                &env_q,
-                                &mut sub_f,
-                                &mut env_f,
-                                &mut sub_v,
-                            ) {
+                            let res = if let Some((ref phi, ref ef)) = pme_pair {
+                                hook.0.evaluate_with_env_pme(
+                                    cur_cell,
+                                    &sub_pos,
+                                    &env_idx,
+                                    &env_pos,
+                                    &env_q,
+                                    phi,
+                                    ef,
+                                    &mut sub_f,
+                                    &mut env_f,
+                                    &mut sub_v,
+                                )
+                            } else {
+                                hook.0.evaluate_with_env(
+                                    cur_cell,
+                                    &sub_pos,
+                                    &env_idx,
+                                    &env_pos,
+                                    &env_q,
+                                    &mut sub_f,
+                                    &mut env_f,
+                                    &mut sub_v,
+                                )
+                            };
+                            match res {
                                 Ok(e_ext) => {
                                     ext_energy_step += e_ext;
                                     let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
@@ -3471,7 +3646,23 @@ fn run_md_cuda(
                 } else {
                     match eng.gather_subset_pos(subset) {
                         Ok((sub_cell, sub_pos)) => {
-                            match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
+                            let res = if let Some((ref phi, ref ef)) = pme_pair {
+                                hook.0.evaluate_with_env_pme(
+                                    sub_cell,
+                                    &sub_pos,
+                                    &[],
+                                    &[],
+                                    &[],
+                                    phi,
+                                    ef,
+                                    &mut sub_f,
+                                    &mut [],
+                                    &mut sub_v,
+                                )
+                            } else {
+                                hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)
+                            };
+                            match res {
                                 Ok(e_ext) => {
                                     ext_energy_step += e_ext;
                                     if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
@@ -3840,8 +4031,19 @@ fn run_md_cuda(
         aw.finish()?;
     }
     if let Some(path) = checkpoint_out {
+        let (schema_version, topology_version, segment_counts, surviving_mol_ids) =
+            if let Some((ds, _, _)) = evaporation.as_ref() {
+                (
+                    2,
+                    ds.topology_version,
+                    ds.segment_counts.clone(),
+                    ds.active_molecules.iter().map(|m| m.mol_id).collect(),
+                )
+            } else {
+                (1, 0, Vec::new(), Vec::new())
+            };
         let cpt = Checkpoint {
-            schema_version: 1,
+            schema_version,
             step: final_step,
             time_ps,
             cell: final_cell,
@@ -3849,6 +4051,9 @@ fn run_md_cuda(
             velocities: final_velocities.clone(),
             rng,
             bath_energy_kj,
+            topology_version,
+            segment_counts,
+            surviving_mol_ids,
         };
         cpt.save_atomic(path)?;
     }

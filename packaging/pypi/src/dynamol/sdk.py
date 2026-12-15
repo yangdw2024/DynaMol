@@ -38,6 +38,7 @@ class ExternalForceSpec:
     shm_path: str | Path | None = None  # Shared-memory path for MLMMForceServer
     config: str | None = None
     abi_version: int = EXTERNAL_FORCE_ABI_VERSION
+    pme: bool = False
 
     def to_cli_args(self) -> list[str]:
         args: list[str] = []
@@ -51,6 +52,8 @@ class ExternalForceSpec:
             args.extend(["--external-force-config", self.config])
         if self.atoms:
             args.extend(["--external-force-atoms", ",".join(str(a) for a in self.atoms)])
+        if self.pme:
+            args.append("--external-force-pme")
         return args
 
 
@@ -318,6 +321,10 @@ class DynaMolEngine:
         polarizable: bool = False,
         dynamic_coulomb: bool = False,
         dynamic_disorder: bool = False,
+        vib_spectrum: bool = False,
+        tlt_kpm_threshold: int | None = None,
+        tlt_kpm_order: int | None = None,
+        tlt_kpm_vectors: int | None = None,
         coupling_json: str | Path | None = None,
         csv_dir: str | Path | None = None,
         extra_args: Sequence[str] | None = None,
@@ -346,6 +353,14 @@ class DynaMolEngine:
             extra.append("--dynamic-coulomb")
         if dynamic_disorder:
             extra.append("--dynamic-disorder")
+        if vib_spectrum:
+            extra.append("--vib-spectrum")
+        if tlt_kpm_threshold is not None:
+            extra.extend(["--tlt-kpm-threshold", str(int(tlt_kpm_threshold))])
+        if tlt_kpm_order is not None:
+            extra.extend(["--tlt-kpm-order", str(int(tlt_kpm_order))])
+        if tlt_kpm_vectors is not None:
+            extra.extend(["--tlt-kpm-vectors", str(int(tlt_kpm_vectors))])
         if coupling_json is not None:
             extra.extend(["--coupling-json", str(coupling_json)])
         if extra_args:
@@ -785,6 +800,7 @@ class DynaMolEngine:
         umbrella_k: float | None = None,
         umbrella_group: str | None = None,
         umbrella_ref: str | None = None,
+        solute_group: str | None = None,
         seed: int = 42,
         out_dir: str | Path | None = None,
         unk_out: str | Path | None = None,
@@ -868,6 +884,8 @@ class DynaMolEngine:
             args += ["--umbrella-group", umbrella_group]
         if umbrella_ref is not None:
             args += ["--umbrella-ref", umbrella_ref]
+        if solute_group is not None:
+            args += ["--solute-group", solute_group]
         if out_dir is not None:
             args += ["--out-dir", str(Path(out_dir).resolve())]
         if unk_out is not None:

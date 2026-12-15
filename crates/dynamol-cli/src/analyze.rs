@@ -13,7 +13,7 @@
 
 use crate::morphology::{
     ExternalCouplingTable, FrameMorphologyOut, MorphologyConfig, compute_frame_morphology,
-    summarize_and_write_morphology,
+    summarize_and_write_morphology_with_config,
 };
 use dynamol_core::Cell;
 use dynamol_cpu::spme::{SpmeParams, erfc_f64};
@@ -1388,6 +1388,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.transport = true;
                 i += 1;
             }
+            "--vib-spectrum" => {
+                morph_cfg.vib_spectrum = true;
+                morph_cfg.dynamic_disorder = true;
+                morph_cfg.enabled = true;
+                morph_cfg.transport = true;
+                i += 1;
+            }
+            "--tlt-kpm-threshold" => {
+                morph_cfg.tlt_kpm_threshold =
+                    next(i)?.parse().map_err(|_| "bad --tlt-kpm-threshold")?;
+                i += 2;
+            }
+            "--tlt-kpm-order" => {
+                morph_cfg.tlt_kpm_order =
+                    next(i)?.parse().map_err(|_| "bad --tlt-kpm-order")?;
+                i += 2;
+            }
+            "--tlt-kpm-vectors" => {
+                morph_cfg.tlt_kpm_vectors =
+                    next(i)?.parse().map_err(|_| "bad --tlt-kpm-vectors")?;
+                i += 2;
+            }
             "--forster-r0" => {
                 morph_cfg.forster_r0_nm = next(i)?.parse().map_err(|_| "bad --forster-r0")?;
                 i += 2;
@@ -2761,7 +2783,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let morph_json = if morph_cfg.enabled {
-        summarize_and_write_morphology(&morph_frames, csv_dir.as_deref())?
+        summarize_and_write_morphology_with_config(&morph_frames, csv_dir.as_deref(), Some(&morph_cfg))?
     } else {
         json!(null)
     };

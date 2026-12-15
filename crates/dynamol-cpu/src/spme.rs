@@ -387,6 +387,22 @@ pub fn evaluate_spme(
     scaled_14: &HashMap<(usize, usize), f64>,
     params: SpmeParams,
 ) -> Result<SpmeOutput, String> {
+    let (out, _, _) =
+        evaluate_spme_with_query(cell, positions, charges, excluded, scaled_14, params, &[])?;
+    Ok(out)
+}
+
+/// Evaluate full 3D SPME electrostatics and optionally sample reciprocal potential `phi_MM`
+/// (`kJ/(mol*e)`) and electric field `E_MM` (`kJ/(mol*nm*e)`) at `query_positions`.
+pub fn evaluate_spme_with_query(
+    cell: Cell,
+    positions: &[Vec3],
+    charges: &[f64],
+    excluded: &HashSet<(usize, usize)>,
+    scaled_14: &HashMap<(usize, usize), f64>,
+    params: SpmeParams,
+    query_positions: &[Vec3],
+) -> Result<(SpmeOutput, Vec<f64>, Vec<Vec3>), String> {
     let n = positions.len();
     if charges.len() != n {
         return Err("charges length does not match positions length".into());
@@ -638,15 +654,68 @@ pub fn evaluate_spme(
         }
     }
 
-    Ok(SpmeOutput {
-        energy_direct,
-        energy_recip,
-        energy_self,
-        energy_excl,
-        energy_coul_14,
-        forces,
-        virial,
-    })
+    // Query potential & electric field interpolation for PME-ML/MM (SHM ABI v3)
+    let mut query_phi = Vec::with_capacity(query_positions.len());
+    let mut query_efield = Vec::with_capacity(query_positions.len());
+    for &pos in query_positions {
+        let s = cell.fractional(pos);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [
+            u[0].floor() as isize,
+            u[1].floor() as isize,
+            u[2].floor() as isize,
+        ];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        let mut phi_val = 0.0;
+        let mut grad_u = [0.0; 3];
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    let phi = q_grid[row + gz].re;
+                    phi_val += mx[ix] * my[iy] * mz[iz] * phi;
+                    grad_u[0] += dmx[ix] * my[iy] * mz[iz] * phi;
+                    grad_u[1] += mx[ix] * dmy[iy] * mz[iz] * phi;
+                    grad_u[2] += mx[ix] * my[iy] * dmz[iz] * phi;
+                }
+            }
+        }
+        let grad_s = [
+            grad_u[0] * (nx as f64),
+            grad_u[1] * (ny as f64),
+            grad_u[2] * (nz as f64),
+        ];
+        let mut ef = [0.0; 3];
+        for a in 0..3 {
+            ef[a] =
+                -(inv_h[0][a] * grad_s[0] + inv_h[1][a] * grad_s[1] + inv_h[2][a] * grad_s[2]);
+        }
+        query_phi.push(phi_val);
+        query_efield.push(ef);
+    }
+
+    Ok((
+        SpmeOutput {
+            energy_direct,
+            energy_recip,
+            energy_self,
+            energy_excl,
+            energy_coul_14,
+            forces,
+            virial,
+        },
+        query_phi,
+        query_efield,
+    ))
 }
 
 pub type SpmeRecipDhdl = (f64, f64, Vec<Vec3>, [[f64; 3]; 3]);

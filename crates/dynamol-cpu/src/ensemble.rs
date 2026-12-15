@@ -378,6 +378,9 @@ pub struct Checkpoint {
     pub velocities: Vec<Vec3>,
     pub rng: RngState,
     pub bath_energy_kj: f64,
+    pub topology_version: u64,
+    pub segment_counts: Vec<usize>,
+    pub surviving_mol_ids: Vec<u64>,
 }
 
 impl Checkpoint {
@@ -411,6 +414,17 @@ impl Checkpoint {
                 v[1].to_bits(),
                 v[2].to_bits(),
             ));
+        }
+        if self.schema_version >= 2
+            || self.topology_version > 0
+            || !self.segment_counts.is_empty()
+            || !self.surviving_mol_ids.is_empty()
+        {
+            out.push_str(&format!("TOPO_VERSION {}\n", self.topology_version));
+            let seg_s: Vec<String> = self.segment_counts.iter().map(|c| c.to_string()).collect();
+            out.push_str(&format!("SEG_COUNTS {}\n", seg_s.join(" ")));
+            let mol_s: Vec<String> = self.surviving_mol_ids.iter().map(|id| id.to_string()).collect();
+            out.push_str(&format!("SURVIVING_MOLS {}\n", mol_s.join(" ")));
         }
         out
     }
@@ -536,6 +550,22 @@ impl Checkpoint {
             positions.push([parse_f64(toks[0])?, parse_f64(toks[1])?, parse_f64(toks[2])?]);
             velocities.push([parse_f64(toks[3])?, parse_f64(toks[4])?, parse_f64(toks[5])?]);
         }
+        let mut topology_version = 0u64;
+        let mut segment_counts = Vec::new();
+        let mut surviving_mol_ids = Vec::new();
+        for line in lines {
+            if let Some(rest) = line.strip_prefix("TOPO_VERSION ") {
+                topology_version = rest.trim().parse().map_err(|_| "bad TOPO_VERSION")?;
+            } else if let Some(rest) = line.strip_prefix("SEG_COUNTS") {
+                for tok in rest.split_whitespace() {
+                    segment_counts.push(tok.parse().map_err(|_| "bad SEG_COUNTS")?);
+                }
+            } else if let Some(rest) = line.strip_prefix("SURVIVING_MOLS") {
+                for tok in rest.split_whitespace() {
+                    surviving_mol_ids.push(tok.parse().map_err(|_| "bad SURVIVING_MOLS")?);
+                }
+            }
+        }
         Ok(Self {
             schema_version,
             step,
@@ -545,6 +575,9 @@ impl Checkpoint {
             velocities,
             rng,
             bath_energy_kj,
+            topology_version,
+            segment_counts,
+            surviving_mol_ids,
         })
     }
 }
@@ -608,6 +641,9 @@ mod tests {
             velocities: vec![[-0.4, 0.8, -0.125]],
             rng: RngState::from_seed(999),
             bath_energy_kj: -42.125,
+            topology_version: 0,
+            segment_counts: Vec::new(),
+            surviving_mol_ids: Vec::new(),
         };
         cpt.save_atomic(&path).unwrap();
         let loaded = Checkpoint::load_verified(&path).unwrap();

@@ -5,6 +5,7 @@
 
 use crate::analyze::{FrameTopology, MolSpan, mic_cell, smallest_eigenvector_3x3};
 use dynamol_core::Cell;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -71,6 +72,10 @@ pub struct MorphologyConfig {
     pub thole_a: f64,
     pub dynamic_coulomb: bool,
     pub dynamic_disorder: bool,
+    pub vib_spectrum: bool,
+    pub tlt_kpm_threshold: usize,
+    pub tlt_kpm_order: usize,
+    pub tlt_kpm_vectors: usize,
     pub eps_r: f64,
     pub elec_cutoff_nm: f64,
     pub forster_r0_nm: f64,
@@ -104,6 +109,10 @@ impl Default for MorphologyConfig {
             thole_a: 0.39,
             dynamic_coulomb: false,
             dynamic_disorder: false,
+            vib_spectrum: false,
+            tlt_kpm_threshold: 1200,
+            tlt_kpm_order: 384,
+            tlt_kpm_vectors: 32,
             eps_r: 3.0,
             elec_cutoff_nm: 1.5,
             forster_r0_nm: 2.5,
@@ -273,6 +282,7 @@ pub struct DynamicDisorderSpeciesSummary {
     pub peierls_reorg_ev: f64,
     pub g_peierls: f64,
     pub tau_vib_ps: f64,
+    pub tau_vib_raw_ps: f64,
     pub tau_vib_clamped: bool,
     pub acf_dt_ps: f64,
     pub acf_lags_ps: Vec<f64>,
@@ -285,6 +295,15 @@ pub struct DynamicDisorderSpeciesSummary {
     pub mean_mu_marcus_iso_cm2_vs: f64,
     pub mean_mu_marcus_z_cm2_vs: f64,
     pub tlt_over_marcus_ratio: f64,
+    pub kpm_used_frames: usize,
+    pub kpm_max_component_size: usize,
+    pub dos_energies_ev: Vec<f64>,
+    pub dos_values: Vec<f64>,
+    pub vib_omega_rad_ps: Vec<f64>,
+    pub vib_wavenumber_cm_inv: Vec<f64>,
+    pub vib_s_j_ev2_ps: Vec<f64>,
+    pub vib_j_peierls_ev: Vec<f64>,
+    pub vib_peak_wavenumber_cm_inv: f64,
     pub frames: Vec<DynamicDisorderFrameResult>,
 }
 
@@ -2815,6 +2834,7 @@ fn symmetric_eigen_exact(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 }
 
 /// Reorthogonalized Lanczos eigensolver for large sparse molecular tight-binding networks (`M > 450`).
+#[allow(dead_code)]
 fn symmetric_eigen_lanczos(n: usize, diag: &[f64], edges: &[TbEdge], max_vecs: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
     let m = n.min(max_vecs.max(16));
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
@@ -2909,16 +2929,364 @@ fn symmetric_eigen_lanczos(n: usize, diag: &[f64], edges: &[TbEdge], max_vecs: u
     (evals, evecs)
 }
 
+/// Linear-scaling Kernel Polynomial Method (KPM) Kubo-TLT solver for a single connected component
+/// using Jackson-damped Chebyshev expansion and Hutchinson Rademacher random vectors:
+///   Time complexity: O(N_cheb * |E|), Memory: O(Q * M_c).
+/// Also returns the component's electronic density of states (DOS) on a Gauss-Chebyshev grid.
+#[allow(clippy::too_many_arguments)]
+fn solve_component_tlt_kpm(
+    mc: usize,
+    diag: &[f64],
+    edges: &[TbEdge],
+    temp_k: f64,
+    tau_ps: f64,
+    cheb_order: usize,
+    n_vecs: usize,
+    seed: u64,
+) -> (f64, [f64; 3], f64, Vec<f64>, Vec<f64>) {
+    let cheb_order = cheb_order.clamp(32, 2048);
+    let n_vecs = n_vecs.max(4);
+    let kbt_ev = KB_EV_K * temp_k.max(1.0);
+    let gamma_ev = HBAR_EV_PS / tau_ps.max(1e-4);
+    let gamma2 = gamma_ev * gamma_ev;
+
+    let mut adj: Vec<Vec<(usize, f64, [f64; 3])>> = vec![Vec::new(); mc];
+    let mut abs_row_sum = vec![0.0f64; mc];
+    for e in edges {
+        let h_uv = -e.j_ev;
+        adj[e.u].push((e.v, h_uv, e.dr));
+        adj[e.v].push((e.u, h_uv, [-e.dr[0], -e.dr[1], -e.dr[2]]));
+        abs_row_sum[e.u] += h_uv.abs();
+        abs_row_sum[e.v] += h_uv.abs();
+    }
+
+    let mut e_lo = f64::INFINITY;
+    let mut e_hi = f64::NEG_INFINITY;
+    for i in 0..mc {
+        e_lo = e_lo.min(diag[i] - abs_row_sum[i]);
+        e_hi = e_hi.max(diag[i] + abs_row_sum[i]);
+    }
+    let span = (e_hi - e_lo).max(0.1);
+    let pad = 0.03 * span;
+    let e_min = e_lo - pad;
+    let e_max = e_hi + pad;
+    let a = 0.5 * (e_max - e_min);
+    let b = 0.5 * (e_max + e_min);
+    if !(a.is_finite() && a > 1e-12) {
+        return (mc as f64, [0.0; 3], e_lo, Vec::new(), Vec::new());
+    }
+    let inv_a = 1.0 / a;
+
+    // Apply rescaled Hamiltonian H_tilde = (H - b*I) / a
+    let apply_htilde = |x: &[f64], y: &mut [f64]| {
+        for i in 0..mc {
+            let mut sum = (diag[i] - b) * x[i];
+            for &(nb, h_ij, _) in &adj[i] {
+                sum += h_ij * x[nb];
+            }
+            y[i] = sum * inv_a;
+        }
+    };
+
+    // Apply antisymmetric position-current operator (A_alpha)_{uv} = dr_{uv,alpha} * H_{uv}
+    // Note: adj[u] stores (v, h_uv, dr_{uv} = r_v - r_u), matching solve_frame_tlt convention:
+    // (A x)_u = sum_{v~u} dr_{uv} * h_uv * x_v.
+    let apply_a_axis = |axis: usize, x: &[f64], y: &mut [f64]| {
+        for i in 0..mc {
+            let mut sum = 0.0f64;
+            for &(nb, h_ij, dr) in &adj[i] {
+                sum += dr[axis] * h_ij * x[nb];
+            }
+            y[i] = sum;
+        }
+    };
+
+    // Jackson damping kernel g_m^J
+    let np1 = (cheb_order + 1) as f64;
+    let theta = PI / np1;
+    let cot_theta = theta.cos() / theta.sin();
+    let jackson: Vec<f64> = (0..cheb_order)
+        .map(|m| {
+            let mf = m as f64;
+            ((np1 - mf) * (mf * theta).cos() + (mf * theta).sin() * cot_theta) / np1
+        })
+        .collect();
+
+    // Pass 1: Chebyshev moments mu_m for DOS g(E) and active band edge detection
+    let mu_sum: Vec<f64> = (0..n_vecs)
+        .into_par_iter()
+        .map(|rv| {
+            let mut rng = SplitMix64(seed ^ ((rv as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+            let r_vec: Vec<f64> = (0..mc)
+                .map(|_| if (rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 })
+                .collect();
+            let mut mu_loc = vec![0.0f64; cheb_order];
+            let mut t0 = r_vec.clone();
+            let mut t1 = vec![0.0f64; mc];
+            let mut t2 = vec![0.0f64; mc];
+            apply_htilde(&t0, &mut t1);
+            mu_loc[0] = r_vec.iter().zip(&t0).map(|(&a, &b)| a * b).sum();
+            if cheb_order > 1 {
+                mu_loc[1] = r_vec.iter().zip(&t1).map(|(&a, &b)| a * b).sum();
+            }
+            for slot in mu_loc.iter_mut().take(cheb_order).skip(2) {
+                apply_htilde(&t1, &mut t2);
+                let mut dot = 0.0f64;
+                for i in 0..mc {
+                    let v = 2.0 * t2[i] - t0[i];
+                    t2[i] = v;
+                    dot += r_vec[i] * v;
+                }
+                *slot = dot;
+                std::mem::swap(&mut t0, &mut t1);
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            mu_loc
+        })
+        .reduce(
+            || vec![0.0f64; cheb_order],
+            |mut acc, v| {
+                for (a, b) in acc.iter_mut().zip(v) {
+                    *a += b;
+                }
+                acc
+            },
+        );
+    let mu_avg: Vec<f64> = mu_sum.into_iter().map(|s| s / (n_vecs as f64)).collect();
+
+    let n_e = cheb_order.max(128);
+    let mut dos_energies = Vec::with_capacity(n_e);
+    let mut dos_vals = Vec::with_capacity(n_e);
+    let mut e_band_min = e_lo;
+    let mut found_band = false;
+    for k in (0..n_e).rev() {
+        let xk = (PI * ((k as f64) + 0.5) / (n_e as f64)).cos();
+        let ek = b + a * xk;
+        let mut s = jackson[0] * mu_avg[0];
+        let mut tm2 = 1.0f64;
+        let mut tm1 = xk;
+        if cheb_order > 1 {
+            s += 2.0 * jackson[1] * mu_avg[1] * tm1;
+        }
+        for m in 2..cheb_order {
+            let tm = 2.0 * xk * tm1 - tm2;
+            s += 2.0 * jackson[m] * mu_avg[m] * tm;
+            tm2 = tm1;
+            tm1 = tm;
+        }
+        let w_k = (s / (n_e as f64)).max(0.0);
+        let g_k = w_k * (n_e as f64) / (PI * a * (1.0 - xk * xk).sqrt().max(1e-12));
+        if !found_band && w_k > 1e-4 * (mc as f64) / (n_e as f64) {
+            e_band_min = ek;
+            found_band = true;
+        }
+        dos_energies.push(ek);
+        dos_vals.push(g_k);
+    }
+
+    // Active Boltzmann window quadrature (grid spacing <= Jackson width so no states are missed)
+    let sigma_k = PI * a / (cheb_order as f64);
+    let e_win_lo = (e_band_min - 2.0 * sigma_k).max(e_min + 1e-4 * a);
+    let mut e_win_hi = (e_band_min + 8.0 * kbt_ev).min(e_max - 1e-4 * a);
+    if e_win_hi <= e_win_lo {
+        e_win_hi = (e_win_lo + 4.0 * kbt_ev).min(e_max - 1e-4 * a);
+    }
+    let n_q = (((e_win_hi - e_win_lo) / (0.8 * sigma_k)).ceil() as usize).clamp(32, 96);
+    let de_q = (e_win_hi - e_win_lo) / (n_q as f64);
+    let mut e_q_grid = Vec::with_capacity(n_q);
+    let mut d_qm = vec![vec![0.0f64; cheb_order]; n_q];
+    let mut c_qm = vec![vec![0.0f64; cheb_order]; n_q];
+
+    // Precompute Chebyshev-Gauss nodes for f_q(y) = 2 / ((a*y + b - E_q)^2 + gamma^2)
+    let n_quad = cheb_order * 2;
+    let y_nodes: Vec<f64> = (0..n_quad)
+        .map(|p| (PI * ((p as f64) + 0.5) / (n_quad as f64)).cos())
+        .collect();
+    let mut t_poly_table = vec![0.0f64; cheb_order * n_quad];
+    for p in 0..n_quad {
+        let y = y_nodes[p];
+        t_poly_table[p] = 1.0;
+        if cheb_order > 1 {
+            t_poly_table[n_quad + p] = y;
+        }
+        for m in 2..cheb_order {
+            t_poly_table[m * n_quad + p] =
+                2.0 * y * t_poly_table[(m - 1) * n_quad + p] - t_poly_table[(m - 2) * n_quad + p];
+        }
+    }
+
+    for q in 0..n_q {
+        let eq = e_win_lo + ((q as f64) + 0.5) * de_q;
+        e_q_grid.push(eq);
+        let xq = ((eq - b) * inv_a).clamp(-0.9999, 0.9999);
+        let denom = PI * a * (1.0 - xq * xq).sqrt().max(1e-12);
+        let mut tm2 = 1.0f64;
+        let mut tm1 = xq;
+        d_qm[q][0] = jackson[0] / denom;
+        if cheb_order > 1 {
+            d_qm[q][1] = 2.0 * jackson[1] * tm1 / denom;
+        }
+        for m in 2..cheb_order {
+            let tm = 2.0 * xq * tm1 - tm2;
+            d_qm[q][m] = 2.0 * jackson[m] * tm / denom;
+            tm2 = tm1;
+            tm1 = tm;
+        }
+
+        let f_vals: Vec<f64> = y_nodes
+            .iter()
+            .map(|&y| {
+                let de = a * y + b - eq;
+                2.0 / (de * de + gamma2)
+            })
+            .collect();
+        for m in 0..cheb_order {
+            let row = &t_poly_table[m * n_quad..(m + 1) * n_quad];
+            let sum_p: f64 = f_vals.iter().zip(row).map(|(&fv, &tv)| fv * tv).sum();
+            let scale = if m == 0 { 1.0 } else { 2.0 } / (n_quad as f64);
+            c_qm[q][m] = scale * sum_p;
+        }
+    }
+
+    // Pass 2: Linear-scaling O(N_cheb * |E|) Kubo-TLT trace over R random vectors
+    let (z_sum, num_sum) = (0..n_vecs)
+        .into_par_iter()
+        .map(|rv| {
+            let mut rng = SplitMix64(seed ^ ((rv as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+            let r_vec: Vec<f64> = (0..mc)
+                .map(|_| if (rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 })
+                .collect();
+
+            // Accumulate psi_q = delta_KPM(E_q - H) |r>
+            let mut psi_q = vec![vec![0.0f64; mc]; n_q];
+            let mut t0 = r_vec.clone();
+            let mut t1 = vec![0.0f64; mc];
+            let mut t2 = vec![0.0f64; mc];
+            for q in 0..n_q {
+                let d0 = d_qm[q][0];
+                for i in 0..mc {
+                    psi_q[q][i] += d0 * t0[i];
+                }
+            }
+            if cheb_order > 1 {
+                apply_htilde(&t0, &mut t1);
+                for q in 0..n_q {
+                    let d1 = d_qm[q][1];
+                    for i in 0..mc {
+                        psi_q[q][i] += d1 * t1[i];
+                    }
+                }
+            }
+            for m in 2..cheb_order {
+                apply_htilde(&t1, &mut t2);
+                for i in 0..mc {
+                    t2[i] = 2.0 * t2[i] - t0[i];
+                }
+                for (dq, pq) in d_qm.iter().zip(&mut psi_q) {
+                    let dm = dq[m];
+                    for (dst, &t2i) in pq.iter_mut().zip(&t2) {
+                        *dst += dm * t2i;
+                    }
+                }
+                std::mem::swap(&mut t0, &mut t1);
+                std::mem::swap(&mut t1, &mut t2);
+            }
+
+            let mut z_loc = 0.0f64;
+            let boltz_w: Vec<f64> = e_q_grid
+                .iter()
+                .map(|&eq| de_q * (-(eq - e_band_min) / kbt_ev).exp())
+                .collect();
+            for q in 0..n_q {
+                let dos_r: f64 = r_vec.iter().zip(&psi_q[q]).map(|(&ri, &pi)| ri * pi).sum();
+                z_loc += boltz_w[q] * dos_r;
+            }
+
+            let mut num_axes = [0.0f64; 3];
+            let mut phi_q = vec![0.0f64; mc];
+            let mut w_q = vec![vec![0.0f64; mc]; n_q];
+            for (axis, num_ax_slot) in num_axes.iter_mut().enumerate() {
+                for wv in &mut w_q {
+                    wv.fill(0.0);
+                }
+                apply_a_axis(axis, &r_vec, &mut t0);
+                for (cq, wq) in c_qm.iter().zip(&mut w_q) {
+                    let c0 = cq[0];
+                    for (dst, &t0i) in wq.iter_mut().zip(&t0) {
+                        *dst += c0 * t0i;
+                    }
+                }
+                if cheb_order > 1 {
+                    apply_htilde(&t0, &mut t1);
+                    for (cq, wq) in c_qm.iter().zip(&mut w_q) {
+                        let c1 = cq[1];
+                        for (dst, &t1i) in wq.iter_mut().zip(&t1) {
+                            *dst += c1 * t1i;
+                        }
+                    }
+                }
+                for m in 2..cheb_order {
+                    apply_htilde(&t1, &mut t2);
+                    for i in 0..mc {
+                        t2[i] = 2.0 * t2[i] - t0[i];
+                    }
+                    for (cq, wq) in c_qm.iter().zip(&mut w_q) {
+                        let cm = cq[m];
+                        for (dst, &t2i) in wq.iter_mut().zip(&t2) {
+                            *dst += cm * t2i;
+                        }
+                    }
+                    std::mem::swap(&mut t0, &mut t1);
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+
+                let mut n_ax = 0.0f64;
+                for q in 0..n_q {
+                    apply_a_axis(axis, &psi_q[q], &mut phi_q);
+                    let tr_q: f64 = phi_q
+                        .iter()
+                        .zip(&w_q[q])
+                        .map(|(&ph, &wq_i)| ph * wq_i)
+                        .sum();
+                    n_ax += boltz_w[q] * tr_q;
+                }
+                *num_ax_slot = n_ax;
+            }
+            (z_loc, num_axes)
+        })
+        .reduce(
+            || (0.0f64, [0.0f64; 3]),
+            |a, b| (a.0 + b.0, [a.1[0] + b.1[0], a.1[1] + b.1[1], a.1[2] + b.1[2]]),
+        );
+
+    let inv_r = 1.0 / (n_vecs as f64);
+    (
+        (z_sum * inv_r).max(0.0),
+        [
+            (num_sum[0] * inv_r).max(0.0),
+            (num_sum[1] * inv_r).max(0.0),
+            (num_sum[2] * inv_r).max(0.0),
+        ],
+        e_band_min,
+        dos_energies,
+        dos_vals,
+    )
+}
+
 /// Solves a single-frame tight-binding Hamiltonian via exact connected-component decomposition
-/// (block-diagonal exact eigensolve for components `M_c <= 1200`, Lanczos fallback for giant percolating clusters)
+/// (block-diagonal exact eigensolve for components `M_c <= kpm_threshold`, linear-scaling KPM-TLT for giant percolating clusters)
 /// and evaluates Transient Localization Theory (TLT) localization lengths and mobilities.
-fn solve_frame_tlt(
+fn solve_frame_tlt_with_kpm(
     snap: &TightBindingFrameSnapshot,
     tau_vib_ps: f64,
-) -> (f64, f64, f64, f64, f64) {
+    kpm_threshold: usize,
+    kpm_order: usize,
+    kpm_vecs: usize,
+    seed: u64,
+) -> (f64, f64, f64, f64, f64, bool, usize, Vec<f64>, Vec<f64>) {
     let m = snap.mol_indices.len();
     if m < 2 || snap.edges.is_empty() {
-        return (0.0, 0.0, 0.0, 0.0, 1.0);
+        return (0.0, 0.0, 0.0, 0.0, 1.0, false, m.min(1), Vec::new(), Vec::new());
     }
 
     let mut adj: Vec<Vec<(usize, &TbEdge)>> = vec![Vec::new(); m];
@@ -2981,10 +3349,22 @@ fn solve_frame_tlt(
         s_axes: [f64; 3],
     }
     let mut state_terms: Vec<StateTerm> = Vec::with_capacity(m);
+    struct KpmCompAccum {
+        z_part: f64,
+        num_axes: [f64; 3],
+        e_band_min: f64,
+        mc: usize,
+    }
+    let mut kpm_terms: Vec<KpmCompAccum> = Vec::new();
+    let mut used_kpm = false;
+    let mut max_mc = 1usize;
+    let mut kpm_dos_e: Vec<f64> = Vec::new();
+    let mut kpm_dos_v: Vec<f64> = Vec::new();
     let mut e_min = f64::INFINITY;
 
     for (cid, nodes) in comps.iter().enumerate() {
         let mc = nodes.len();
+        max_mc = max_mc.max(mc);
         if mc == 1 {
             let e0 = snap.site_energies_ev[nodes[0]];
             e_min = e_min.min(e0);
@@ -2996,21 +3376,42 @@ fn solve_frame_tlt(
             continue;
         }
         let c_edges = &comp_edges[cid];
-        let (evals, evecs) = if mc <= 1200 {
-            let mut a = vec![vec![0.0f64; mc]; mc];
-            for (li, &gi) in nodes.iter().enumerate() {
-                a[li][li] = snap.site_energies_ev[gi];
-            }
-            for e in c_edges {
-                let h_uv = -e.j_ev;
-                a[e.u][e.v] = h_uv;
-                a[e.v][e.u] = h_uv;
-            }
-            symmetric_eigen_exact(a)
-        } else {
+        if mc > kpm_threshold {
+            used_kpm = true;
             let c_diag: Vec<f64> = nodes.iter().map(|&gi| snap.site_energies_ev[gi]).collect();
-            symmetric_eigen_lanczos(mc, &c_diag, c_edges, 256)
-        };
+            let (z_k, num_k, e_bmin, dos_e, dos_v) = solve_component_tlt_kpm(
+                mc,
+                &c_diag,
+                c_edges,
+                temp_k,
+                tau_ps,
+                kpm_order,
+                kpm_vecs,
+                seed ^ ((cid as u64).wrapping_add(1).wrapping_mul(0x517C_C1B7_2722_0A95)),
+            );
+            e_min = e_min.min(e_bmin);
+            kpm_terms.push(KpmCompAccum {
+                z_part: z_k,
+                num_axes: num_k,
+                e_band_min: e_bmin,
+                mc,
+            });
+            if kpm_dos_v.is_empty() && !dos_e.is_empty() {
+                kpm_dos_e = dos_e;
+                kpm_dos_v = dos_v;
+            }
+            continue;
+        }
+        let mut a = vec![vec![0.0f64; mc]; mc];
+        for (li, &gi) in nodes.iter().enumerate() {
+            a[li][li] = snap.site_energies_ev[gi];
+        }
+        for e in c_edges {
+            let h_uv = -e.j_ev;
+            a[e.u][e.v] = h_uv;
+            a[e.v][e.u] = h_uv;
+        }
+        let (evals, evecs) = symmetric_eigen_exact(a);
 
         let k_states = evals.len();
         if k_states == 0 {
@@ -3074,8 +3475,12 @@ fn solve_frame_tlt(
     for st in &state_terms {
         z_part += (-(st.e_ev - e_min) / kbt_ev).exp();
     }
+    for kt in &kpm_terms {
+        let shift = (-(kt.e_band_min - e_min) / kbt_ev).exp();
+        z_part += kt.z_part * shift;
+    }
     if z_part <= 0.0 || !z_part.is_finite() {
-        return (0.0, 0.0, 0.0, 0.0, 1.0);
+        return (0.0, 0.0, 0.0, 0.0, 1.0, used_kpm, max_mc, kpm_dos_e, kpm_dos_v);
     }
 
     let mut l2_axes = [0.0f64; 3];
@@ -3089,6 +3494,21 @@ fn solve_frame_tlt(
             l2_axes[2] += wn * st.s_axes[2];
         }
     }
+    for kt in &kpm_terms {
+        if kt.z_part > 0.0 {
+            let shift = (-(kt.e_band_min - e_min) / kbt_ev).exp();
+            let comp_w = (kt.z_part * shift) / z_part;
+            let l2_comp_x = kt.num_axes[0] / kt.z_part;
+            let l2_comp_y = kt.num_axes[1] / kt.z_part;
+            let l2_comp_z = kt.num_axes[2] / kt.z_part;
+            l2_axes[0] += comp_w * l2_comp_x;
+            l2_axes[1] += comp_w * l2_comp_y;
+            l2_axes[2] += comp_w * l2_comp_z;
+            let l2_iso_c = (l2_comp_x + l2_comp_y + l2_comp_z) / 3.0;
+            let ipr_est = (l2_iso_c.sqrt() / 0.38).powi(2).clamp(1.0, kt.mc as f64);
+            ipr_avg += comp_w * ipr_est;
+        }
+    }
 
     let l2_iso = (l2_axes[0] + l2_axes[1] + l2_axes[2]) / 3.0;
     let l2_z = l2_axes[2];
@@ -3096,7 +3516,27 @@ fn solve_frame_tlt(
     let conv = 1.0e-2 / (2.0 * tau_ps * kbt_ev);
     let mu_tlt_iso = l2_iso * conv;
     let mu_tlt_z = l2_z * conv;
-    (l2_iso.sqrt(), l2_z.sqrt(), mu_tlt_iso, mu_tlt_z, ipr_avg.max(1.0))
+    (
+        l2_iso.sqrt(),
+        l2_z.sqrt(),
+        mu_tlt_iso,
+        mu_tlt_z,
+        ipr_avg.max(1.0),
+        used_kpm,
+        max_mc,
+        kpm_dos_e,
+        kpm_dos_v,
+    )
+}
+
+#[allow(dead_code)]
+fn solve_frame_tlt(
+    snap: &TightBindingFrameSnapshot,
+    tau_vib_ps: f64,
+) -> (f64, f64, f64, f64, f64) {
+    let (l, lz, mu, muz, ipr, _, _, _, _) =
+        solve_frame_tlt_with_kpm(snap, tau_vib_ps, 1200, 256, 16, 42);
+    (l, lz, mu, muz, ipr)
 }
 
 /// Computes normalized zero-mean temporal autocorrelation for time-series maps and integrated relaxation time.
@@ -3105,8 +3545,14 @@ fn compute_pair_and_site_autocorr(
     mean_dt_ps: f64,
     pair_series: &BTreeMap<(usize, usize), Vec<(usize, f64)>>,
     site_series: &BTreeMap<usize, Vec<(usize, f64)>>,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64, bool) {
-    let max_lag = (n_frames / 2).min(24);
+    vib_spectrum: bool,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64, f64, bool) {
+    let high_freq = vib_spectrum || (mean_dt_ps > 0.0 && mean_dt_ps < 0.05);
+    let max_lag = if high_freq {
+        (n_frames / 2).min(512)
+    } else {
+        (n_frames / 2).min(24)
+    };
     let mut acf_lags = Vec::with_capacity(max_lag + 1);
     let mut acf_j = vec![0.0f64; max_lag + 1];
     let mut acf_e = vec![0.0f64; max_lag + 1];
@@ -3176,54 +3622,125 @@ fn compute_pair_and_site_autocorr(
     }
 
     // Estimate intermolecular vibrational correlation time tau_vib (ps) from C_J(tau).
-    let (tau_vib_ps, tau_vib_clamped) = if n_frames >= 2 && mean_dt_ps > 0.0 && acf_lags.len() >= 2 {
-        let mut integral = 0.0f64;
-        let mut crossed_zero = false;
-        let mut last_pos_lag = 0usize;
-        for lag in 1..acf_lags.len() {
-            let c0 = acf_j[lag - 1];
-            let c1 = acf_j[lag];
-            let dt = acf_lags[lag] - acf_lags[lag - 1];
-            if c1 <= 0.0 {
-                if c0 > 0.0 {
-                    let frac = c0 / (c0 - c1).max(1e-12);
-                    integral += 0.5 * c0 * dt * frac;
+    let (tau_vib_raw_ps, tau_vib_ps, tau_vib_clamped) =
+        if n_frames >= 2 && mean_dt_ps > 0.0 && acf_lags.len() >= 2 {
+            let mut integral = 0.0f64;
+            let mut crossed_zero = false;
+            let mut last_pos_lag = 0usize;
+            for lag in 1..acf_lags.len() {
+                let c0 = acf_j[lag - 1];
+                let c1 = acf_j[lag];
+                let dt = acf_lags[lag] - acf_lags[lag - 1];
+                if c1 <= 0.0 {
+                    if c0 > 0.0 {
+                        let frac = c0 / (c0 - c1).max(1e-12);
+                        integral += 0.5 * c0 * dt * frac;
+                    }
+                    crossed_zero = true;
+                    break;
                 }
-                crossed_zero = true;
-                break;
+                integral += 0.5 * (c0 + c1) * dt;
+                last_pos_lag = lag;
             }
-            integral += 0.5 * (c0 + c1) * dt;
-            last_pos_lag = lag;
-        }
-        if !crossed_zero && last_pos_lag >= 1 {
-            let c_last = acf_j[last_pos_lag];
-            let t_last = acf_lags[last_pos_lag];
-            if c_last > 0.05 && c_last < 0.995 && t_last > 0.0 {
-                let tau_tail = -t_last / c_last.ln();
-                integral += c_last * tau_tail;
+            if !crossed_zero && last_pos_lag >= 1 {
+                let c_last = acf_j[last_pos_lag];
+                let t_last = acf_lags[last_pos_lag];
+                if c_last > 0.05 && c_last < 0.995 && t_last > 0.0 {
+                    let tau_tail = -t_last / c_last.ln();
+                    integral += c_last * tau_tail;
+                }
             }
-        }
-        // If trajectory saving step is too coarse to resolve fast intermolecular modes (e.g. dt >= 0.25 ps
-        // and C_J drops rapidly by lag 1), estimate Markovian tau or bounded intermolecular scale and flag it.
-        if crossed_zero && acf_j[1] < 0.05 && mean_dt_ps >= 0.25 {
-            let clamped = integral.clamp(0.08, 0.50);
-            (clamped, (clamped - integral).abs() > 1e-12)
+            if high_freq {
+                let raw = integral.max(1e-4);
+                (raw, raw, false)
+            } else if crossed_zero && acf_j[1] < 0.05 && mean_dt_ps >= 0.25 {
+                let clamped = integral.clamp(0.08, 0.50);
+                (integral, clamped, (clamped - integral).abs() > 1e-12)
+            } else {
+                let clamped = integral.clamp(0.04, 10.0);
+                (integral, clamped, (clamped - integral).abs() > 1e-12)
+            }
         } else {
-            let clamped = integral.clamp(0.04, 10.0);
-            (clamped, (clamped - integral).abs() > 1e-12)
-        }
-    } else {
-        (0.25, true)
-    };
+            (0.25, 0.25, true)
+        };
 
-    (acf_lags, acf_j, acf_e, tau_vib_ps, tau_vib_clamped)
+    (acf_lags, acf_j, acf_e, tau_vib_raw_ps, tau_vib_ps, tau_vib_clamped)
+}
+
+/// Computes Peierls coupling spectral density J_Peierls(omega) from C_J(tau) via Hann-windowed cosine FT.
+fn compute_peierls_vib_spectrum(
+    acf_lags_ps: &[f64],
+    acf_j: &[f64],
+    sigma_j_ev: f64,
+    mean_dt_ps: f64,
+    kbt_ev: f64,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64) {
+    if acf_lags_ps.len() < 2 || mean_dt_ps <= 0.0 || sigma_j_ev <= 0.0 {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0);
+    }
+    let tau_max = *acf_lags_ps.last().unwrap_or(&0.0);
+    if tau_max <= 0.0 {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0);
+    }
+    let omega_nyq = (PI / mean_dt_ps).min(450.0);
+    let n_freq = 128usize;
+    let d_omega = omega_nyq / (n_freq as f64);
+    let var_j = sigma_j_ev * sigma_j_ev;
+    // 1 rad/ps -> cm^-1 = 1 / (2 * pi * c_cm_per_ps), c_cm_per_ps = 0.0299792458
+    let rad_ps_to_cm_inv = 1.0 / (2.0 * PI * 0.0299792458);
+
+    let mut omega_vec = Vec::with_capacity(n_freq);
+    let mut wn_vec = Vec::with_capacity(n_freq);
+    let mut sj_vec = Vec::with_capacity(n_freq);
+    let mut j_peierls_vec = Vec::with_capacity(n_freq);
+
+    let mut peak_j = -1.0f64;
+    let mut peak_wn = 0.0f64;
+    for k in 1..=n_freq {
+        let omega = (k as f64) * d_omega;
+        let mut integral = 0.0f64;
+        for idx in 1..acf_lags_ps.len() {
+            let t0 = acf_lags_ps[idx - 1];
+            let t1 = acf_lags_ps[idx];
+            let w0 = 0.5 * (1.0 + (PI * t0 / tau_max).cos());
+            let w1 = 0.5 * (1.0 + (PI * t1 / tau_max).cos());
+            let y0 = var_j * acf_j[idx - 1] * w0 * (omega * t0).cos();
+            let y1 = var_j * acf_j[idx] * w1 * (omega * t1).cos();
+            integral += 0.5 * (y0 + y1) * (t1 - t0);
+        }
+        let sj = (2.0 * integral).max(0.0);
+        let j_p = if kbt_ev > 0.0 {
+            (omega / (2.0 * kbt_ev)) * sj
+        } else {
+            0.0
+        };
+        let wn = omega * rad_ps_to_cm_inv;
+        if j_p > peak_j {
+            peak_j = j_p;
+            peak_wn = wn;
+        }
+        omega_vec.push(omega);
+        wn_vec.push(wn);
+        sj_vec.push(sj);
+        j_peierls_vec.push(j_p);
+    }
+    (omega_vec, wn_vec, sj_vec, j_peierls_vec, peak_wn)
 }
 
 /// Analyzes Peierls off-diagonal dynamic disorder and Transient Localization Theory (TLT) across
 /// consecutive tight-binding snapshots of a molecular species (`hole` or `electron`).
+#[allow(dead_code)]
 pub fn analyze_dynamic_disorder_species(
     carrier: &str,
     snaps: &[TightBindingFrameSnapshot],
+) -> DynamicDisorderSpeciesSummary {
+    analyze_dynamic_disorder_species_ex(carrier, snaps, &MorphologyConfig::default())
+}
+
+pub fn analyze_dynamic_disorder_species_ex(
+    carrier: &str,
+    snaps: &[TightBindingFrameSnapshot],
+    cfg: &MorphologyConfig,
 ) -> DynamicDisorderSpeciesSummary {
     let nf = snaps.len();
     if nf == 0 {
@@ -3239,6 +3756,7 @@ pub fn analyze_dynamic_disorder_species(
             peierls_reorg_ev: 0.0,
             g_peierls: 0.0,
             tau_vib_ps: 0.25,
+            tau_vib_raw_ps: 0.25,
             tau_vib_clamped: true,
             acf_dt_ps: 0.0,
             acf_lags_ps: vec![0.0],
@@ -3251,6 +3769,15 @@ pub fn analyze_dynamic_disorder_species(
             mean_mu_marcus_iso_cm2_vs: 0.0,
             mean_mu_marcus_z_cm2_vs: 0.0,
             tlt_over_marcus_ratio: 0.0,
+            kpm_used_frames: 0,
+            kpm_max_component_size: 0,
+            dos_energies_ev: Vec::new(),
+            dos_values: Vec::new(),
+            vib_omega_rad_ps: Vec::new(),
+            vib_wavenumber_cm_inv: Vec::new(),
+            vib_s_j_ev2_ps: Vec::new(),
+            vib_j_peierls_ev: Vec::new(),
+            vib_peak_wavenumber_cm_inv: 0.0,
             frames: Vec::new(),
         };
     }
@@ -3350,13 +3877,39 @@ pub fn analyze_dynamic_disorder_species(
     };
     let g_peierls = relative_disorder_ratio;
 
-    let (acf_lags_ps, acf_j, acf_e, tau_vib_ps, tau_vib_clamped) =
-        compute_pair_and_site_autocorr(nf, mean_dt_ps, &pair_series, &site_series);
+    let (acf_lags_ps, acf_j, acf_e, tau_vib_raw_ps, tau_vib_ps, tau_vib_clamped) =
+        compute_pair_and_site_autocorr(nf, mean_dt_ps, &pair_series, &site_series, cfg.vib_spectrum);
+
+    let (vib_omega_rad_ps, vib_wavenumber_cm_inv, vib_s_j_ev2_ps, vib_j_peierls_ev, vib_peak_wavenumber_cm_inv) =
+        if cfg.vib_spectrum || mean_dt_ps < 0.05 {
+            compute_peierls_vib_spectrum(&acf_lags_ps, &acf_j, sigma_j_ev, mean_dt_ps, kbt_ev)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0)
+        };
 
     let mut frame_results = Vec::with_capacity(nf);
-    for snap in snaps {
-        let (l_loc_nm, l_loc_z_nm, mu_tlt_iso, mu_tlt_z, ipr_avg) =
-            solve_frame_tlt(snap, tau_vib_ps);
+    let mut kpm_used_frames = 0usize;
+    let mut kpm_max_component_size = 0usize;
+    let mut last_dos_e = Vec::new();
+    let mut last_dos_v = Vec::new();
+    for (fi, snap) in snaps.iter().enumerate() {
+        let (l_loc_nm, l_loc_z_nm, mu_tlt_iso, mu_tlt_z, ipr_avg, used_kpm, max_mc, dos_e, dos_v) =
+            solve_frame_tlt_with_kpm(
+                snap,
+                tau_vib_ps,
+                cfg.tlt_kpm_threshold,
+                cfg.tlt_kpm_order,
+                cfg.tlt_kpm_vectors,
+                cfg.seed ^ ((fi as u64).wrapping_add(1)),
+            );
+        if used_kpm {
+            kpm_used_frames += 1;
+        }
+        kpm_max_component_size = kpm_max_component_size.max(max_mc);
+        if !dos_e.is_empty() && last_dos_e.is_empty() {
+            last_dos_e = dos_e;
+            last_dos_v = dos_v;
+        }
         let f_abs_j = if snap.edges.is_empty() {
             0.0
         } else {
@@ -3408,6 +3961,7 @@ pub fn analyze_dynamic_disorder_species(
         peierls_reorg_ev,
         g_peierls,
         tau_vib_ps,
+        tau_vib_raw_ps,
         tau_vib_clamped,
         acf_dt_ps: mean_dt_ps,
         acf_lags_ps,
@@ -3420,6 +3974,15 @@ pub fn analyze_dynamic_disorder_species(
         mean_mu_marcus_iso_cm2_vs: mean_mu_marcus_iso,
         mean_mu_marcus_z_cm2_vs: mean_mu_marcus_z,
         tlt_over_marcus_ratio: overall_ratio,
+        kpm_used_frames,
+        kpm_max_component_size,
+        dos_energies_ev: last_dos_e,
+        dos_values: last_dos_v,
+        vib_omega_rad_ps,
+        vib_wavenumber_cm_inv,
+        vib_s_j_ev2_ps,
+        vib_j_peierls_ev,
+        vib_peak_wavenumber_cm_inv,
         frames: frame_results,
     }
 }
@@ -3437,6 +4000,7 @@ fn dynamic_disorder_species_json(dd: &DynamicDisorderSpeciesSummary) -> serde_js
         "peierls_reorg_ev": dd.peierls_reorg_ev,
         "g_peierls": dd.g_peierls,
         "tau_vib_ps": dd.tau_vib_ps,
+        "tau_vib_raw_ps": dd.tau_vib_raw_ps,
         "tau_vib_clamped": dd.tau_vib_clamped,
         "acf_dt_ps": dd.acf_dt_ps,
         "acf_lags_ps": dd.acf_lags_ps,
@@ -3449,12 +4013,32 @@ fn dynamic_disorder_species_json(dd: &DynamicDisorderSpeciesSummary) -> serde_js
         "mean_mu_marcus_iso_cm2_vs": dd.mean_mu_marcus_iso_cm2_vs,
         "mean_mu_marcus_z_cm2_vs": dd.mean_mu_marcus_z_cm2_vs,
         "tlt_over_marcus_ratio": dd.tlt_over_marcus_ratio,
+        "kpm_used_frames": dd.kpm_used_frames,
+        "kpm_max_component_size": dd.kpm_max_component_size,
+        "dos_energies_ev": dd.dos_energies_ev,
+        "dos_values": dd.dos_values,
+        "vib_spectrum": {
+            "omega_rad_ps": dd.vib_omega_rad_ps,
+            "wavenumber_cm_inv": dd.vib_wavenumber_cm_inv,
+            "s_j_ev2_ps": dd.vib_s_j_ev2_ps,
+            "j_peierls_ev": dd.vib_j_peierls_ev,
+            "peak_wavenumber_cm_inv": dd.vib_peak_wavenumber_cm_inv,
+        },
     })
 }
 
+#[allow(dead_code)]
 pub fn summarize_and_write_morphology(
     frames: &[FrameMorphologyOut],
     csv_dir: Option<&Path>,
+) -> Result<serde_json::Value, String> {
+    summarize_and_write_morphology_with_config(frames, csv_dir, None)
+}
+
+pub fn summarize_and_write_morphology_with_config(
+    frames: &[FrameMorphologyOut],
+    csv_dir: Option<&Path>,
+    cfg_opt: Option<&MorphologyConfig>,
 ) -> Result<serde_json::Value, String> {
     if frames.is_empty() {
         return Ok(json!({}));
@@ -3678,12 +4262,14 @@ pub fn summarize_and_write_morphology(
     }
 
     if frames[0].donor_tb.is_some() && frames[0].acceptor_tb.is_some() {
+        let default_cfg = MorphologyConfig::default();
+        let mcfg = cfg_opt.unwrap_or(&default_cfg);
         let d_snaps: Vec<TightBindingFrameSnapshot> =
             frames.iter().filter_map(|f| f.donor_tb.clone()).collect();
         let a_snaps: Vec<TightBindingFrameSnapshot> =
             frames.iter().filter_map(|f| f.acceptor_tb.clone()).collect();
-        let dd_hole = analyze_dynamic_disorder_species("hole", &d_snaps);
-        let dd_elec = analyze_dynamic_disorder_species("electron", &a_snaps);
+        let dd_hole = analyze_dynamic_disorder_species_ex("hole", &d_snaps, mcfg);
+        let dd_elec = analyze_dynamic_disorder_species_ex("electron", &a_snaps, mcfg);
         summary["dynamic_disorder_tlt"] = json!({
             "hole": dynamic_disorder_species_json(&dd_hole),
             "electron": dynamic_disorder_species_json(&dd_elec),
@@ -3740,6 +4326,33 @@ pub fn summarize_and_write_morphology(
                 }
             }
             w.flush().map_err(|e| e.to_string())?;
+            if (!dd_hole.vib_omega_rad_ps.is_empty() || !dd_elec.vib_omega_rad_ps.is_empty())
+                && (mcfg.vib_spectrum || dd_hole.acf_dt_ps < 0.05)
+            {
+                let mut w_vib = BufWriter::new(
+                    File::create(dir.join("peierls_spectrum.csv")).map_err(|e| e.to_string())?,
+                );
+                writeln!(
+                    w_vib,
+                    "carrier,omega_rad_ps,wavenumber_cm_inv,s_j_ev2_ps,j_peierls_ev"
+                )
+                .map_err(|e| e.to_string())?;
+                for sp in [&dd_hole, &dd_elec] {
+                    for idx in 0..sp.vib_omega_rad_ps.len() {
+                        writeln!(
+                            w_vib,
+                            "{},{:.6},{:.4},{:.6e},{:.6e}",
+                            sp.carrier,
+                            sp.vib_omega_rad_ps[idx],
+                            sp.vib_wavenumber_cm_inv[idx],
+                            sp.vib_s_j_ev2_ps[idx],
+                            sp.vib_j_peierls_ev[idx]
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
+                w_vib.flush().map_err(|e| e.to_string())?;
+            }
         }
     }
 
@@ -3996,5 +4609,87 @@ mod tests {
         assert!((l_cc - l_ref).abs() < 1e-11, "M=500 component TLT vs full dense L_loc mismatch: {l_cc} vs {l_ref}");
         assert!((mu_cc - mu_ref).abs() < 1e-11, "M=500 component TLT vs full dense mu mismatch: {mu_cc} vs {mu_ref}");
         assert!(ipr_cc > 1.0 && ipr_cc <= 5.0);
+    }
+
+    #[test]
+    fn kpm_tlt_matches_exact_within_2_percent_and_scales_to_2500() {
+        // 1. M=144 2D crystalline network: KPM-TLT (cheb_order=256, n_vecs=32) vs Exact
+        let nx = 12usize;
+        let ny = 12usize;
+        let m = nx * ny;
+        let mut edges = Vec::new();
+        let mut diag = Vec::with_capacity(m);
+        let mut rng = SplitMix64(12345);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                let u = ix * ny + iy;
+                let r_u = (rng.next_u64() as f64) / (u64::MAX as f64) - 0.5;
+                diag.push(0.01 * r_u);
+                if ix + 1 < nx {
+                    let v = (ix + 1) * ny + iy;
+                    edges.push(TbEdge { u, v, mol_u: u, mol_v: v, j_ev: 0.06, dr: [0.38, 0.0, 0.0] });
+                }
+                if iy + 1 < ny {
+                    let v = ix * ny + (iy + 1);
+                    edges.push(TbEdge { u, v, mol_u: u, mol_v: v, j_ev: 0.04, dr: [0.0, 0.45, 0.0] });
+                }
+            }
+        }
+        let snap = TightBindingFrameSnapshot {
+            step: 0,
+            time_ps: 0.0,
+            temp_k: 300.0,
+            mol_indices: (0..m).collect(),
+            site_energies_ev: diag,
+            edges,
+            mu_marcus_iso_cm2_vs: 0.5,
+            mu_marcus_z_cm2_vs: 0.5,
+        };
+        let (l_ex, _, mu_ex, _, _, used_ex, _, _, _) =
+            solve_frame_tlt_with_kpm(&snap, 0.25, 1000, 256, 32, 77);
+        assert!(!used_ex);
+        let (l_kpm, _, mu_kpm, _, _, used_kpm, max_mc, dos_e, dos_v) =
+            solve_frame_tlt_with_kpm(&snap, 0.25, 50, 384, 64, 77);
+        assert!(used_kpm);
+        assert_eq!(max_mc, m);
+        assert!(!dos_e.is_empty() && dos_v.iter().any(|&v| v > 0.0));
+        let rel_l = (l_kpm - l_ex).abs() / l_ex.max(1e-12);
+        let rel_mu = (mu_kpm - mu_ex).abs() / mu_ex.max(1e-12);
+        assert!(
+            rel_l < 0.02 && rel_mu < 0.02,
+            "KPM-TLT vs Exact error too high: L_loc {l_kpm:.4} vs {l_ex:.4} ({rel_l:.3}), mu {mu_kpm:.4} vs {mu_ex:.4} ({rel_mu:.3})"
+        );
+
+        // 2. M_c = 2500 percolating network scalability check
+        let n2 = 50usize;
+        let m2 = n2 * n2;
+        let mut e2 = Vec::with_capacity(2 * m2);
+        let mut d2 = Vec::with_capacity(m2);
+        for ix in 0..n2 {
+            for iy in 0..n2 {
+                let u = ix * n2 + iy;
+                d2.push(0.01 * (((u % 7) as f64) - 3.0) / 3.0);
+                if ix + 1 < n2 {
+                    e2.push(TbEdge { u, v: (ix + 1) * n2 + iy, mol_u: u, mol_v: (ix + 1) * n2 + iy, j_ev: 0.05, dr: [0.38, 0.0, 0.0] });
+                }
+                if iy + 1 < n2 {
+                    e2.push(TbEdge { u, v: ix * n2 + iy + 1, mol_u: u, mol_v: ix * n2 + iy + 1, j_ev: 0.04, dr: [0.0, 0.42, 0.0] });
+                }
+            }
+        }
+        let snap2500 = TightBindingFrameSnapshot {
+            step: 0,
+            time_ps: 0.0,
+            temp_k: 300.0,
+            mol_indices: (0..m2).collect(),
+            site_energies_ev: d2,
+            edges: e2,
+            mu_marcus_iso_cm2_vs: 0.5,
+            mu_marcus_z_cm2_vs: 0.5,
+        };
+        let (l2500, _, mu2500, _, _, used2500, mc2500, _, _) =
+            solve_frame_tlt_with_kpm(&snap2500, 0.25, 1200, 128, 12, 99);
+        assert!(used2500 && mc2500 == 2500);
+        assert!(l2500 > 0.5 && mu2500 > 0.1);
     }
 }

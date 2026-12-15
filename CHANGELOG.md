@@ -2,6 +2,28 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.15.0] - 2026-12-15
+
+Backward-compatible minor feature release delivering **Linear-Scaling KPM-TLT Quantum Transport & `--vib-spectrum`**, **GPU-Native REST2 & HREX `--fast` CUDA Graph Acceleration**, **`--fast` ML/MM Synergy + PME-ML/MM (SHM ABI v3)**, and full closure of all v1.14.0 independent audit LOW residuals.
+
+### Added
+- **Linear-Scaling KPM-TLT & Peierls Vibrational Spectrum (`crates/dynamol-cli/src/morphology.rs`, `analyze.rs`, `main.rs`, `sdk.py`)**:
+  - Replaced truncated Lanczos for connected components exceeding `--tlt-kpm-threshold` (default `1200`) with a Chebyshev Kernel Polynomial Method (`KPM` + Jackson damping kernel + Hutchinson Rademacher stochastic trace) Kubo-TLT solver ($O(N_{\text{Cheb}} \cdot |E|)$) with DOS $g(E)$ export (`--tlt-kpm-order`, `--tlt-kpm-vectors`). Verified `< 2%` relative error vs `symmetric_eigen_exact` and linear scaling up to $M_c \ge 2500$.
+  - Added `--vib-spectrum` to extract the Peierls coupling spectral density $J_{\text{Peierls}}(\omega)$ (`peierls_spectrum.csv`) and unclamp physical $\tau_{\text{vib}}$ when trajectory $\Delta t < 0.05\text{ ps}$.
+- **GPU-Native REST2 & HREX `--fast` CUDA Graph (`crates/dynamol-cuda/src/resident_m3.cu`, `resident.rs`, `remd.rs`, `sdk.py`)**:
+  - Added `--mode rest2 --solute-group <spec> --temps t0,t1,...` (CPU & CUDA multi-stream `f64`/`--fast`) with exact REST2 Hamiltonian scaling ($\lambda_m = T_0/T_m$ for solute-solute, $\sqrt{\lambda_m}$ for solute-solvent, solvent/thermostat at $T_0$, zero velocity rescaling).
+  - Enabled `--mode hrex --fast` on GPU using `f64` Beutler soft-core perturbed pairs + `8x8` FP32 unperturbed pairs + dual-grid `CUFFT_R2C/C2R` SPME (`|ΔG_fast - ΔG_f64| = 0.0257 kJ/mol` via `dynamol mbar`, **`3.00x`** speedup).
+- **`--fast` ML/MM Synergy & PME-ML/MM SHM ABI v3 (`crates/dynamol-core/src/external_force.rs`, `dynamol-cpu/src/spme.rs`, `engine.rs`, `resident_m3.cu`, `resident.rs`, `run.rs`, `mlmm.py`, `sdk.py`)**:
+  - Lifted the `external_forces.is_empty()` guard on `--fast` in `run.rs` (`add_subset_forces` + `integrate_f64` fast-mode support), achieving **`4.07x`** throughput speedup on a 2,187-atom ML/MM water box (`1.90s -> 0.47s` for 100 steps).
+  - Upgraded SHM ABI to v3 (`--external-force-pme`, backward compatible with v1/v2) to sample long-range SPME reciprocal potential $\phi_{\text{MM}}(\mathbf{r}_i)$ and electric field $\mathbf{E}_{\text{MM}}(\mathbf{r}_i)$ at subset atoms, paired with `PmeElectrostaticWrapper` (`mlmm.py`, central FD relative error `4.286e-08`, monotonic NVE convergence).
+
+### Fixed
+- **v1.14.0 Independent Audit LOW Residuals (`resident_m3.cu`, `resident.rs`, `ensemble.rs`, `engine.rs`, `run.rs`, `mlmm.py`)**:
+  - Upgraded `k_res_umbrella_impl` intra-group unwrapping to full 3D `mic_vec(cell, pos_i - pos_ref)` (`|ΔE| = 0.00e+00 kJ/mol` CPU vs CUDA on tilted triclinic boxes).
+  - Added `k_res_vsite_redistribute` before `k_res_steep_step` in `dynamol_cuda_resident_minimize_step` when `n_vsites > 0`.
+  - Extended `Checkpoint` to schema v2 (`topology_version`, `segment_counts`, `surviving_mol_ids`) for topology-aware `--evap-z` + `--checkpoint-in` resume, and eliminated the triple kernel launch in `gather_env_atoms` expansion (`dynamol_cuda_resident_read_gathered_env`).
+  - Added opt-in `include_rf_self_energy: bool = False` Born/Onsager self-energy correction in `mlmm.py` (`err = 7.11e-15`).
+
 ## [1.14.0] - 2026-12-15
 
 Backward-compatible minor feature release delivering **Non-Blocking Multi-Stream CUDA REMD & REUS (`dynamol wham`)**, **GPU-Native Environment Cutoff Sphere ML/MM (Zero Full-Box D2H Copy) + $C^1$-Smooth Onsager Reaction-Field**, **Peierls Off-Diagonal Dynamic Disorder & Transient Localization Theory (TLT)**, and closure of all v1.13.0 independent audit residuals.

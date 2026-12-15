@@ -18,7 +18,7 @@ use crate::metad::{
 };
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
-use crate::spme::{SpmeParams, evaluate_spme};
+use crate::spme::{SpmeParams, evaluate_spme_with_query};
 use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
@@ -775,6 +775,23 @@ pub fn evaluate_full(
     }
 
     // 2 & 3. Nonbonded LJ + SPME electrostatics (standard or Alchemical FEP/TI soft-core)
+    let mut pme_hook_offsets: Vec<(usize, usize)> = Vec::new();
+    let mut pme_query_pos: Vec<Vec3> = Vec::new();
+    for hook in &topo.external_forces {
+        if hook.0.pme_enabled() {
+            let start = pme_query_pos.len();
+            for &idx in hook.0.subset_atoms() {
+                if idx < n {
+                    pme_query_pos.push(eval_pos[idx]);
+                }
+            }
+            pme_hook_offsets.push((start, pme_query_pos.len()));
+        } else {
+            pme_hook_offsets.push((0, 0));
+        }
+    }
+    let mut pme_phi_all: Vec<f64> = vec![0.0; pme_query_pos.len()];
+    let mut pme_efield_all: Vec<Vec3> = vec![[0.0; 3]; pme_query_pos.len()];
     if let Some(ref alc) = topo.alchemical {
         let mut ewald_cell = cell;
         ewald_cell.diagonal[2] *= cfg.ewald_zfac;
@@ -883,14 +900,17 @@ pub fn evaluate_full(
         if let Some(spme_params) = cfg.spme {
             let mut ewald_cell = cell;
             ewald_cell.diagonal[2] *= cfg.ewald_zfac;
-            let spme_out = evaluate_spme(
+            let (spme_out, q_phi, q_ef) = evaluate_spme_with_query(
                 ewald_cell,
                 eval_pos,
                 &topo.charges,
                 &topo.excl_set,
                 &topo.coul_14_scales,
                 spme_params,
+                &pme_query_pos,
             )?;
+            pme_phi_all = q_phi;
+            pme_efield_all = q_ef;
             energies.coul_direct = spme_out.energy_direct;
             energies.coul_recip = spme_out.energy_recip;
             energies.coul_self = spme_out.energy_self;
@@ -976,9 +996,9 @@ pub fn evaluate_full(
             evaluate_metadynamics_2d(cell, eval_pos, metad2d, &mut forces, &mut virial)?;
         energies.metad += u_metad2d;
     }
-    // 5a'''. Custom External Force / ML-MM Plugin Hooks (v1 mechanical + v2 dynamic electrostatic)
+    // 5a'''. Custom External Force / ML-MM Plugin Hooks (v1 mechanical + v2 dynamic electrostatic + v3 PME)
     if !topo.external_forces.is_empty() {
-        for hook in &topo.external_forces {
+        for (h_idx, hook) in topo.external_forces.iter().enumerate() {
             let subset = hook.0.subset_atoms();
             let mut sub_pos = Vec::with_capacity(subset.len());
             for &idx in subset {
@@ -992,26 +1012,56 @@ pub fn evaluate_full(
             }
             let mut sub_f = vec![[0.0; 3]; subset.len()];
             let mut sub_v = [[0.0; 3]; 3];
+            let use_pme = hook.0.pme_enabled();
+            let (pme_start, pme_end) = pme_hook_offsets.get(h_idx).copied().unwrap_or((0, 0));
             let u_ext = if let Some(rc_env) = hook.0.env_cutoff_nm() {
                 let (env_idx, env_pos, env_q) =
                     select_env_atoms(cell, eval_pos, subset, &topo.charges, rc_env);
                 let mut env_f = vec![[0.0; 3]; env_idx.len()];
-                let e = hook.0.evaluate_with_env(
-                    cell,
-                    &sub_pos,
-                    &env_idx,
-                    &env_pos,
-                    &env_q,
-                    &mut sub_f,
-                    &mut env_f,
-                    &mut sub_v,
-                )?;
+                let e = if use_pme && pme_end - pme_start == subset.len() {
+                    hook.0.evaluate_with_env_pme(
+                        cell,
+                        &sub_pos,
+                        &env_idx,
+                        &env_pos,
+                        &env_q,
+                        &pme_phi_all[pme_start..pme_end],
+                        &pme_efield_all[pme_start..pme_end],
+                        &mut sub_f,
+                        &mut env_f,
+                        &mut sub_v,
+                    )?
+                } else {
+                    hook.0.evaluate_with_env(
+                        cell,
+                        &sub_pos,
+                        &env_idx,
+                        &env_pos,
+                        &env_q,
+                        &mut sub_f,
+                        &mut env_f,
+                        &mut sub_v,
+                    )?
+                };
                 for (&gidx, ef) in env_idx.iter().zip(&env_f) {
                     for a in 0..3 {
                         forces[gidx][a] += ef[a];
                     }
                 }
                 e
+            } else if use_pme && pme_end - pme_start == subset.len() {
+                hook.0.evaluate_with_env_pme(
+                    cell,
+                    &sub_pos,
+                    &[],
+                    &[],
+                    &[],
+                    &pme_phi_all[pme_start..pme_end],
+                    &pme_efield_all[pme_start..pme_end],
+                    &mut sub_f,
+                    &mut [],
+                    &mut sub_v,
+                )?
             } else {
                 hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?
             };
@@ -1375,8 +1425,19 @@ pub fn run_md(
 
     let bath_energy_kj = thermo.as_ref().map_or(init_bath, |t| t.bath_energy_kj);
     if let Some(path) = save_cpt_path {
+        let (schema_version, topology_version, segment_counts, surviving_mol_ids) =
+            if let Some((ds, _, _)) = evap_runtime.as_ref() {
+                (
+                    2,
+                    ds.topology_version,
+                    ds.segment_counts.clone(),
+                    ds.active_molecules.iter().map(|m| m.mol_id).collect(),
+                )
+            } else {
+                (1, 0, Vec::new(), Vec::new())
+            };
         let cpt = Checkpoint {
-            schema_version: 1,
+            schema_version,
             step,
             time_ps,
             cell,
@@ -1384,6 +1445,9 @@ pub fn run_md(
             velocities: velocities.clone(),
             rng,
             bath_energy_kj,
+            topology_version,
+            segment_counts,
+            surviving_mol_ids,
         };
         cpt.save_atomic(path)?;
     }

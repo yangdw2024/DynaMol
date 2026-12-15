@@ -7,6 +7,7 @@ Bridges PyTorch / ONNX / MACE / ANI or any custom Python energy/force callable t
 from __future__ import annotations
 
 import ctypes
+import inspect
 import mmap
 import struct
 import sys
@@ -31,6 +32,7 @@ COULOMB_KJ_NM_MOL_E2 = 138.93545764438198
 SHM_MLMM_MAGIC = 0x44594E414D4C4D4D  # "DYNAMLMM"
 EXTERNAL_FORCE_ABI_VERSION = 1
 EXTERNAL_FORCE_SHM_ABI_V2 = 2
+EXTERNAL_FORCE_SHM_ABI_V3 = 3
 
 SHM_STATE_IDLE = 0
 SHM_STATE_REQ_READY = 1
@@ -121,6 +123,35 @@ def shm_layout_offsets_v2(
     return pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, total_v2
 
 
+def shm_layout_offsets_v3(
+    n_subset: int,
+    max_env: int,
+) -> tuple[int, int, int, int, int, int, int, int, int, int, int]:
+    """Return `(pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off,
+    v3_off, pme_phi_off, pme_efield_off, total_v3)` matching `ShmExternalForce::layout_offsets_v3`.
+    """
+    pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, total_v2 = (
+        shm_layout_offsets_v2(n_subset, max_env)
+    )
+    v3_off = total_v2
+    pme_phi_off = v3_off + 8
+    pme_efield_off = pme_phi_off + 8 * n_subset
+    total_v3 = pme_efield_off + 24 * n_subset
+    return (
+        pos_off,
+        frc_off,
+        v2_off,
+        env_idx_off,
+        env_pos_off,
+        env_q_off,
+        env_frc_off,
+        v3_off,
+        pme_phi_off,
+        pme_efield_off,
+        total_v3,
+    )
+
+
 class MLMMForceServer:
     """Background shared-memory inference server for DynaMol `--external-force-shm`.
 
@@ -145,6 +176,7 @@ class MLMMForceServer:
         poll_sleep_s: float = 0.0,
         max_env: int = 0,
         env_cutoff_nm: float | None = None,
+        enable_pme: bool = False,
     ) -> None:
         if n_subset <= 0:
             raise ValueError("n_subset must be > 0")
@@ -152,9 +184,33 @@ class MLMMForceServer:
         self.n_subset = int(n_subset)
         self.callback = callback
         self.poll_sleep_s = float(poll_sleep_s)
+        self.enable_pme = bool(enable_pme)
         if env_cutoff_nm is not None and max_env <= 0:
             max_env = 4096
-        if max_env > 0:
+        if self.enable_pme:
+            self.abi_version = EXTERNAL_FORCE_SHM_ABI_V3
+            self.max_env = max(int(max_env), 0)
+            self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else 0.0
+            if (
+                self.env_cutoff_nm > 0.0
+                and hasattr(callback, "env_cutoff_nm")
+                and getattr(callback, "env_cutoff_nm", None) is None
+            ):
+                callback.env_cutoff_nm = self.env_cutoff_nm
+            (
+                self.pos_off,
+                self.frc_off,
+                self.v2_off,
+                self.env_idx_off,
+                self.env_pos_off,
+                self.env_q_off,
+                self.env_frc_off,
+                self.v3_off,
+                self.pme_phi_off,
+                self.pme_efield_off,
+                self.total_bytes,
+            ) = shm_layout_offsets_v3(self.n_subset, self.max_env)
+        elif max_env > 0:
             self.abi_version = EXTERNAL_FORCE_SHM_ABI_V2
             self.max_env = int(max_env)
             self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else 0.0
@@ -170,6 +226,9 @@ class MLMMForceServer:
                 self.env_frc_off,
                 self.total_bytes,
             ) = shm_layout_offsets_v2(self.n_subset, self.max_env)
+            self.v3_off = self.total_bytes
+            self.pme_phi_off = 0
+            self.pme_efield_off = 0
         else:
             self.abi_version = EXTERNAL_FORCE_ABI_VERSION
             self.max_env = 0
@@ -180,9 +239,24 @@ class MLMMForceServer:
             self.env_pos_off = 0
             self.env_q_off = 0
             self.env_frc_off = 0
+            self.v3_off = self.total_bytes
+            self.pme_phi_off = 0
+            self.pme_efield_off = 0
+        self._accepts_pme_args = False
+        if self.enable_pme:
+            try:
+                sig = inspect.signature(callback)
+                params = list(sig.parameters.values())
+                self._accepts_pme_args = len(params) >= 8 or any(
+                    p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                    for p in params
+                )
+            except (TypeError, ValueError):
+                self._accepts_pme_args = True
         self.eval_count = 0
         self.last_req_seq = 0
         self.last_n_env = 0
+        self.last_pme_active = False
         self.last_error: Exception | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -206,7 +280,7 @@ class MLMMForceServer:
             SHM_STATE_IDLE,
             0,
         )
-        if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2:
+        if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2:
             struct.pack_into(
                 "<IId",
                 self._mm,
@@ -215,6 +289,8 @@ class MLMMForceServer:
                 0,
                 self.env_cutoff_nm,
             )
+        if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3:
+            struct.pack_into("<II", self._mm, self.v3_off, 0, 0)
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._serve_loop, daemon=True)
         self._thread.start()
@@ -251,7 +327,7 @@ class MLMMForceServer:
                 ]
                 env_forces_out = None
                 n_env = 0
-                if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2:
+                if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2:
                     n_env = struct.unpack_from("<I", mm, self.v2_off + 4)[0]
                     if n_env > self.max_env:
                         raise ValueError(f"n_env ({n_env}) > max_env ({self.max_env})")
@@ -268,9 +344,33 @@ class MLMMForceServer:
                         env_indices = []
                         env_pos_list = []
                         env_charges = []
-                    res = self.callback(
-                        indices, pos_list, cell6, env_indices, env_pos_list, env_charges
-                    )
+                    pme_phi = None
+                    pme_efield = None
+                    if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3:
+                        has_pme = struct.unpack_from("<I", mm, self.v3_off)[0]
+                        self.last_pme_active = bool(has_pme)
+                        if has_pme:
+                            pme_phi = list(struct.unpack_from(f"<{n}d", mm, self.pme_phi_off))
+                            flat_pe = struct.unpack_from(f"<{3 * n}d", mm, self.pme_efield_off)
+                            pme_efield = [
+                                (flat_pe[3 * i], flat_pe[3 * i + 1], flat_pe[3 * i + 2])
+                                for i in range(n)
+                            ]
+                    if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3 and self._accepts_pme_args:
+                        res = self.callback(
+                            indices,
+                            pos_list,
+                            cell6,
+                            env_indices,
+                            env_pos_list,
+                            env_charges,
+                            pme_phi,
+                            pme_efield,
+                        )
+                    else:
+                        res = self.callback(
+                            indices, pos_list, cell6, env_indices, env_pos_list, env_charges
+                        )
                     if len(res) == 4:
                         energy, forces, vir9, env_forces_out = res
                     else:
@@ -291,7 +391,7 @@ class MLMMForceServer:
                 struct.pack_into("<d", mm, 72, float(energy))
                 struct.pack_into(vir_fmt, mm, 80, *v9)
                 struct.pack_into(frc_fmt, mm, self.frc_off, *flat_f)
-                if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2 and n_env > 0:
+                if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2 and n_env > 0:
                     flat_ef: list[float] = []
                     if env_forces_out is None:
                         flat_ef = [0.0] * (3 * n_env)
@@ -640,6 +740,7 @@ def _electrostatic_embedding_with_reaction(
     subset_indices: Sequence[int] | None = None,
     env_indices: Sequence[int] | None = None,
     excluded_pairs: set[tuple[int, int]] | Sequence[tuple[int, int]] | None = None,
+    include_rf_self_energy: bool = False,
 ) -> tuple[float, list[list[float]], list[list[float]], list[float]]:
     """Compute exact minimum-image Coulomb electrostatic embedding energy, subset forces,
     MM environment reaction forces (strict Newton's 3rd law: F_env = -F_sub, sum F = 0),
@@ -743,6 +844,13 @@ def _electrostatic_embedding_with_reaction(
             for a in range(3):
                 for b in range(3):
                     vir[3 * a + b] -= 0.5 * dvec[a] * fvec[b]
+    if include_rf_self_energy and coulomb_scheme == "reaction_field" and use_cut:
+        q_net = sum(float(q) for q in subset_charges)
+        q2_sum = sum(float(q) * float(q) for q in subset_charges)
+        inv_eps = 0.0 if math.isinf(eps_rf_f) else (1.0 / eps_rf_f)
+        born_self = 0.5 * COULOMB_KJ_NM_MOL_E2 * (1.0 - inv_eps) * (q_net * q_net) * inv_rc
+        onsager_self = 0.5 * COULOMB_KJ_NM_MOL_E2 * k_rf * rc2 * q2_sum
+        energy -= born_self + onsager_self
     return energy, forces, env_forces, vir
 
 
@@ -756,6 +864,7 @@ def _electrostatic_embedding_correction(
     cutoff_nm: float | None = None,
     coulomb_scheme: str = "shifted_force",
     eps_rf: float = 78.5,
+    include_rf_self_energy: bool = False,
 ) -> tuple[float, list[list[float]], list[float]]:
     """Backward-compatible helper returning `(energy, subset_forces, virial9)`."""
     e, f, _ef, v = _electrostatic_embedding_with_reaction(
@@ -767,6 +876,7 @@ def _electrostatic_embedding_correction(
         cutoff_nm=cutoff_nm,
         coulomb_scheme=coulomb_scheme,
         eps_rf=eps_rf,
+        include_rf_self_energy=include_rf_self_energy,
     )
     return e, f, v
 
@@ -799,6 +909,7 @@ class TorchMLIPAdapter:
         coulomb_scheme: str = "shifted_force",
         eps_rf: float = 78.5,
         excluded_pairs: Sequence[tuple[int, int]] | None = None,
+        include_rf_self_energy: bool = False,
     ) -> None:
         import torch
 
@@ -830,6 +941,7 @@ class TorchMLIPAdapter:
         self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
             embedding, env_cutoff_nm, coulomb_scheme, eps_rf
         )
+        self.include_rf_self_energy = bool(include_rf_self_energy)
         self.excluded_pairs = _normalize_excluded_pairs(excluded_pairs)
 
     def __call__(
@@ -916,6 +1028,7 @@ class TorchMLIPAdapter:
                 subset_indices=subset_indices,
                 env_indices=env_indices,
                 excluded_pairs=self.excluded_pairs,
+                include_rf_self_energy=self.include_rf_self_energy,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -956,6 +1069,7 @@ class OnnxMLIPAdapter:
         env_cutoff_nm: float | None = None,
         coulomb_scheme: str = "shifted_force",
         eps_rf: float = 78.5,
+        include_rf_self_energy: bool = False,
     ) -> None:
         import numpy as np
         import onnxruntime as ort
@@ -986,6 +1100,7 @@ class OnnxMLIPAdapter:
         self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
             embedding, env_cutoff_nm, coulomb_scheme, eps_rf
         )
+        self.include_rf_self_energy = bool(include_rf_self_energy)
 
     def __call__(
         self,
@@ -1058,6 +1173,7 @@ class OnnxMLIPAdapter:
                 cutoff_nm=self.env_cutoff_nm,
                 coulomb_scheme=self.coulomb_scheme,
                 eps_rf=self.eps_rf,
+                include_rf_self_energy=self.include_rf_self_energy,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -1215,6 +1331,7 @@ class SubtractiveONIOMAdapter:
         env_cutoff_nm: float | None = None,
         coulomb_scheme: str = "shifted_force",
         eps_rf: float = 78.5,
+        include_rf_self_energy: bool = False,
     ) -> None:
         self.ml_sub_fn = ml_sub_fn
         self.mm_sub_fn = mm_sub_fn
@@ -1224,6 +1341,7 @@ class SubtractiveONIOMAdapter:
         self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
             embedding, env_cutoff_nm, coulomb_scheme, eps_rf
         )
+        self.include_rf_self_energy = bool(include_rf_self_energy)
 
     def __call__(
         self,
@@ -1293,6 +1411,7 @@ class SubtractiveONIOMAdapter:
                 subset_indices=subset_indices,
                 env_indices=env_indices,
                 excluded_pairs=cut_excl,
+                include_rf_self_energy=self.include_rf_self_energy,
             )
             de += e_el
             for i in range(n_qm):
@@ -1332,6 +1451,7 @@ class AseCalculatorAdapter:
         env_cutoff_nm: float | None = None,
         coulomb_scheme: str = "shifted_force",
         eps_rf: float = 78.5,
+        include_rf_self_energy: bool = False,
     ) -> None:
         self.calculator = calculator
         self.mapper = mapper
@@ -1347,6 +1467,7 @@ class AseCalculatorAdapter:
         self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
             embedding, env_cutoff_nm, coulomb_scheme, eps_rf
         )
+        self.include_rf_self_energy = bool(include_rf_self_energy)
 
     def __call__(
         self,
@@ -1408,6 +1529,7 @@ class AseCalculatorAdapter:
                 eps_rf=self.eps_rf,
                 subset_indices=subset_indices,
                 env_indices=env_indices,
+                include_rf_self_energy=self.include_rf_self_energy,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -1421,3 +1543,87 @@ class AseCalculatorAdapter:
         if dyn_env:
             return energy_kj, forces_kj, tuple(vir_kj), env_forces_kj
         return energy_kj, forces_kj, tuple(vir_kj)
+
+
+class PmeElectrostaticWrapper:
+    """SHM ABI v3 callback wrapper coupling an ML/MM potential to long-range SPME
+    reciprocal electrostatic potential ``phi_MM(r_i)`` (kJ/(mol*e)) and electric field
+    ``E_MM(r_i)`` (kJ/(mol*nm*e)) sampled at each ML subset atom.
+
+    For fixed subset charges ``q_i``, adds:
+      - ``U_PME_ML = sum_i q_i * phi_MM(r_i)``
+      - ``F_PME_ML[i] = +q_i * E_MM(r_i)``  (since ``E_MM = -grad phi_MM``)
+
+    Can wrap an existing v1/v2 ``base_callback`` (e.g. ``TorchMLIPAdapter`` or
+    ``AseCalculatorAdapter``) or run standalone with ``base_callback=None``.
+    """
+
+    def __init__(
+        self,
+        subset_charges: Sequence[float],
+        base_callback: Any | None = None,
+        *,
+        env_cutoff_nm: float | None = None,
+        scale: float = 1.0,
+    ) -> None:
+        self.subset_charges = [float(q) for q in subset_charges]
+        self.base_callback = base_callback
+        self.env_cutoff_nm = env_cutoff_nm
+        self.scale = float(scale)
+        self.last_pme_phi: list[float] | None = None
+        self.last_pme_efield: list[tuple[float, float, float]] | None = None
+
+    def __call__(
+        self,
+        subset_indices: list[int],
+        positions_nm: list[tuple[float, float, float]],
+        cell6_nm: tuple[float, ...],
+        env_indices: list[int] | None = None,
+        env_positions_nm: list[tuple[float, float, float]] | None = None,
+        env_charges: list[float] | None = None,
+        pme_phi: list[float] | None = None,
+        pme_efield: list[tuple[float, float, float]] | None = None,
+    ) -> Any:
+        n_qm = len(positions_nm)
+        if len(self.subset_charges) != n_qm:
+            raise ValueError(
+                f"subset_charges length ({len(self.subset_charges)}) != n_subset ({n_qm})"
+            )
+        dyn_env = env_indices is not None and env_positions_nm is not None and env_charges is not None
+        n_env = len(env_positions_nm) if dyn_env else 0
+
+        if self.base_callback is not None:
+            if dyn_env:
+                res = self.base_callback(
+                    subset_indices, positions_nm, cell6_nm, env_indices, env_positions_nm, env_charges
+                )
+            else:
+                res = self.base_callback(subset_indices, positions_nm, cell6_nm)
+            if len(res) == 4:
+                e_base, f_base, v_base, ef_base = res
+                env_forces = [[float(x[0]), float(x[1]), float(x[2])] for x in ef_base]
+            else:
+                e_base, f_base, v_base = res
+                env_forces = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+            energy = float(e_base)
+            forces = [[float(x[0]), float(x[1]), float(x[2])] for x in f_base]
+            vir9 = [float(x) for x in v_base] if v_base is not None else [0.0] * 9
+        else:
+            energy = 0.0
+            forces = [[0.0, 0.0, 0.0] for _ in range(n_qm)]
+            vir9 = [0.0] * 9
+            env_forces = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+
+        if pme_phi is not None and pme_efield is not None:
+            self.last_pme_phi = list(pme_phi)
+            self.last_pme_efield = list(pme_efield)
+            for i in range(n_qm):
+                qi = self.scale * self.subset_charges[i]
+                energy += qi * float(pme_phi[i])
+                forces[i][0] += qi * float(pme_efield[i][0])
+                forces[i][1] += qi * float(pme_efield[i][1])
+                forces[i][2] += qi * float(pme_efield[i][2])
+
+        if dyn_env:
+            return energy, forces, tuple(vir9), env_forces
+        return energy, forces, tuple(vir9)

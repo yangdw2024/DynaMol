@@ -79,7 +79,7 @@ fn run() -> Result<(), String> {
         return analyze::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "transport") {
-        let usage = "usage: dynamol transport <traj.dmtj|traj.xtc> --top <system.top> [--kmc-mode single|multi|exciton|bipolar|all] [--dynamic-disorder] [--polarizable] [--dynamic-coulomb] [--voxel-nm 0.5] [--perc-cutoff 0.7] [--lambda-hole 0.20] [--lambda-elec 0.25] [--v0 0.05] [--beta 5.0] [--coupling-json <file.json>] [--csv-dir <dir>]";
+        let usage = "usage: dynamol transport <traj.dmtj|traj.xtc> --top <system.top> [--kmc-mode single|multi|exciton|bipolar|all] [--dynamic-disorder] [--vib-spectrum] [--tlt-kpm-threshold 1200] [--tlt-kpm-order 256] [--tlt-kpm-vectors 16] [--polarizable] [--dynamic-coulomb] [--voxel-nm 0.5] [--perc-cutoff 0.7] [--lambda-hole 0.20] [--lambda-elec 0.25] [--v0 0.05] [--beta 5.0] [--coupling-json <file.json>] [--csv-dir <dir>]";
         if args.get(1).is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help")) {
             println!("{usage}");
             return Ok(());

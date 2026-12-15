@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const EXTERNAL_FORCE_ABI_VERSION: u32 = 1;
 /// SHM ABI version 2: adds dynamic MM environment coordinates, charges, and reaction force writeback.
 pub const EXTERNAL_FORCE_SHM_ABI_V2: u32 = 2;
+/// SHM ABI version 3: adds long-range SPME potential `phi_MM` and electric field `E_MM` at subset atoms.
+pub const EXTERNAL_FORCE_SHM_ABI_V3: u32 = 3;
 
 /// C-ABI callback signature for external/ML-MM potentials acting on `n_subset` atoms.
 ///
@@ -82,6 +84,41 @@ pub trait ExternalForceProvider: Send + Sync {
         }
         let _ = (env_indices, env_positions, env_charges);
         self.evaluate(cell, subset_positions, out_forces, out_virial)
+    }
+
+    /// Whether this provider requests long-range SPME potential & electric field (SHM ABI v3).
+    fn pme_enabled(&self) -> bool {
+        false
+    }
+
+    /// Evaluate external energy/forces/virial with optional MM environment AND long-range SPME
+    /// reciprocal potential `pme_phi` (kJ/(mol*e)) and electric field `pme_efield` (kJ/(mol*nm*e))
+    /// at each subset atom position.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_with_env_pme(
+        &self,
+        cell: Cell,
+        subset_positions: &[Vec3],
+        env_indices: &[usize],
+        env_positions: &[Vec3],
+        env_charges: &[f64],
+        pme_phi: &[f64],
+        pme_efield: &[Vec3],
+        out_forces: &mut [Vec3],
+        out_env_forces: &mut [Vec3],
+        out_virial: &mut [[f64; 3]; 3],
+    ) -> Result<f64, String> {
+        let _ = (pme_phi, pme_efield);
+        self.evaluate_with_env(
+            cell,
+            subset_positions,
+            env_indices,
+            env_positions,
+            env_charges,
+            out_forces,
+            out_env_forces,
+            out_virial,
+        )
     }
 }
 
@@ -1076,6 +1113,9 @@ pub struct ShmExternalForce {
     env_pos_off: usize,
     env_q_off: usize,
     env_frc_off: usize,
+    v3_off: usize,
+    pme_phi_off: usize,
+    pme_efield_off: usize,
     timeout_ms: u64,
     region: os_mmap::MmapRegion,
     req_seq: AtomicU32,
@@ -1122,6 +1162,47 @@ impl ShmExternalForce {
         )
     }
 
+    /// Return SHM ABI v3 byte offsets:
+    /// `(pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, v3_off, pme_phi_off, pme_efield_off, total_v3)`.
+    #[allow(clippy::type_complexity)]
+    pub fn layout_offsets_v3(
+        n_subset: usize,
+        max_env: usize,
+    ) -> (
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) {
+        let (pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, total_v2) =
+            Self::layout_offsets_v2(n_subset, max_env);
+        let v3_off = total_v2;
+        // v3 header at v3_off: has_pme (u32), reserved (u32) => 8 bytes
+        let pme_phi_off = v3_off + 8;
+        let pme_efield_off = pme_phi_off + 8 * n_subset;
+        let total_v3 = pme_efield_off + 24 * n_subset;
+        (
+            pos_off,
+            frc_off,
+            v2_off,
+            env_idx_off,
+            env_pos_off,
+            env_q_off,
+            env_frc_off,
+            v3_off,
+            pme_phi_off,
+            pme_efield_off,
+            total_v3,
+        )
+    }
+
     pub fn open(shm_path: &Path, subset: Vec<usize>, timeout_ms: u64) -> Result<Self, String> {
         let n = subset.len();
         if n == 0 {
@@ -1148,9 +1229,12 @@ impl ShmExternalForce {
         if magic != SHM_MLMM_MAGIC {
             return Err(format!("ML/MM shm magic mismatch: 0x{magic:016x}"));
         }
-        if abi != EXTERNAL_FORCE_ABI_VERSION && abi != EXTERNAL_FORCE_SHM_ABI_V2 {
+        if abi != EXTERNAL_FORCE_ABI_VERSION
+            && abi != EXTERNAL_FORCE_SHM_ABI_V2
+            && abi != EXTERNAL_FORCE_SHM_ABI_V3
+        {
             return Err(format!(
-                "ML/MM shm ABI mismatch: got {abi}, expected {EXTERNAL_FORCE_ABI_VERSION} or {EXTERNAL_FORCE_SHM_ABI_V2}"
+                "ML/MM shm ABI mismatch: got {abi}, expected {EXTERNAL_FORCE_ABI_VERSION}, {EXTERNAL_FORCE_SHM_ABI_V2}, or {EXTERNAL_FORCE_SHM_ABI_V3}"
             ));
         }
         if shm_n != n {
@@ -1159,11 +1243,11 @@ impl ShmExternalForce {
             ));
         }
 
-        let (v2_off, max_env, env_cutoff, env_idx_off, env_pos_off, env_q_off, env_frc_off) =
-            if abi == EXTERNAL_FORCE_SHM_ABI_V2 {
+        let (v2_off, max_env, env_cutoff, env_idx_off, env_pos_off, env_q_off, env_frc_off, v3_off, pme_phi_off, pme_efield_off) =
+            if abi >= EXTERNAL_FORCE_SHM_ABI_V2 {
                 if file_len < total_v1 + 16 {
                     return Err(format!(
-                        "ML/MM shm v2 '{}' truncated before v2 header ({file_len} < {})",
+                        "ML/MM shm v{abi} '{}' truncated before v2 header ({file_len} < {})",
                         shm_path.display(),
                         total_v1 + 16
                     ));
@@ -1171,19 +1255,31 @@ impl ShmExternalForce {
                 let max_env = unsafe { *(region.ptr.add(total_v1) as *const u32) } as usize;
                 let rc = unsafe { *(region.ptr.add(total_v1 + 8) as *const f64) };
                 if !rc.is_finite() || rc < 0.0 {
-                    return Err(format!("ML/MM shm v2 invalid env_cutoff_nm: {rc}"));
+                    return Err(format!("ML/MM shm v{abi} invalid env_cutoff_nm: {rc}"));
                 }
                 let (_, _, v2_off, e_idx, e_pos, e_q, e_frc, total_v2) =
                     Self::layout_offsets_v2(n, max_env);
                 if file_len < total_v2 {
                     return Err(format!(
-                        "ML/MM shm v2 '{}' too small ({file_len} < {total_v2} bytes for n_subset={n}, max_env={max_env})",
+                        "ML/MM shm v{abi} '{}' too small ({file_len} < {total_v2} bytes for n_subset={n}, max_env={max_env})",
                         shm_path.display()
                     ));
                 }
-                (v2_off, max_env, Some(rc), e_idx, e_pos, e_q, e_frc)
+                if abi == EXTERNAL_FORCE_SHM_ABI_V3 {
+                    let (_, _, _, _, _, _, _, v3_off, pme_phi_off, pme_efield_off, total_v3) =
+                        Self::layout_offsets_v3(n, max_env);
+                    if file_len < total_v3 {
+                        return Err(format!(
+                            "ML/MM shm v3 '{}' too small ({file_len} < {total_v3} bytes for n_subset={n}, max_env={max_env})",
+                            shm_path.display()
+                        ));
+                    }
+                    (v2_off, max_env, Some(rc), e_idx, e_pos, e_q, e_frc, v3_off, pme_phi_off, pme_efield_off)
+                } else {
+                    (v2_off, max_env, Some(rc), e_idx, e_pos, e_q, e_frc, 0, 0, 0)
+                }
             } else {
-                (total_v1, 0, None, 0, 0, 0, 0)
+                (total_v1, 0, None, 0, 0, 0, 0, 0, 0, 0)
             };
 
         // Write global subset indices into the header table once
@@ -1204,6 +1300,9 @@ impl ShmExternalForce {
             env_pos_off,
             env_q_off,
             env_frc_off,
+            v3_off,
+            pme_phi_off,
+            pme_efield_off,
             timeout_ms: timeout_ms.max(100),
             region,
             req_seq: AtomicU32::new(0),
@@ -1224,6 +1323,8 @@ impl ShmExternalForce {
         env_indices: &[usize],
         env_positions: &[Vec3],
         env_charges: &[f64],
+        pme_phi: Option<&[f64]>,
+        pme_efield: Option<&[Vec3]>,
         out_forces: &mut [Vec3],
         out_env_forces: Option<&mut [Vec3]>,
         out_virial: &mut [[f64; 3]; 3],
@@ -1234,7 +1335,7 @@ impl ShmExternalForce {
             return Err("ShmExternalForce subset length mismatch".into());
         }
         let n_env = env_indices.len();
-        if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2 {
+        if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2 {
             if n_env > self.max_env {
                 return Err(format!(
                     "ML/MM shm v2 environment atom count ({n_env}) exceeds max_env ({}); increase max_env on MLMMForceServer",
@@ -1271,7 +1372,7 @@ impl ShmExternalForce {
                 *p_ptr.add(3 * i + 1) = p[1];
                 *p_ptr.add(3 * i + 2) = p[2];
             }
-            if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2 {
+            if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2 {
                 *(self.region.ptr.add(self.v2_off + 4) as *mut u32) = n_env as u32;
                 let ei_ptr = self.region.ptr.add(self.env_idx_off) as *mut u32;
                 let ep_ptr = self.region.ptr.add(self.env_pos_off) as *mut f64;
@@ -1283,6 +1384,24 @@ impl ShmExternalForce {
                     *ep_ptr.add(3 * j + 1) = pj[1];
                     *ep_ptr.add(3 * j + 2) = pj[2];
                     *eq_ptr.add(j) = env_charges[j];
+                }
+            }
+            if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3 {
+                if let (Some(phi), Some(ef)) = (pme_phi, pme_efield)
+                    && phi.len() == n
+                    && ef.len() == n
+                {
+                    *(self.region.ptr.add(self.v3_off) as *mut u32) = 1;
+                    let phi_ptr = self.region.ptr.add(self.pme_phi_off) as *mut f64;
+                    let ef_ptr = self.region.ptr.add(self.pme_efield_off) as *mut f64;
+                    for i in 0..n {
+                        *phi_ptr.add(i) = phi[i];
+                        *ef_ptr.add(3 * i) = ef[i][0];
+                        *ef_ptr.add(3 * i + 1) = ef[i][1];
+                        *ef_ptr.add(3 * i + 2) = ef[i][2];
+                    }
+                } else {
+                    *(self.region.ptr.add(self.v3_off) as *mut u32) = 0;
                 }
             }
         }
@@ -1352,7 +1471,7 @@ impl ShmExternalForce {
                     *slot = f;
                 }
             }
-            if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2
+            if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2
                 && let Some(out_ef) = out_env_forces
             {
                 let ef_ptr = self.region.ptr.add(self.env_frc_off) as *const f64;
@@ -1394,6 +1513,10 @@ impl ExternalForceProvider for ShmExternalForce {
         self.env_cutoff
     }
 
+    fn pme_enabled(&self) -> bool {
+        self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3
+    }
+
     fn evaluate(
         &self,
         cell: Cell,
@@ -1401,7 +1524,18 @@ impl ExternalForceProvider for ShmExternalForce {
         out_forces: &mut [Vec3],
         out_virial: &mut [[f64; 3]; 3],
     ) -> Result<f64, String> {
-        self.evaluate_internal(cell, subset_positions, &[], &[], &[], out_forces, None, out_virial)
+        self.evaluate_internal(
+            cell,
+            subset_positions,
+            &[],
+            &[],
+            &[],
+            None,
+            None,
+            out_forces,
+            None,
+            out_virial,
+        )
     }
 
     fn evaluate_with_env(
@@ -1415,13 +1549,15 @@ impl ExternalForceProvider for ShmExternalForce {
         out_env_forces: &mut [Vec3],
         out_virial: &mut [[f64; 3]; 3],
     ) -> Result<f64, String> {
-        if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2 {
+        if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V2 {
             self.evaluate_internal(
                 cell,
                 subset_positions,
                 env_indices,
                 env_positions,
                 env_charges,
+                None,
+                None,
                 out_forces,
                 Some(out_env_forces),
                 out_virial,
@@ -1431,6 +1567,46 @@ impl ExternalForceProvider for ShmExternalForce {
                 *f = [0.0; 3];
             }
             self.evaluate(cell, subset_positions, out_forces, out_virial)
+        }
+    }
+
+    fn evaluate_with_env_pme(
+        &self,
+        cell: Cell,
+        subset_positions: &[Vec3],
+        env_indices: &[usize],
+        env_positions: &[Vec3],
+        env_charges: &[f64],
+        pme_phi: &[f64],
+        pme_efield: &[Vec3],
+        out_forces: &mut [Vec3],
+        out_env_forces: &mut [Vec3],
+        out_virial: &mut [[f64; 3]; 3],
+    ) -> Result<f64, String> {
+        if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3 {
+            self.evaluate_internal(
+                cell,
+                subset_positions,
+                env_indices,
+                env_positions,
+                env_charges,
+                Some(pme_phi),
+                Some(pme_efield),
+                out_forces,
+                Some(out_env_forces),
+                out_virial,
+            )
+        } else {
+            self.evaluate_with_env(
+                cell,
+                subset_positions,
+                env_indices,
+                env_positions,
+                env_charges,
+                out_forces,
+                out_env_forces,
+                out_virial,
+            )
         }
     }
 }
