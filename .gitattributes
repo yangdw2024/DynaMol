@@ -2,3 +2,4 @@
 # Preserve the bytes bound by the GROMACS reference manifest on all platforms.
 verification/fixtures/molecular-nve/** -text
 verification/fixtures/molecular-nve/**/energies.xvg whitespace=-blank-at-eol
+docs/** linguist-vendored
