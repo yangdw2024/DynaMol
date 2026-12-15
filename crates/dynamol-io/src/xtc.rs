@@ -6,7 +6,7 @@
 
 use crate::traj::TrajFrame;
 use dynamol_core::{Cell, Vec3};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -669,6 +669,52 @@ impl XtcWriter {
             },
             frame_buf: Vec::new(),
         })
+    }
+
+    /// Opens an existing `.xtc` file for appending frames (or creates it if missing/empty).
+    pub fn open_append(path: &Path) -> Result<Self, String> {
+        Self::open_append_with_precision(path, 1000.0)
+    }
+
+    /// Opens an existing `.xtc` file for appending frames with custom precision (or creates it if missing/empty).
+    pub fn open_append_with_precision(path: &Path, precision: f32) -> Result<Self, String> {
+        if !precision.is_finite() || precision <= 0.0 {
+            return Err(format!("invalid XTC precision {precision}"));
+        }
+        if path.exists() {
+            let meta = std::fs::metadata(path)
+                .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+            if meta.len() > 0 {
+                let mut rf = File::open(path)
+                    .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+                let mut hdr = [0u8; 4];
+                rf.read_exact(&mut hdr)
+                    .map_err(|e| format!("cannot read XTC header {}: {e}", path.display()))?;
+                let magic = i32::from_be_bytes(hdr);
+                if magic != XTC_MAGIC_1995 && magic != XTC_MAGIC_2023 {
+                    return Err(format!(
+                        "cannot append to {}: invalid XTC magic {magic}",
+                        path.display()
+                    ));
+                }
+                let f = OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| format!("cannot append {}: {e}", path.display()))?;
+                return Ok(Self {
+                    w: BufWriter::with_capacity(256 * 1024, f),
+                    precision,
+                    qcoords: Vec::new(),
+                    bw: BitWriter {
+                        buf: Vec::new(),
+                        cur: 0,
+                        bits: 0,
+                    },
+                    frame_buf: Vec::new(),
+                });
+            }
+        }
+        Self::create_with_precision(path, precision)
     }
 
     pub fn write_frame(&mut self, frame: &TrajFrame) -> Result<(), String> {

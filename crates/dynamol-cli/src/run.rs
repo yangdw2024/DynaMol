@@ -1155,69 +1155,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     )?;
     if let Some(z0_nm) = pull_z {
         let k_umb = pull_k.unwrap_or(1000.0);
-        let resolve_group = |spec_opt: Option<&str>, default_first_mol: bool| -> Result<(Vec<usize>, Vec<f64>), String> {
-            let indices: Vec<usize> = match spec_opt {
-                Some(spec) => {
-                    let s = spec.trim();
-                    if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(".."))
-                        && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
-                    {
-                        if start == 0 || end < start || end > topo.masses.len() {
-                            return Err(format!("atom range {s} out of 1..={}", topo.masses.len()));
-                        }
-                        (start - 1..end).collect()
-                    } else if s.chars().all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace()) {
-                        let mut v = Vec::new();
-                        for tok in s.split(',') {
-                            let idx: usize = tok.trim().parse().map_err(|_| format!("bad atom index {tok}"))?;
-                            if idx == 0 || idx > topo.masses.len() {
-                                return Err(format!("atom index {idx} out of 1..={}", topo.masses.len()));
-                            }
-                            v.push(idx - 1);
-                        }
-                        v
-                    } else {
-                        let mut v = Vec::new();
-                        let mut off = 0usize;
-                        for block in &model.top.blocks {
-                            let tmpl = &model.top.templates[&block.name];
-                            let n_m = tmpl.atoms.len();
-                            for _ in 0..block.count {
-                                if block.name.eq_ignore_ascii_case(s) {
-                                    v.extend(off..off + n_m);
-                                }
-                                off += n_m;
-                            }
-                        }
-                        if v.is_empty() {
-                            return Err(format!("pull group template '{s}' matched 0 atoms"));
-                        }
-                        v
-                    }
-                }
-                None if default_first_mol => {
-                    if let Some(first_blk) = model.top.blocks.first() {
-                        let n_m = model.top.templates[&first_blk.name].atoms.len();
-                        (0..n_m).collect()
-                    } else {
-                        (0..topo.masses.len()).collect()
-                    }
-                }
-                None => Vec::new(),
-            };
-            if indices.is_empty() {
-                return Ok((Vec::new(), Vec::new()));
-            }
-            let m_tot: f64 = indices.iter().map(|&idx| topo.masses[idx]).sum();
-            let weights: Vec<f64> = if m_tot > 0.0 {
-                indices.iter().map(|&idx| topo.masses[idx] / m_tot).collect()
-            } else {
-                vec![1.0 / (indices.len() as f64); indices.len()]
-            };
-            Ok((indices, weights))
-        };
-        let (group_a, weights_a) = resolve_group(pull_group.as_deref(), true)?;
-        let (group_b, weights_b) = resolve_group(pull_ref.as_deref(), false)?;
+        let (group_a, weights_a) = resolve_mass_group(&model, &topo.masses, pull_group.as_deref(), true)?;
+        let (group_b, weights_b) = resolve_mass_group(&model, &topo.masses, pull_ref.as_deref(), false)?;
         topo.umbrella = Some(UmbrellaRestraint {
             group_a,
             weights_a,
@@ -2218,8 +2157,18 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "box_diag": t.box_diag,
         })).collect::<Vec<_>>(),
     });
+    let final_masses: &[f64] = dyn_state_opt
+        .as_ref()
+        .map_or(&topo.masses, |ds| &ds.masses);
+    if summary.final_velocities.len() != final_masses.len() {
+        return Err(format!(
+            "final velocity/mass length mismatch ({} vs {})",
+            summary.final_velocities.len(),
+            final_masses.len()
+        ));
+    }
     let mut p_final = [0.0f64; 3];
-    for (v, &m) in summary.final_velocities.iter().zip(&topo.masses) {
+    for (v, &m) in summary.final_velocities.iter().zip(final_masses) {
         if m > 0.0 {
             p_final[0] += m * v[0];
             p_final[1] += m * v[1];
@@ -2240,6 +2189,73 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     Ok(())
+}
+
+pub(crate) fn resolve_mass_group(
+    model: &dynamol_io::Model,
+    masses: &[f64],
+    spec_opt: Option<&str>,
+    default_first_mol: bool,
+) -> Result<(Vec<usize>, Vec<f64>), String> {
+    let indices: Vec<usize> = match spec_opt {
+        Some(spec) => {
+            let s = spec.trim();
+            if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(".."))
+                && let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+            {
+                if start == 0 || end < start || end > masses.len() {
+                    return Err(format!("atom range {s} out of 1..={}", masses.len()));
+                }
+                (start - 1..end).collect()
+            } else if s.chars().all(|c| c.is_ascii_digit() || c == ',' || c.is_whitespace()) {
+                let mut v = Vec::new();
+                for tok in s.split(',') {
+                    let idx: usize = tok.trim().parse().map_err(|_| format!("bad atom index {tok}"))?;
+                    if idx == 0 || idx > masses.len() {
+                        return Err(format!("atom index {idx} out of 1..={}", masses.len()));
+                    }
+                    v.push(idx - 1);
+                }
+                v
+            } else {
+                let mut v = Vec::new();
+                let mut off = 0usize;
+                for block in &model.top.blocks {
+                    let tmpl = &model.top.templates[&block.name];
+                    let n_m = tmpl.atoms.len();
+                    for _ in 0..block.count {
+                        if block.name.eq_ignore_ascii_case(s) {
+                            v.extend(off..off + n_m);
+                        }
+                        off += n_m;
+                    }
+                }
+                if v.is_empty() {
+                    return Err(format!("pull group template '{s}' matched 0 atoms"));
+                }
+                v
+            }
+        }
+        None if default_first_mol => {
+            if let Some(first_blk) = model.top.blocks.first() {
+                let n_m = model.top.templates[&first_blk.name].atoms.len();
+                (0..n_m).collect()
+            } else {
+                (0..masses.len()).collect()
+            }
+        }
+        None => Vec::new(),
+    };
+    if indices.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let m_tot: f64 = indices.iter().map(|&idx| masses[idx]).sum();
+    let weights: Vec<f64> = if m_tot > 0.0 {
+        indices.iter().map(|&idx| masses[idx] / m_tot).collect()
+    } else {
+        vec![1.0 / (indices.len() as f64); indices.len()]
+    };
+    Ok((indices, weights))
 }
 
 #[cfg(feature = "cuda")]
@@ -3106,15 +3122,8 @@ fn run_md_cuda(
                     let mut sub_f = vec![[0.0; 3]; subset.len()];
                     let mut sub_v = [[0.0; 3]; 3];
                     if let Some(rc_env) = hook.0.env_cutoff_nm() {
-                        let (all_pos, _, cur_cell) = eng.get_state()?;
-                        let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| all_pos[idx]).collect();
-                        let (env_idx, env_pos, env_q) = select_env_atoms(
-                            cur_cell,
-                            &all_pos,
-                            subset,
-                            &active_topo.charges,
-                            rc_env,
-                        );
+                        let (cur_cell, sub_pos, env_idx, env_pos, env_q) =
+                            eng.gather_env_atoms(subset, rc_env)?;
                         let mut env_f = vec![[0.0; 3]; env_idx.len()];
                         let _ = hook.0.evaluate_with_env(
                             cur_cell,
@@ -3415,88 +3424,70 @@ fn run_md_cuda(
                     break;
                 }
             };
-            // 2. Gather subset (and optional dynamic MM env) coordinates D2H, evaluate external ML/MM hook(s), add forces H2D
+            // 2. Gather subset (and GPU-native screened MM env) coordinates D2H, evaluate external ML/MM hook(s), add forces H2D
             let mut ext_err: Option<String> = None;
-            let needs_env = active_topo
-                .external_forces
-                .iter()
-                .any(|h| h.0.env_cutoff_nm().is_some());
-            let cached_full_state = if needs_env {
-                match eng.get_state() {
-                    Ok((all_p, _, cur_c)) => Some((all_p, cur_c)),
-                    Err(e) => {
-                        ext_err = Some(e);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if ext_err.is_none() {
-                for hook in &active_topo.external_forces {
-                    let subset = hook.0.subset_atoms();
-                    let mut sub_f = vec![[0.0; 3]; subset.len()];
-                    let mut sub_v = [[0.0; 3]; 3];
-                    if let Some(rc_env) = hook.0.env_cutoff_nm() {
-                        let (ref all_pos, cur_cell) = *cached_full_state.as_ref().unwrap();
-                        let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| all_pos[idx]).collect();
-                        let (env_idx, env_pos, env_q) = select_env_atoms(
-                            cur_cell,
-                            all_pos,
-                            subset,
-                            &active_topo.charges,
-                            rc_env,
-                        );
-                        let mut env_f = vec![[0.0; 3]; env_idx.len()];
-                        match hook.0.evaluate_with_env(
-                            cur_cell,
-                            &sub_pos,
-                            &env_idx,
-                            &env_pos,
-                            &env_q,
-                            &mut sub_f,
-                            &mut env_f,
-                            &mut sub_v,
-                        ) {
-                            Ok(e_ext) => {
-                                ext_energy_step += e_ext;
-                                let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
-                                all_idx.extend_from_slice(subset);
-                                all_idx.extend_from_slice(&env_idx);
-                                let mut all_f = Vec::with_capacity(sub_f.len() + env_f.len());
-                                all_f.extend_from_slice(&sub_f);
-                                all_f.extend_from_slice(&env_f);
-                                if let Err(e) = eng.add_subset_forces(&all_idx, &all_f, sub_v) {
-                                    ext_err = Some(e);
-                                    break;
-                                }
-                            }
-                            Err(e) => {
-                                ext_err = Some(e);
-                                break;
-                            }
-                        }
-                    } else {
-                        match eng.gather_subset_pos(subset) {
-                            Ok((sub_cell, sub_pos)) => {
-                                match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
-                                    Ok(e_ext) => {
-                                        ext_energy_step += e_ext;
-                                        if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
-                                            ext_err = Some(e);
-                                            break;
-                                        }
-                                    }
-                                    Err(e) => {
+            for hook in &active_topo.external_forces {
+                let subset = hook.0.subset_atoms();
+                let mut sub_f = vec![[0.0; 3]; subset.len()];
+                let mut sub_v = [[0.0; 3]; 3];
+                if let Some(rc_env) = hook.0.env_cutoff_nm() {
+                    match eng.gather_env_atoms(subset, rc_env) {
+                        Ok((cur_cell, sub_pos, env_idx, env_pos, env_q)) => {
+                            let mut env_f = vec![[0.0; 3]; env_idx.len()];
+                            match hook.0.evaluate_with_env(
+                                cur_cell,
+                                &sub_pos,
+                                &env_idx,
+                                &env_pos,
+                                &env_q,
+                                &mut sub_f,
+                                &mut env_f,
+                                &mut sub_v,
+                            ) {
+                                Ok(e_ext) => {
+                                    ext_energy_step += e_ext;
+                                    let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
+                                    all_idx.extend_from_slice(subset);
+                                    all_idx.extend_from_slice(&env_idx);
+                                    let mut all_f = Vec::with_capacity(sub_f.len() + env_f.len());
+                                    all_f.extend_from_slice(&sub_f);
+                                    all_f.extend_from_slice(&env_f);
+                                    if let Err(e) = eng.add_subset_forces(&all_idx, &all_f, sub_v) {
                                         ext_err = Some(e);
                                         break;
                                     }
                                 }
+                                Err(e) => {
+                                    ext_err = Some(e);
+                                    break;
+                                }
                             }
-                            Err(e) => {
-                                ext_err = Some(e);
-                                break;
+                        }
+                        Err(e) => {
+                            ext_err = Some(e);
+                            break;
+                        }
+                    }
+                } else {
+                    match eng.gather_subset_pos(subset) {
+                        Ok((sub_cell, sub_pos)) => {
+                            match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
+                                Ok(e_ext) => {
+                                    ext_energy_step += e_ext;
+                                    if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
+                                        ext_err = Some(e);
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    ext_err = Some(e);
+                                    break;
+                                }
                             }
+                        }
+                        Err(e) => {
+                            ext_err = Some(e);
+                            break;
                         }
                     }
                 }

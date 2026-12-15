@@ -9,7 +9,7 @@
 
 use crate::run::{
     CommonSimParams, ConstraintMode, TopologyBuildOptions, apply_mdp_to_params,
-    build_full_topology_with_options,
+    build_full_topology_with_options, resolve_mass_group,
 };
 #[cfg(feature = "cuda")]
 use crate::run::build_resident_gpu_engine;
@@ -17,16 +17,18 @@ use dynamol_core::{Cell, Modifier, Vec3};
 use dynamol_cpu::alchemical::AlchemicalConfig;
 #[cfg(feature = "cuda")]
 use dynamol_cpu::engine::{DispCorr, dispersion_correction};
-use dynamol_cpu::engine::{FullTopology, RunConfig, evaluate_full, run_md};
+use dynamol_cpu::engine::{
+    FullTopology, RunConfig, UmbrellaRestraint, evaluate_full, evaluate_umbrella_restraint, run_md,
+};
 use dynamol_cpu::ensemble::{KB, RngState};
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::ResidentGpuEngine;
-use dynamol_io::traj::{TrajFrame, TrajWriter};
+use dynamol_io::traj::{TrajFrame, TrajWriter, count_trajectory_frames_strided};
 use dynamol_io::xtc::XtcWriter;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -35,6 +37,7 @@ use std::time::Instant;
 pub enum RemdMode {
     Tremd,
     Hrex,
+    Reus,
 }
 
 impl RemdMode {
@@ -42,6 +45,7 @@ impl RemdMode {
         match self {
             Self::Tremd => "tremd",
             Self::Hrex => "hrex",
+            Self::Reus => "reus",
         }
     }
 }
@@ -76,6 +80,37 @@ pub fn metropolis_hrex_delta(
 ) -> f64 {
     let beta = 1.0 / (KB * temp_k);
     beta * ((u_i_xj + u_j_xi) - (u_i_xi + u_j_xj))
+}
+
+#[inline]
+fn umbrella_potential_1d(k_umb: f64, z0: f64, z: f64, lz: f64) -> f64 {
+    let mut dz = z - z0;
+    if lz > 0.0 {
+        dz -= lz * (dz / lz).round();
+    }
+    0.5 * k_umb * dz * dz
+}
+
+/// Exact Metropolis exponent for Replica Exchange Umbrella Sampling (REUS) swap between
+/// window `i` (`z0_i`, configuration `z_a`) and window `j` (`z0_j`, configuration `z_b`)
+/// at temperature `T`:
+///   `Delta = beta * [(U_umb,i(z_b) + U_umb,j(z_a)) - (U_umb,i(z_a) + U_umb,j(z_b))]`
+#[inline]
+pub fn metropolis_reus_delta(
+    temp_k: f64,
+    k_umb: f64,
+    z0_i: f64,
+    z0_j: f64,
+    z_a: f64,
+    z_b: f64,
+    lz: f64,
+) -> f64 {
+    let beta = 1.0 / (KB * temp_k);
+    let u_ii = umbrella_potential_1d(k_umb, z0_i, z_a, lz);
+    let u_jj = umbrella_potential_1d(k_umb, z0_j, z_b, lz);
+    let u_ij = umbrella_potential_1d(k_umb, z0_i, z_b, lz);
+    let u_ji = umbrella_potential_1d(k_umb, z0_j, z_a, lz);
+    beta * ((u_ij + u_ji) - (u_ii + u_jj))
 }
 
 /// Tracks replica round-trips across the ladder `0 -> K-1 -> 0` or `K-1 -> 0 -> K-1`.
@@ -161,6 +196,16 @@ struct ReplicaCkpt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct ReusSample {
+    step: u64,
+    time_ps: f64,
+    z_com_nm: f64,
+    z0_nm: f64,
+    u_umbrella_kj: f64,
+    force_z_kj_mol_nm: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct RemdCheckpointPayload {
     mode: String,
     k_states: usize,
@@ -176,6 +221,8 @@ struct RemdCheckpointPayload {
     state_u_sum_bits: Vec<u64>,
     state_u_cnt: Vec<u64>,
     state_u_nk_bits: Vec<Vec<Vec<u64>>>,
+    #[serde(default)]
+    reus_samples: Vec<Vec<ReusSample>>,
     replicas: Vec<ReplicaCkpt>,
 }
 
@@ -242,14 +289,231 @@ struct DemuxWriters {
     state_xtc: Vec<Option<XtcWriter>>,
     state_dmtj: Vec<Option<TrajWriter>>,
     index_csv: BufWriter<File>,
+    mode_label: &'static str,
 }
 
 impl DemuxWriters {
-    fn create(dir: &Path, k_states: usize, fmt: DemuxFormat) -> Result<Self, String> {
+    fn expected_csv_header(k_states: usize) -> String {
+        let mut h = String::from("round,step,time_ps");
+        for r in 0..k_states {
+            h.push_str(&format!(",rep_{r}_state"));
+        }
+        for s in 0..k_states {
+            h.push_str(&format!(",state_{s}_rep"));
+        }
+        h
+    }
+
+    fn open_for_run(
+        dir: &Path,
+        k_states: usize,
+        fmt: DemuxFormat,
+        resume_from_round: Option<u64>,
+    ) -> Result<Self, String> {
         fs::create_dir_all(dir)
             .map_err(|e| format!("create demux dir '{}': {e}", dir.display()))?;
         let want_xtc = matches!(fmt, DemuxFormat::Xtc | DemuxFormat::Both);
         let want_dmtj = matches!(fmt, DemuxFormat::Dmtj | DemuxFormat::Both);
+        let expected_header = Self::expected_csv_header(k_states);
+
+        let mut any_base_exists = dir.join("replica_index.csv").exists();
+        let mut all_traj_exist = true;
+        for k in 0..k_states {
+            if want_xtc {
+                let rp = dir.join(format!("replica_{k}.xtc"));
+                let sp = dir.join(format!("state_{k}.xtc"));
+                any_base_exists |= rp.exists() || sp.exists();
+                all_traj_exist &= rp.exists() && sp.exists();
+            }
+            if want_dmtj {
+                let rp = dir.join(format!("replica_{k}.dmtj"));
+                let sp = dir.join(format!("state_{k}.dmtj"));
+                any_base_exists |= rp.exists() || sp.exists();
+                all_traj_exist &= rp.exists() && sp.exists();
+            }
+        }
+
+        if let Some(r0) = resume_from_round
+            && any_base_exists
+        {
+            let csv_path = dir.join("replica_index.csv");
+            let mut header_ok = false;
+            let mut last_round: Option<u64> = None;
+            let mut prefix_rows: Vec<String> = Vec::new();
+            if csv_path.is_file()
+                && let Ok(raw) = fs::read_to_string(&csv_path)
+            {
+                let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
+                if let Some(hdr) = lines.next()
+                    && hdr.trim() == expected_header
+                {
+                    header_ok = true;
+                    for line in lines {
+                        if let Some(r_tok) = line.split(',').next()
+                            && let Ok(r_val) = r_tok.trim().parse::<u64>()
+                        {
+                            last_round = Some(r_val);
+                            if r_val <= r0 {
+                                prefix_rows.push(line.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Seamless append if CSV ends cleanly at `r0` AND every binary XTC/DMTJ trajectory file
+            // decodes cleanly with exact frame count `r0` (no truncated trailing frame).
+            let mut all_traj_valid = header_ok && all_traj_exist && last_round == Some(r0);
+            if all_traj_valid {
+                let expected_frames = r0 as usize;
+                for k in 0..k_states {
+                    if want_xtc {
+                        let ok_r = count_trajectory_frames_strided(&dir.join(format!("replica_{k}.xtc")), 1, None) == Ok(expected_frames);
+                        let ok_s = count_trajectory_frames_strided(&dir.join(format!("state_{k}.xtc")), 1, None) == Ok(expected_frames);
+                        if !ok_r || !ok_s {
+                            all_traj_valid = false;
+                            break;
+                        }
+                    }
+                    if want_dmtj {
+                        let ok_r = count_trajectory_frames_strided(&dir.join(format!("replica_{k}.dmtj")), 1, None) == Ok(expected_frames);
+                        let ok_s = count_trajectory_frames_strided(&dir.join(format!("state_{k}.dmtj")), 1, None) == Ok(expected_frames);
+                        if !ok_r || !ok_s {
+                            all_traj_valid = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if all_traj_valid {
+                let mut rep_xtc = Vec::with_capacity(k_states);
+                let mut rep_dmtj = Vec::with_capacity(k_states);
+                let mut state_xtc = Vec::with_capacity(k_states);
+                let mut state_dmtj = Vec::with_capacity(k_states);
+                for k in 0..k_states {
+                    rep_xtc.push(if want_xtc {
+                        Some(XtcWriter::open_append(&dir.join(format!("replica_{k}.xtc")))?)
+                    } else {
+                        None
+                    });
+                    rep_dmtj.push(if want_dmtj {
+                        Some(TrajWriter::open_append(&dir.join(format!("replica_{k}.dmtj")))?)
+                    } else {
+                        None
+                    });
+                    state_xtc.push(if want_xtc {
+                        Some(XtcWriter::open_append(&dir.join(format!("state_{k}.xtc")))?)
+                    } else {
+                        None
+                    });
+                    state_dmtj.push(if want_dmtj {
+                        Some(TrajWriter::open_append(&dir.join(format!("state_{k}.dmtj")))?)
+                    } else {
+                        None
+                    });
+                }
+                let csv_file = OpenOptions::new()
+                    .append(true)
+                    .open(&csv_path)
+                    .map_err(|e| format!("append replica_index.csv: {e}"))?;
+                return Ok(Self {
+                    rep_xtc,
+                    rep_dmtj,
+                    state_xtc,
+                    state_dmtj,
+                    index_csv: BufWriter::new(csv_file),
+                    mode_label: "append",
+                });
+            }
+
+            // Otherwise protect existing files from silent truncation by writing segmented
+            // round-offset files where CSV rows match segmented binary frames 1:1 (> r0), while
+            // preserving full replica_index history (<= r0) in replica_index_history + demux_segments.json.
+            let mut suffix = format!("_r{r0:06}");
+            let seg_collides = |suf: &str| -> bool {
+                dir.join(format!("replica_index{suf}.csv")).exists()
+                    || dir.join(format!("replica_0{suf}.xtc")).exists()
+                    || dir.join(format!("replica_0{suf}.dmtj")).exists()
+            };
+            if seg_collides(&suffix) {
+                suffix = format!("_r{r0:06}_{}", std::process::id());
+            }
+            let mut rep_xtc = Vec::with_capacity(k_states);
+            let mut rep_dmtj = Vec::with_capacity(k_states);
+            let mut state_xtc = Vec::with_capacity(k_states);
+            let mut state_dmtj = Vec::with_capacity(k_states);
+            for k in 0..k_states {
+                rep_xtc.push(if want_xtc {
+                    Some(XtcWriter::create(&dir.join(format!("replica_{k}{suffix}.xtc")))?)
+                } else {
+                    None
+                });
+                rep_dmtj.push(if want_dmtj {
+                    Some(TrajWriter::create(&dir.join(format!("replica_{k}{suffix}.dmtj")))?)
+                } else {
+                    None
+                });
+                state_xtc.push(if want_xtc {
+                    Some(XtcWriter::create(&dir.join(format!("state_{k}{suffix}.xtc")))?)
+                } else {
+                    None
+                });
+                state_dmtj.push(if want_dmtj {
+                    Some(TrajWriter::create(&dir.join(format!("state_{k}{suffix}.dmtj")))?)
+                } else {
+                    None
+                });
+            }
+            let hist_name = format!("replica_index_history{suffix}.csv");
+            {
+                let hist_file = File::create(dir.join(&hist_name))
+                    .map_err(|e| format!("create history replica_index CSV: {e}"))?;
+                let mut hw = BufWriter::new(hist_file);
+                writeln!(hw, "{expected_header}").map_err(|e| e.to_string())?;
+                for row in &prefix_rows {
+                    writeln!(hw, "{row}").map_err(|e| e.to_string())?;
+                }
+                hw.flush().map_err(|e| e.to_string())?;
+            }
+            let manifest_path = dir.join("demux_segments.json");
+            let seg_entry = json!({
+                "resume_from_round": r0,
+                "suffix": suffix,
+                "history_csv": hist_name,
+                "history_rounds": prefix_rows.len(),
+                "segment_csv": format!("replica_index{suffix}.csv"),
+            });
+            let mut segments_arr: Vec<serde_json::Value> = if manifest_path.is_file() {
+                fs::read_to_string(&manifest_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.get("segments").and_then(|a| a.as_array()).cloned())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            segments_arr.push(seg_entry);
+            fs::write(
+                &manifest_path,
+                serde_json::to_string_pretty(&json!({ "segments": segments_arr }))
+                    .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| format!("write demux_segments.json: {e}"))?;
+
+            let csv_file = File::create(dir.join(format!("replica_index{suffix}.csv")))
+                .map_err(|e| format!("create segmented replica_index CSV: {e}"))?;
+            let mut index_csv = BufWriter::new(csv_file);
+            writeln!(index_csv, "{expected_header}").map_err(|e| e.to_string())?;
+            return Ok(Self {
+                rep_xtc,
+                rep_dmtj,
+                state_xtc,
+                state_dmtj,
+                index_csv,
+                mode_label: "segmented",
+            });
+        }
+
         let mut rep_xtc = Vec::with_capacity(k_states);
         let mut rep_dmtj = Vec::with_capacity(k_states);
         let mut state_xtc = Vec::with_capacity(k_states);
@@ -279,20 +543,14 @@ impl DemuxWriters {
         let csv_file = File::create(dir.join("replica_index.csv"))
             .map_err(|e| format!("create replica_index.csv: {e}"))?;
         let mut index_csv = BufWriter::new(csv_file);
-        write!(index_csv, "round,step,time_ps").map_err(|e| e.to_string())?;
-        for r in 0..k_states {
-            write!(index_csv, ",rep_{r}_state").map_err(|e| e.to_string())?;
-        }
-        for s in 0..k_states {
-            write!(index_csv, ",state_{s}_rep").map_err(|e| e.to_string())?;
-        }
-        writeln!(index_csv).map_err(|e| e.to_string())?;
+        writeln!(index_csv, "{expected_header}").map_err(|e| e.to_string())?;
         Ok(Self {
             rep_xtc,
             rep_dmtj,
             state_xtc,
             state_dmtj,
             index_csv,
+            mode_label: "create",
         })
     }
 
@@ -476,29 +734,99 @@ fn eval_cuda_total_potential(
     Ok(e.total_potential() + u_dc)
 }
 
+#[cfg(feature = "cuda")]
+fn vrescale_alpha(
+    ke_last: f64,
+    ndof: usize,
+    t_ref: f64,
+    dt_eff: f64,
+    tau_t_ps: f64,
+    rng: &mut RngState,
+) -> f64 {
+    if ke_last <= 0.0 || tau_t_ps <= 0.0 {
+        return 1.0;
+    }
+    let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
+    let c = (-dt_eff / tau_t_ps).exp();
+    let r1 = rng.normal();
+    let s_nm1 = if ndof > 1 {
+        2.0 * rng.gamma(0.5 * ((ndof - 1) as f64))
+    } else {
+        0.0
+    };
+    let ke_new = ke_last
+        + (1.0 - c) * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1) - ke_last)
+        + 2.0 * (ke_last * k_ref / (ndof as f64) * (1.0 - c) * c).sqrt() * r1;
+    (ke_new.max(1e-12) / ke_last).sqrt()
+}
+
+#[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
+fn propagate_cuda_replica(
+    rep: &mut CudaReplica,
+    topo: &FullTopology,
+    cfg: &RunConfig,
+    exchange_every: u64,
+    dt_ps: f64,
+    tau_t_ps: f64,
+    t_ref: f64,
+    ndof: usize,
+    fast_mode: bool,
+    nstcouple: usize,
+) -> Result<f64, String> {
+    let burst_stride = if fast_mode {
+        (nstcouple.max(1) as u64).min(exchange_every)
+    } else {
+        1
+    };
+    let mut s_done = 0u64;
+    while s_done < exchange_every {
+        let chunk = burst_stride.min(exchange_every - s_done);
+        let (es, _) = if fast_mode && chunk > 1 {
+            rep.eng.run_burst(chunk as usize, dt_ps, 1.0, 1.0, 1.0)?
+        } else {
+            rep.eng.eval_and_step(true, dt_ps, 1.0, 1.0, 1.0)?
+        };
+        let dt_eff = dt_ps * (chunk as f64);
+        let alpha = vrescale_alpha(es.kinetic_kj, ndof, t_ref, dt_eff, tau_t_ps, &mut rep.rng);
+        if (alpha - 1.0).abs() > 0.0 {
+            rep.eng.apply_thermo_baro(alpha, 1.0, 1.0, false)?;
+        }
+        s_done += chunk;
+    }
+    eval_cuda_total_potential(&mut rep.eng, topo, cfg, dt_ps, rep.cell)
+}
+
 fn print_remd_usage() {
     println!(
-        "DynaMol Native Replica Exchange MD (T-REMD & Alchemical lambda-HREX)
+        "DynaMol Native Replica Exchange MD (T-REMD, Alchemical lambda-HREX & Umbrella REUS)
 
 USAGE:
-  dynamol remd --gro <in.gro> --top <in.top> --mode tremd|hrex [OPTIONS]
+  dynamol remd --gro <in.gro> --top <in.top> --mode tremd|hrex|reus [OPTIONS]
 
 MODES:
-  --mode tremd --temps t0,t1,...       Temperature REMD (exact sqrt(T_new/T_old) velocity scaling)
-  --mode hrex --lambdas l0,l1,...      Alchemical lambda-HREX (exports u_nk.json/csv for `dynamol mbar`)
+  --mode tremd --temps t0,t1,...               Temperature REMD (exact sqrt(T_new/T_old) velocity scaling)
+  --mode hrex --lambdas l0,l1,...              Alchemical lambda-HREX (exports u_nk.json/csv for `dynamol mbar`)
+  --mode reus --umbrella-centers z0,z1,...     Replica Exchange Umbrella Sampling (exports pmf_win_*.csv -> `dynamol wham`)
 
 COMMON OPTIONS:
   --mdp <file.mdp>                     Optional GROMACS .mdp defaults
   --steps <N>                          Total MD steps per replica (default: 1000)
   --exchange-every <M>                 Steps between adjacent odd/even swap attempts (default: 50)
   --dt <ps>                            Time step in ps (default: 0.002)
-  --temp <K>                           Reference temperature for HREX (default: 300.0)
+  --temp <K>                           Reference temperature for HREX/REUS (default: 300.0)
   --tau-t <ps>                         V-rescale thermostat coupling time (default: 0.5)
   --cutoff <nm>                        Nonbonded cutoff in nm (default: 1.2)
   --no-spme                            Disable SPME electrostatics
   --constraints none|h-bonds|all-bonds Constraint mode (default: none)
   --device cpu|cuda                    Execution backend (default: cpu)
+  --fast                               Enable CUDA mixed-precision 8x8 cluster + Graph backend (T-REMD / REUS)
+  --nstcouple <N>                      Thermostat coupling & Graph burst stride for --fast (default: 1)
   --seed <u64>                         Master RNG seed (default: 42)
+  --umbrella-centers <z0,z1,...>       Umbrella window centers in nm for --mode reus
+  --umbrella-k <f64>                   Umbrella harmonic force constant in kJ/(mol*nm^2) (default: 1000.0)
+  --umbrella-group <spec>              Pull group A (1-based range/list or template name; default: first molecule)
+  --umbrella-ref <spec>                Optional reference group B for relative z_A - z_B
   --alchemical-atoms <spec>            1-based atom list/ranges for HREX (e.g. 1-5)
   --alchemical-resname <name>          Residue name for HREX solute selection
   --coul-lambdas <c0,c1,...>           Optional explicit Coulomb lambdas (default: same as --lambdas)
@@ -507,7 +835,7 @@ COMMON OPTIONS:
   --sc-sigma <f64>                     Beutler soft-core sigma in nm (default: 0.3)
   --sc-power <1|2>                     Beutler soft-core power (default: 1)
   --couple-intramol                    Decouple intramolecular solute-solute interactions
-  --out-dir <dir>                      Output directory for u_nk.json, u_nk.csv, remd_summary.json
+  --out-dir <dir>                      Output directory for u_nk.json/csv, pmf_win_*.csv, remd_summary.json
   --unk-out <file.json>                Explicit output path for MBAR-compatible u_nk.json
   --csv-out <file.csv>                 Explicit output path for u_nk.csv
   --json-out <file.json>               Explicit output path for REMD summary JSON
@@ -559,6 +887,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut sc_power = 1u32;
     let mut sc_coul = false;
     let mut couple_intramol = false;
+    let mut umbrella_centers_spec: Option<String> = None;
+    let mut umbrella_k = 1000.0f64;
+    let mut umbrella_group: Option<String> = None;
+    let mut umbrella_ref: Option<String> = None;
     let mut steps_opt: Option<u64> = None;
     let mut exchange_every = 50u64;
     let mut dt_opt: Option<f64> = None;
@@ -568,6 +900,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut no_spme = false;
     let mut constraint_mode_opt: Option<ConstraintMode> = None;
     let mut device = DeviceKind::Cpu;
+    let mut fast_mode = false;
+    let mut nstcouple = 1usize;
     let mut seed = 42u64;
     let mut out_dir: Option<PathBuf> = None;
     let mut unk_out: Option<PathBuf> = None;
@@ -597,12 +931,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 mode = Some(match m.as_str() {
                     "tremd" | "t-remd" | "temp" => RemdMode::Tremd,
                     "hrex" | "lambda-hrex" | "fep-remd" => RemdMode::Hrex,
-                    _ => return Err(format!("unknown --mode '{m}' (expected tremd|hrex)")),
+                    "reus" | "umbrella" | "us-remd" => RemdMode::Reus,
+                    _ => return Err(format!("unknown --mode '{m}' (expected tremd|hrex|reus)")),
                 });
             }
             "--temps" => temps_spec = Some(next_val(&mut i, "--temps")?),
             "--lambdas" => lambdas_spec = Some(next_val(&mut i, "--lambdas")?),
             "--coul-lambdas" => coul_lambdas_spec = Some(next_val(&mut i, "--coul-lambdas")?),
+            "--umbrella-centers" => {
+                umbrella_centers_spec = Some(next_val(&mut i, "--umbrella-centers")?)
+            }
+            "--umbrella-k" => {
+                umbrella_k = next_val(&mut i, "--umbrella-k")?
+                    .parse()
+                    .map_err(|_| "bad --umbrella-k")?;
+            }
+            "--umbrella-group" => umbrella_group = Some(next_val(&mut i, "--umbrella-group")?),
+            "--umbrella-ref" => umbrella_ref = Some(next_val(&mut i, "--umbrella-ref")?),
             "--alchemical-atoms" => {
                 alchemical_atoms_spec = Some(next_val(&mut i, "--alchemical-atoms")?)
             }
@@ -681,6 +1026,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     _ => return Err(format!("unknown --device '{d}' (expected cpu|cuda)")),
                 };
             }
+            "--fast" => fast_mode = true,
+            "--deterministic" => fast_mode = false,
+            "--nstcouple" => {
+                nstcouple = next_val(&mut i, "--nstcouple")?
+                    .parse::<usize>()
+                    .map_err(|_| "bad --nstcouple")?
+                    .max(1);
+            }
             "--seed" => {
                 seed = next_val(&mut i, "--seed")?
                     .parse()
@@ -718,9 +1071,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let gro_path = gro_path.ok_or("missing required --gro <file.gro>")?;
     let top_path = top_path.ok_or("missing required --top <file.top>")?;
-    let mode = mode.ok_or("missing required --mode tremd|hrex")?;
+    let mode = mode.ok_or("missing required --mode tremd|hrex|reus")?;
     if exchange_every == 0 {
         return Err("--exchange-every must be > 0".into());
+    }
+    if fast_mode && mode == RemdMode::Hrex {
+        return Err("--mode hrex does not support --fast (alchemical kernels require f64)".into());
     }
 
     let mut p = CommonSimParams::default();
@@ -772,13 +1128,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
     )?;
 
+    struct RemdLadder {
+        temps: Vec<f64>,
+        lambdas_vdw: Vec<f64>,
+        lambdas_coul: Vec<f64>,
+        perturbed_atoms: Option<Vec<bool>>,
+        umbrella_centers: Vec<f64>,
+        base_umbrella: Option<UmbrellaRestraint>,
+    }
+
     // Build ladder of states
-    let (temps, lambdas_vdw, lambdas_coul, perturbed_atoms): (
-        Vec<f64>,
-        Vec<f64>,
-        Vec<f64>,
-        Option<Vec<bool>>,
-    ) = match mode {
+    let RemdLadder {
+        temps,
+        lambdas_vdw,
+        lambdas_coul,
+        perturbed_atoms,
+        umbrella_centers,
+        base_umbrella,
+    } = match mode {
         RemdMode::Tremd => {
             let ts = parse_f64_list(
                 temps_spec
@@ -792,7 +1159,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             let k = ts.len();
-            (ts, vec![0.0; k], vec![0.0; k], None)
+            RemdLadder {
+                temps: ts,
+                lambdas_vdw: vec![0.0; k],
+                lambdas_coul: vec![0.0; k],
+                perturbed_atoms: None,
+                umbrella_centers: Vec::new(),
+                base_umbrella: None,
+            }
         }
         RemdMode::Hrex => {
             let l_vdw = parse_f64_list(
@@ -850,7 +1224,61 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if !(t_ref.is_finite() && t_ref > 0.0) {
                 return Err(format!("invalid HREX temperature {t_ref}"));
             }
-            (vec![t_ref; k], l_vdw, l_coul, Some(mask))
+            RemdLadder {
+                temps: vec![t_ref; k],
+                lambdas_vdw: l_vdw,
+                lambdas_coul: l_coul,
+                perturbed_atoms: Some(mask),
+                umbrella_centers: Vec::new(),
+                base_umbrella: None,
+            }
+        }
+        RemdMode::Reus => {
+            let centers = parse_f64_list(
+                umbrella_centers_spec
+                    .as_deref()
+                    .ok_or("--mode reus requires --umbrella-centers z0,z1,...")?,
+                "--umbrella-centers",
+            )?;
+            if !umbrella_k.is_finite() || umbrella_k < 0.0 {
+                return Err(format!("invalid --umbrella-k {umbrella_k}"));
+            }
+            let t_ref = p.temp_ref_k.unwrap_or(300.0);
+            if !(t_ref.is_finite() && t_ref > 0.0) {
+                return Err(format!("invalid REUS temperature {t_ref}"));
+            }
+            let (group_a, weights_a) = resolve_mass_group(
+                &model,
+                &base_topo.masses,
+                umbrella_group.as_deref(),
+                true,
+            )?;
+            if group_a.is_empty() {
+                return Err("REUS umbrella group A matched 0 atoms".into());
+            }
+            let (group_b, weights_b) = resolve_mass_group(
+                &model,
+                &base_topo.masses,
+                umbrella_ref.as_deref(),
+                false,
+            )?;
+            let umb = UmbrellaRestraint {
+                group_a,
+                weights_a,
+                group_b,
+                weights_b,
+                z0_nm: centers[0],
+                k_kj_mol_nm2: umbrella_k,
+            };
+            let k = centers.len();
+            RemdLadder {
+                temps: vec![t_ref; k],
+                lambdas_vdw: vec![0.0; k],
+                lambdas_coul: vec![0.0; k],
+                perturbed_atoms: None,
+                umbrella_centers: centers,
+                base_umbrella: Some(umb),
+            }
         }
     };
 
@@ -893,6 +1321,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut state_cfgs: Vec<RunConfig> = Vec::with_capacity(k_states);
     for s in 0..k_states {
         let mut t = base_topo.clone();
+        if let Some(ref umb) = base_umbrella {
+            let mut u = umb.clone();
+            u.z0_nm = umbrella_centers[s];
+            t.umbrella = Some(u);
+        }
         if let Some(ref mask) = perturbed_atoms {
             let alc = AlchemicalConfig {
                 perturbed_atoms: mask.clone(),
@@ -1050,8 +1483,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
     );
 
+    let mut reus_samples: Vec<Vec<ReusSample>> = loaded_ckpt.as_ref().map_or_else(
+        || vec![Vec::new(); k_states],
+        |c| {
+            if c.reus_samples.len() == k_states {
+                c.reus_samples.clone()
+            } else {
+                vec![Vec::new(); k_states]
+            }
+        },
+    );
+
     let mut demux_writers = if let Some(ref ddir) = demux_out {
-        Some(DemuxWriters::create(ddir, k_states, demux_format)?)
+        Some(DemuxWriters::open_for_run(
+            ddir,
+            k_states,
+            demux_format,
+            loaded_ckpt.as_ref().map(|c| c.completed_rounds),
+        )?)
     } else {
         None
     };
@@ -1117,6 +1566,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for round in start_round..(start_round + n_rounds) {
                 // 1. Propagate every replica for `exchange_every` steps under its current state
                 let mut cur_u = vec![0.0f64; k_states]; // indexed by replica
+                let mut cur_cv = vec![0.0f64; k_states]; // indexed by replica (REUS)
                 if n_threads <= 1 || k_states <= 1 {
                     for r in 0..k_states {
                         let s = state_of_replica[r];
@@ -1142,17 +1592,32 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             &state_topos[s],
                             &state_cfgs[s],
                         )?;
+                        if mode == RemdMode::Reus {
+                            let umb = state_topos[s].umbrella.as_ref().unwrap();
+                            let mut df = vec![[0.0; 3]; replicas[r].positions.len()];
+                            let mut dv = [[0.0; 3]; 3];
+                            let (_u_umb, rz_vir) = evaluate_umbrella_restraint(
+                                replicas[r].cell,
+                                &replicas[r].positions,
+                                umb,
+                                &mut df,
+                                &mut dv,
+                            )?;
+                            cur_cv[r] = rz_vir;
+                        }
                     }
                 } else {
                     let chunk_size = k_states.div_ceil(n_threads);
                     let state_of_rep_ref = &state_of_replica;
                     let topos_ref = &state_topos;
                     let cfgs_ref = &state_cfgs;
+                    let is_reus = mode == RemdMode::Reus;
                     let mut thread_errs: Vec<Option<String>> = vec![None; k_states.div_ceil(chunk_size)];
                     std::thread::scope(|scope| {
-                        for (c_idx, ((rep_chunk, u_chunk), err_slot)) in replicas
+                        for (c_idx, (((rep_chunk, u_chunk), cv_chunk), err_slot)) in replicas
                             .chunks_mut(chunk_size)
                             .zip(cur_u.chunks_mut(chunk_size))
+                            .zip(cur_cv.chunks_mut(chunk_size))
                             .zip(thread_errs.iter_mut())
                             .enumerate()
                         {
@@ -1190,6 +1655,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                                     return;
                                                 }
                                             }
+                                            if is_reus {
+                                                let umb = topos_ref[s].umbrella.as_ref().unwrap();
+                                                let mut df = vec![[0.0; 3]; rep.positions.len()];
+                                                let mut dv = [[0.0; 3]; 3];
+                                                match evaluate_umbrella_restraint(
+                                                    rep.cell,
+                                                    &rep.positions,
+                                                    umb,
+                                                    &mut df,
+                                                    &mut dv,
+                                                ) {
+                                                    Ok((_u, rz_vir)) => cv_chunk[loc] = rz_vir,
+                                                    Err(e) => {
+                                                        *err_slot = Some(e);
+                                                        return;
+                                                    }
+                                                }
+                                            }
                                         }
                                         Err(e) => {
                                             *err_slot = Some(e);
@@ -1208,6 +1691,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let s = state_of_replica[r];
                     state_u_sum[s] += cur_u[r];
                     state_u_cnt[s] += 1;
+                }
+                if mode == RemdMode::Reus {
+                    let step_now = (round + 1) * exchange_every;
+                    let time_now = (step_now as f64) * p.dt_ps;
+                    for r in 0..k_states {
+                        let s = state_of_replica[r];
+                        let z0 = umbrella_centers[s];
+                        let lz = replicas[r].cell.diagonal[2];
+                        let mut dz = cur_cv[r] - z0;
+                        if lz > 0.0 {
+                            dz -= lz * (dz / lz).round();
+                        }
+                        reus_samples[s].push(ReusSample {
+                            step: step_now,
+                            time_ps: time_now,
+                            z_com_nm: z0 + dz,
+                            z0_nm: z0,
+                            u_umbrella_kj: 0.5 * umbrella_k * dz * dz,
+                            force_z_kj_mol_nm: -umbrella_k * dz,
+                        });
+                    }
                 }
 
                 // 2. For HREX, record full K-column reduced potential row u_nk for every state
@@ -1312,6 +1816,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             round_u_mat[st_i][st_j],
                             round_u_mat[st_j][st_i],
                             round_u_mat[st_j][st_j],
+                        ),
+                        RemdMode::Reus => metropolis_reus_delta(
+                            temps[0],
+                            umbrella_k,
+                            umbrella_centers[st_i],
+                            umbrella_centers[st_j],
+                            cur_cv[rep_a],
+                            cur_cv[rep_b],
+                            replicas[rep_a].cell.diagonal[2],
                         ),
                     };
 
@@ -1435,7 +1948,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 &velocities,
                                 &state_topos[s_init],
                                 &state_cfgs[s_init],
-                                false,
+                                fast_mode,
                                 p.nstlist,
                             )?;
                             Ok(CudaReplica {
@@ -1462,7 +1975,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 &vel,
                                 &state_topos[s_init],
                                 &state_cfgs[s_init],
-                                false,
+                                fast_mode,
                                 p.nstlist,
                             )?;
                             Ok(CudaReplica {
@@ -1476,46 +1989,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
                 for round in start_round..(start_round + n_rounds) {
                     let mut cur_u = vec![0.0f64; k_states];
+                    let mut cur_cv = vec![0.0f64; k_states];
+                    let is_reus = mode == RemdMode::Reus;
                     if n_threads <= 1 || k_states <= 1 {
                         for r in 0..k_states {
                             let s = state_of_replica[r];
-                            let t_ref = temps[s];
-                            for _ in 0..exchange_every {
-                                let (es, _) = replicas[r].eng.eval_and_step(
-                                    true,
-                                    p.dt_ps,
-                                    1.0,
-                                    1.0,
-                                    1.0,
-                                )?;
-                                let ke_last = es.kinetic_kj;
-                                if ke_last > 0.0 && p.tau_t_ps > 0.0 {
-                                    let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
-                                    let c = (-p.dt_ps / p.tau_t_ps).exp();
-                                    let r1 = replicas[r].rng.normal();
-                                    let s_nm1 = if ndof > 1 {
-                                        2.0 * replicas[r].rng.gamma(0.5 * ((ndof - 1) as f64))
-                                    } else {
-                                        0.0
-                                    };
-                                    let ke_new = ke_last
-                                        + (1.0 - c)
-                                            * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1) - ke_last)
-                                        + 2.0
-                                            * (ke_last * k_ref / (ndof as f64) * (1.0 - c) * c).sqrt()
-                                            * r1;
-                                    let alpha = (ke_new.max(1e-12) / ke_last).sqrt();
-                                    replicas[r].eng.apply_thermo_baro(alpha, 1.0, 1.0, false)?;
-                                }
-                            }
-                            let cell_r = replicas[r].cell;
-                            cur_u[r] = eval_cuda_total_potential(
-                                &mut replicas[r].eng,
+                            cur_u[r] = propagate_cuda_replica(
+                                &mut replicas[r],
                                 &state_topos[s],
                                 &state_cfgs[s],
+                                exchange_every,
                                 p.dt_ps,
-                                cell_r,
+                                p.tau_t_ps,
+                                temps[s],
+                                ndof,
+                                fast_mode,
+                                nstcouple,
                             )?;
+                            if is_reus {
+                                cur_cv[r] = replicas[r].eng.last_umbrella_cv()?;
+                            }
                         }
                     } else {
                         // Concurrent multi-stream GPU propagation across independent ResidentGpuEngines
@@ -1529,9 +2022,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         let mut thread_errs: Vec<Option<String>> =
                             vec![None; k_states.div_ceil(chunk_size)];
                         std::thread::scope(|scope| {
-                            for (c_idx, ((rep_chunk, u_chunk), err_slot)) in replicas
+                            for (c_idx, (((rep_chunk, u_chunk), cv_chunk), err_slot)) in replicas
                                 .chunks_mut(chunk_size)
                                 .zip(cur_u.chunks_mut(chunk_size))
+                                .zip(cur_cv.chunks_mut(chunk_size))
                                 .zip(thread_errs.iter_mut())
                                 .enumerate()
                             {
@@ -1540,58 +2034,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                     for (loc, rep) in rep_chunk.iter_mut().enumerate() {
                                         let r = base_r + loc;
                                         let s = state_of_rep_ref[r];
-                                        let t_ref = temps_ref[s];
-                                        for _ in 0..exchange_every {
-                                            let (es, _) = match rep.eng.eval_and_step(
-                                                true, dt_ps, 1.0, 1.0, 1.0,
-                                            ) {
-                                                Ok(v) => v,
-                                                Err(e) => {
-                                                    *err_slot = Some(e);
-                                                    return;
-                                                }
-                                            };
-                                            let ke_last = es.kinetic_kj;
-                                            if ke_last > 0.0 && tau_t_ps > 0.0 {
-                                                let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
-                                                let c = (-dt_ps / tau_t_ps).exp();
-                                                let r1 = rep.rng.normal();
-                                                let s_nm1 = if ndof > 1 {
-                                                    2.0 * rep.rng.gamma(0.5 * ((ndof - 1) as f64))
-                                                } else {
-                                                    0.0
-                                                };
-                                                let ke_new = ke_last
-                                                    + (1.0 - c)
-                                                        * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1)
-                                                            - ke_last)
-                                                    + 2.0
-                                                        * (ke_last * k_ref / (ndof as f64)
-                                                            * (1.0 - c)
-                                                            * c)
-                                                            .sqrt()
-                                                        * r1;
-                                                let alpha = (ke_new.max(1e-12) / ke_last).sqrt();
-                                                if let Err(e) =
-                                                    rep.eng.apply_thermo_baro(alpha, 1.0, 1.0, false)
-                                                {
-                                                    *err_slot = Some(e);
-                                                    return;
-                                                }
-                                            }
-                                        }
-                                        let cell_r = rep.cell;
-                                        match eval_cuda_total_potential(
-                                            &mut rep.eng,
+                                        match propagate_cuda_replica(
+                                            rep,
                                             &topos_ref[s],
                                             &cfgs_ref[s],
+                                            exchange_every,
                                             dt_ps,
-                                            cell_r,
+                                            tau_t_ps,
+                                            temps_ref[s],
+                                            ndof,
+                                            fast_mode,
+                                            nstcouple,
                                         ) {
                                             Ok(u) => u_chunk[loc] = u,
                                             Err(e) => {
                                                 *err_slot = Some(e);
                                                 return;
+                                            }
+                                        }
+                                        if is_reus {
+                                            match rep.eng.last_umbrella_cv() {
+                                                Ok(cv) => cv_chunk[loc] = cv,
+                                                Err(e) => {
+                                                    *err_slot = Some(e);
+                                                    return;
+                                                }
                                             }
                                         }
                                     }
@@ -1606,6 +2073,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         let s = state_of_replica[r];
                         state_u_sum[s] += cur_u[r];
                         state_u_cnt[s] += 1;
+                    }
+                    if is_reus {
+                        let step_now = (round + 1) * exchange_every;
+                        let time_now = (step_now as f64) * p.dt_ps;
+                        for r in 0..k_states {
+                            let s = state_of_replica[r];
+                            let z0 = umbrella_centers[s];
+                            let lz = replicas[r].cell.diagonal[2];
+                            let mut dz = cur_cv[r] - z0;
+                            if lz > 0.0 {
+                                dz -= lz * (dz / lz).round();
+                            }
+                            reus_samples[s].push(ReusSample {
+                                step: step_now,
+                                time_ps: time_now,
+                                z_com_nm: z0 + dz,
+                                z0_nm: z0,
+                                u_umbrella_kj: 0.5 * umbrella_k * dz * dz,
+                                force_z_kj_mol_nm: -umbrella_k * dz,
+                            });
+                        }
                     }
 
                     let mut round_u_mat: Vec<Vec<f64>> = Vec::new();
@@ -1675,6 +2163,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 round_u_mat[st_j][st_i],
                                 round_u_mat[st_j][st_j],
                             ),
+                            RemdMode::Reus => metropolis_reus_delta(
+                                temps[0],
+                                umbrella_k,
+                                umbrella_centers[st_i],
+                                umbrella_centers[st_j],
+                                cur_cv[rep_a],
+                                cur_cv[rep_b],
+                                replicas[rep_a].cell.diagonal[2],
+                            ),
                         };
 
                         let accept = delta <= 0.0 || exchange_rng.uniform_open0() < (-delta).exp();
@@ -1690,6 +2187,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 let s_b = (temps[st_i] / temps[st_j]).sqrt();
                                 replicas[rep_a].eng.apply_thermo_baro(s_a, 1.0, 1.0, false)?;
                                 replicas[rep_b].eng.apply_thermo_baro(s_b, 1.0, 1.0, false)?;
+                            } else if mode == RemdMode::Reus {
+                                replicas[rep_a]
+                                    .eng
+                                    .set_umbrella_params(umbrella_centers[st_j], umbrella_k)?;
+                                replicas[rep_b]
+                                    .eng
+                                    .set_umbrella_params(umbrella_centers[st_i], umbrella_k)?;
                             }
                         }
                         st_i += 2;
@@ -1793,6 +2297,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         .collect()
                 })
                 .collect(),
+            reus_samples: if mode == RemdMode::Reus {
+                reus_samples.clone()
+            } else {
+                Vec::new()
+            },
             replicas: final_replica_ckpts,
         };
         write_remd_checkpoint(cp_out, &payload)?;
@@ -1904,9 +2413,70 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    let mut reus_csv_paths: Vec<String> = Vec::new();
+    let mut reus_windows_json: Option<String> = None;
+    if mode == RemdMode::Reus {
+        let reus_dir = out_dir
+            .clone()
+            .or_else(|| {
+                effective_json_out
+                    .as_ref()
+                    .and_then(|j| j.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf))
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        fs::create_dir_all(&reus_dir)
+            .map_err(|e| format!("failed to create REUS dir {}: {e}", reus_dir.display()))?;
+        let mut win_meta = Vec::with_capacity(k_states);
+        for (s, samples) in reus_samples.iter().enumerate() {
+            let fname = format!("pmf_win_{s:02}.csv");
+            let cpath = reus_dir.join(&fname);
+            let f = File::create(&cpath)
+                .map_err(|e| format!("failed to create {}: {e}", cpath.display()))?;
+            let mut w = BufWriter::new(f);
+            writeln!(w, "# z0={:.8} k={:.8}", umbrella_centers[s], umbrella_k)
+                .map_err(|e| e.to_string())?;
+            writeln!(w, "step,time_ps,z_com_nm,z0_nm,u_umbrella_kj,force_z_kj_mol_nm")
+                .map_err(|e| e.to_string())?;
+            for smp in samples {
+                writeln!(
+                    w,
+                    "{},{:.6},{:.8},{:.8},{:.8},{:.8}",
+                    smp.step,
+                    smp.time_ps,
+                    smp.z_com_nm,
+                    smp.z0_nm,
+                    smp.u_umbrella_kj,
+                    smp.force_z_kj_mol_nm
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            w.flush().map_err(|e| e.to_string())?;
+            reus_csv_paths.push(cpath.display().to_string());
+            win_meta.push(json!({
+                "z0": umbrella_centers[s],
+                "k": umbrella_k,
+                "csv": fname,
+                "label": format!("win_{s:02}"),
+            }));
+        }
+        let wjson_path = reus_dir.join("windows.json");
+        let wjson_payload = json!({
+            "temperature_k": temps[0],
+            "windows": win_meta,
+        });
+        fs::write(
+            &wjson_path,
+            serde_json::to_string_pretty(&wjson_payload).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("failed to write {}: {e}", wjson_path.display()))?;
+        reus_windows_json = Some(wjson_path.display().to_string());
+    }
+
     let summary_json = json!({
         "mode": mode.as_str(),
         "device": match device { DeviceKind::Cpu => "cpu", DeviceKind::Cuda => "cuda" },
+        "fast": fast_mode,
+        "nstcouple": nstcouple,
         "threads": n_threads,
         "n_replicas": k_states,
         "total_steps_per_replica": total_steps,
@@ -1917,6 +2487,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "temps_k": temps,
         "lambdas_vdw": lambdas_vdw,
         "lambdas_coul": lambdas_coul,
+        "umbrella_centers": umbrella_centers,
+        "umbrella_k": if mode == RemdMode::Reus { Some(umbrella_k) } else { None },
+        "pmf_win_csvs": reus_csv_paths,
+        "windows_json": reus_windows_json,
+        "demux_mode": demux_writers.as_ref().map(|dw| dw.mode_label),
         "adjacent_acceptance_rates": adj_acc,
         "acceptance_matrix": acc_mat,
         "round_trip_counts": tracker.round_trips,
@@ -2175,5 +2750,137 @@ mod tests {
                 "HREX adjacent acceptance[{i}]={rate:.3} outside healthy range"
             );
         }
+    }
+
+    #[test]
+    fn reus_to_wham_recovers_exact_double_well_pmf() {
+        use crate::wham::{UmbrellaWindow, WhamConfig, solve_wham};
+
+        // 1D asymmetric double-well potential V(x) = barrier * (x^2 - 1)^2 + tilt * x
+        // with barrier = 8.0 kJ/mol (> 3 kBT at 300 K) and tilt = 1.5 kJ/(mol*nm)
+        let temp = 300.0;
+        let barrier = 8.0;
+        let tilt = 1.5;
+        let v_true = |x: f64| -> f64 { barrier * (x * x - 1.0).powi(2) + tilt * x };
+        let f_true = |x: f64| -> f64 { -4.0 * barrier * x * (x * x - 1.0) - tilt };
+
+        let centers: Vec<f64> = (-6..=6).map(|k| (k as f64) * 0.2).collect();
+        let k_states = centers.len();
+        let k_umb = 120.0;
+        let mass = 1.0;
+        let dt: f64 = 0.015;
+        let tau_t: f64 = 0.15;
+        let n_rounds = 3000;
+        let steps_per_round = 15;
+
+        let mut x = centers.clone();
+        let mut v = vec![0.0f64; k_states];
+        let mut state_of_rep: Vec<usize> = (0..k_states).collect();
+        let mut rep_of_state: Vec<usize> = (0..k_states).collect();
+        let mut rng = RngState::from_seed(20261216);
+        let mut win_samples: Vec<Vec<f64>> = vec![Vec::new(); k_states];
+        let mut adj_acc = vec![0u64; k_states - 1];
+        let mut adj_att = vec![0u64; k_states - 1];
+
+        for round in 0..n_rounds {
+            for r in 0..k_states {
+                let s = state_of_rep[r];
+                let z0 = centers[s];
+                let c = (-dt / tau_t).exp();
+                let sigma_v = (KB * temp / mass * (1.0 - c * c)).sqrt();
+                for _ in 0..steps_per_round {
+                    let f = f_true(x[r]) - k_umb * (x[r] - z0);
+                    v[r] += 0.5 * dt * f / mass;
+                    x[r] += 0.5 * dt * v[r];
+                    v[r] = c * v[r] + sigma_v * rng.normal();
+                    x[r] += 0.5 * dt * v[r];
+                    let f2 = f_true(x[r]) - k_umb * (x[r] - z0);
+                    v[r] += 0.5 * dt * f2 / mass;
+                }
+            }
+            if round >= 300 {
+                for s in 0..k_states {
+                    let r = rep_of_state[s];
+                    win_samples[s].push(x[r]);
+                }
+            }
+            let parity = round % 2;
+            let mut i = parity;
+            while i + 1 < k_states {
+                let j = i + 1;
+                let ra = rep_of_state[i];
+                let rb = rep_of_state[j];
+                let delta = metropolis_reus_delta(
+                    temp,
+                    k_umb,
+                    centers[i],
+                    centers[j],
+                    x[ra],
+                    x[rb],
+                    0.0,
+                );
+                adj_att[i] += 1;
+                if delta <= 0.0 || rng.uniform_open0() < (-delta).exp() {
+                    adj_acc[i] += 1;
+                    state_of_rep[ra] = j;
+                    state_of_rep[rb] = i;
+                    rep_of_state[i] = rb;
+                    rep_of_state[j] = ra;
+                }
+                i += 2;
+            }
+        }
+
+        for i in 0..(k_states - 1) {
+            let rate = (adj_acc[i] as f64) / (adj_att[i] as f64);
+            assert!(
+                (0.25..=0.95).contains(&rate),
+                "REUS adjacent acceptance[{i}]={rate:.3} outside healthy range"
+            );
+        }
+
+        let windows: Vec<UmbrellaWindow> = centers
+            .iter()
+            .enumerate()
+            .map(|(s, &z0)| UmbrellaWindow {
+                center: z0,
+                k: k_umb,
+                samples: win_samples[s].clone(),
+                label: format!("win_{s:02}"),
+            })
+            .collect();
+        let wcfg = WhamConfig {
+            temperature_k: temp,
+            bins: 48,
+            min_val: Some(-1.2),
+            max_val: Some(1.2),
+            boot_samples: 0,
+            ..Default::default()
+        };
+        let wres = solve_wham(&windows, &wcfg).expect("WHAM solve on REUS");
+        assert!(wres.converged);
+
+        // Align PMF minimum and check RMS error against analytic V_true(x)
+        let mut errs = Vec::new();
+        let min_v = wres
+            .bins
+            .iter()
+            .filter_map(|b| b.pmf_kj_mol.map(|p| (b.center, p)))
+            .collect::<Vec<_>>();
+        let offset = min_v
+            .iter()
+            .map(|&(xc, pmf)| pmf - v_true(xc))
+            .sum::<f64>()
+            / (min_v.len() as f64);
+        for (xc, pmf) in min_v {
+            if xc.abs() <= 1.05 {
+                errs.push((pmf - offset - v_true(xc)).abs());
+            }
+        }
+        let rms = (errs.iter().map(|e| e * e).sum::<f64>() / (errs.len() as f64)).sqrt();
+        assert!(
+            rms < 0.25,
+            "REUS->WHAM double-well PMF RMS={rms:.4} kJ/mol exceeds 0.25"
+        );
     }
 }

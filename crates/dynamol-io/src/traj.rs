@@ -5,7 +5,7 @@
 //!   ~0.00023 nm resolution on a 15 nm box — 4x finer than GROMACS XTC default 0.001 nm).
 
 use dynamol_core::{Cell, Vec3};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
@@ -48,6 +48,42 @@ impl TrajWriter {
             version,
             frame_buf: Vec::new(),
         })
+    }
+
+    /// Opens an existing `.dmtj` file for appending frames (preserving its v1/v2 format),
+    /// or creates a new v1 `.dmtj` file if missing/empty.
+    pub fn open_append(path: &Path) -> Result<Self, String> {
+        if path.exists() {
+            let meta = std::fs::metadata(path)
+                .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+            if meta.len() > 0 {
+                let mut rf = File::open(path)
+                    .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+                let mut hdr = [0u8; 8];
+                rf.read_exact(&mut hdr)
+                    .map_err(|e| format!("cannot read DMTJ header {}: {e}", path.display()))?;
+                if &hdr[0..4] != MAGIC {
+                    return Err(format!("cannot append to {}: invalid DMTJ magic", path.display()));
+                }
+                let version = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+                if version != FORMAT_V1 && version != FORMAT_V2_QUANT16 {
+                    return Err(format!(
+                        "cannot append to {}: unsupported DMTJ version {version}",
+                        path.display()
+                    ));
+                }
+                let f = OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| format!("cannot append {}: {e}", path.display()))?;
+                return Ok(Self {
+                    w: BufWriter::with_capacity(256 * 1024, f),
+                    version,
+                    frame_buf: Vec::new(),
+                });
+            }
+        }
+        Self::create(path)
     }
 
     pub fn write_frame(&mut self, frame: &TrajFrame) -> Result<(), String> {

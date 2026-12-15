@@ -30,7 +30,7 @@ jobs:
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
           python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py
-          python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.13.0'; assert hasattr(dynamol, 'DynaMolEngine'); assert hasattr(dynamol, 'ExternalForceSpec'); assert hasattr(dynamol, 'MLMMForceServer'); assert hasattr(dynamol, 'TopologyElementMapper'); assert hasattr(dynamol, 'TorchMLIPAdapter'); assert hasattr(dynamol, 'OnnxMLIPAdapter'); assert hasattr(dynamol, 'LinkAtomScheme'); assert hasattr(dynamol, 'SubtractiveONIOMAdapter'); assert hasattr(dynamol, 'AseCalculatorAdapter'); assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2"
+          python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.14.0'; assert hasattr(dynamol, 'DynaMolEngine'); assert hasattr(dynamol, 'ExternalForceSpec'); assert hasattr(dynamol, 'MLMMForceServer'); assert hasattr(dynamol, 'TopologyElementMapper'); assert hasattr(dynamol, 'TorchMLIPAdapter'); assert hasattr(dynamol, 'OnnxMLIPAdapter'); assert hasattr(dynamol, 'LinkAtomScheme'); assert hasattr(dynamol, 'SubtractiveONIOMAdapter'); assert hasattr(dynamol, 'AseCalculatorAdapter'); assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2"
           cargo run --release --bin dynamol --locked -- --version
           cargo run --release --bin dynamol --locked -- wham --help
           cargo run --release --bin dynamol --locked -- mbar --help

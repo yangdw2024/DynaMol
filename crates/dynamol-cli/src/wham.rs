@@ -612,6 +612,7 @@ fn load_pmf_csv(path: &Path, default_k: Option<f64>) -> Result<UmbrellaWindow, S
 fn load_windows_json(
     path: &Path,
     periodic_override: &mut Option<f64>,
+    temp_override: Option<&mut f64>,
 ) -> Result<Vec<UmbrellaWindow>, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
@@ -626,6 +627,13 @@ fn load_windows_json(
             && let Some(p) = obj.get("periodic").and_then(Value::as_f64)
         {
             *periodic_override = Some(p);
+        }
+        if let Some(t_out) = temp_override
+            && let Some(tk) = obj.get("temperature_k").and_then(Value::as_f64)
+            && tk.is_finite()
+            && tk > 0.0
+        {
+            *t_out = tk;
         }
         obj.get("windows")
             .and_then(Value::as_array)
@@ -708,6 +716,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut cfg = WhamConfig::default();
     let mut out_csv: Option<PathBuf> = None;
     let mut default_k: Option<f64> = None;
+    let mut temp_explicit = false;
 
     let next = |i: usize| -> Result<&str, String> {
         args.get(i + 1)
@@ -724,6 +733,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--temp" | "-T" => {
                 cfg.temperature_k = next(i)?.parse().map_err(|_| "bad --temp")?;
+                temp_explicit = true;
                 i += 2;
             }
             "--bins" => {
@@ -791,7 +801,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .and_then(|s| s.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
             if is_json {
-                let mut w = load_windows_json(&path, &mut cfg.periodic)?;
+                let t_mut = if temp_explicit { None } else { Some(&mut cfg.temperature_k) };
+                let mut w = load_windows_json(&path, &mut cfg.periodic, t_mut)?;
                 windows.append(&mut w);
             } else {
                 windows.push(load_pmf_csv(&path, default_k)?);

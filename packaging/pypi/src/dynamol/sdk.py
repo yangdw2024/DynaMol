@@ -317,6 +317,7 @@ class DynaMolEngine:
         use_disorder: bool = True,
         polarizable: bool = False,
         dynamic_coulomb: bool = False,
+        dynamic_disorder: bool = False,
         coupling_json: str | Path | None = None,
         csv_dir: str | Path | None = None,
         extra_args: Sequence[str] | None = None,
@@ -343,6 +344,8 @@ class DynaMolEngine:
             extra.append("--polarizable")
         if dynamic_coulomb:
             extra.append("--dynamic-coulomb")
+        if dynamic_disorder:
+            extra.append("--dynamic-disorder")
         if coupling_json is not None:
             extra.extend(["--coupling-json", str(coupling_json)])
         if extra_args:
@@ -776,6 +779,12 @@ class DynaMolEngine:
         no_spme: bool = False,
         constraints: str = "none",
         device: str = "cpu",
+        fast: bool = False,
+        nstcouple: int | None = None,
+        umbrella_centers: Sequence[float] | None = None,
+        umbrella_k: float | None = None,
+        umbrella_group: str | None = None,
+        umbrella_ref: str | None = None,
         seed: int = 42,
         out_dir: str | Path | None = None,
         unk_out: str | Path | None = None,
@@ -847,6 +856,18 @@ class DynaMolEngine:
             args.append("--vdw-only")
         if no_spme:
             args.append("--no-spme")
+        if fast:
+            args.append("--fast")
+        if nstcouple is not None:
+            args += ["--nstcouple", str(int(nstcouple))]
+        if umbrella_centers is not None:
+            args += ["--umbrella-centers", ",".join(str(z) for z in umbrella_centers)]
+        if umbrella_k is not None:
+            args += ["--umbrella-k", str(umbrella_k)]
+        if umbrella_group is not None:
+            args += ["--umbrella-group", umbrella_group]
+        if umbrella_ref is not None:
+            args += ["--umbrella-ref", umbrella_ref]
         if out_dir is not None:
             args += ["--out-dir", str(Path(out_dir).resolve())]
         if unk_out is not None:

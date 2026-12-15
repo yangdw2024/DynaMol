@@ -1382,6 +1382,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.dynamic_coulomb = true;
                 i += 1;
             }
+            "--dynamic-disorder" => {
+                morph_cfg.dynamic_disorder = true;
+                morph_cfg.enabled = true;
+                morph_cfg.transport = true;
+                i += 1;
+            }
             "--forster-r0" => {
                 morph_cfg.forster_r0_nm = next(i)?.parse().map_err(|_| "bad --forster-r0")?;
                 i += 2;

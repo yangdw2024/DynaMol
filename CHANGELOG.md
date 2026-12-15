@@ -2,6 +2,26 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.14.0] - 2026-12-15
+
+Backward-compatible minor feature release delivering **Non-Blocking Multi-Stream CUDA REMD & REUS (`dynamol wham`)**, **GPU-Native Environment Cutoff Sphere ML/MM (Zero Full-Box D2H Copy) + $C^1$-Smooth Onsager Reaction-Field**, **Peierls Off-Diagonal Dynamic Disorder & Transient Localization Theory (TLT)**, and closure of all v1.13.0 independent audit residuals.
+
+### Added
+- **Non-Blocking Multi-Stream CUDA REMD & REUS (`crates/dynamol-cuda/src/resident_m3.cu`, `resident.rs`, `remd.rs`, `wham.rs`, `sdk.py`)**:
+  - Migrated all `f64` kernels, cuFFT (`h->stream_nb`), setup transfers, and memory copies onto per-engine `cudaStreamNonBlocking`, eliminating global `cudaDeviceSynchronize()` cross-stream bottlenecks. Achieved **`4.61x`** (`f64`: `201.3 -> 927.4 step/s`) and **`2.10x`** (`--fast` CUDA Graph: `4498.4 -> 9439.2 step/s`) throughput speedup on 8 replicas.
+  - Added `--mode reus --umbrella-centers z0,z1,... --umbrella-k <k> [--umbrella-group <spec>] [--umbrella-ref <spec>]` plus `--fast` and `--nstcouple`, with exact Metropolis bias-center swaps and direct `pmf_win_*.csv` + `windows.json` export into `dynamol wham` (`temperature_k` auto-parsed when `--temp` is omitted). Verified exact analytical double-well PMF recovery and 6-window water-vapor slab REUS (`CPU` `3` round-trips, `CUDA f64` `3` round-trips, `CUDA --fast` `2` round-trips).
+- **GPU-Native Environment Cutoff Sphere ML/MM & Onsager Reaction-Field (`resident_m3.cu`, `resident.rs`, `run.rs`, `mlmm.py`)**:
+  - Added `gather_env_atoms_gpu` (`k_mark_subset_mask` + `k_gather_env_atoms` with exact 27-image triclinic MIC and strict `0 <= idx < n_atoms` device/host bounds guards), eliminating per-step full-box `get_state()` D2H transfers (`99/2104` atoms copied on a 2,104-atom water box = **`95.3%` D2H bandwidth reduction** with **`0.00e+00`** per-atom pos/charge error).
+  - Upgraded `mlmm.py` with $C^1$-smooth force-shifted Onsager Reaction-Field (`coulomb_scheme="shifted_force" | "reaction_field"`, `eps_rf`), constructor parameter validation, and covalent boundary `excluded_pairs` support (`LinkAtomScheme` cut-bond auto-exclusion): verified central FD `4.26e-08`, Newton's 3rd law `5.73e-14`, `eps_rf=1` parity `2.84e-14`, and 2,104-atom CUDA NVE $\Delta t$-convergence **`2.04x`** with `|ΔP| = 1.26e-12 amu·nm/ps`.
+- **Peierls Off-Diagonal Dynamic Disorder & TLT (`crates/dynamol-cli/src/morphology.rs`, `analyze.rs`, `main.rs`, `sdk.py`)**:
+  - Added `--dynamic-disorder` (`DynaMolEngine.transport(..., dynamic_disorder=True)`): tracks pair transfer integrals $J_{ij}(t)$ and site energies $E_i(t)$ across consecutive MD frames, computes Bessel-corrected $\sigma_J$, $g_{\text{Peierls}}$, $\lambda_{\text{Peierls}}$, autocorrelations $C_J(\tau), C_E(\tau)$, and $\tau_{\text{vib}}$ (with `tau_vib_clamped` and `acf_dt_ps` telemetry).
+  - Solves per-frame 3D $\pi$-$\pi$ tight-binding Hamiltonians via exact BFS connected-component decomposition (`comp_n <= 1200` Householder/QL eigensolve, zero rank collapse) and evaluates $L_{\text{loc}}^2$ and $\mu_{\text{TLT}}$ across `Binary` + `BT1..BT4` (`dynamic_disorder.csv`, `docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png`).
+
+### Fixed
+- **v1.13.0 Independent Audit Residuals (`run.rs`, `remd.rs`, `dynamol-io`)**:
+  - Fixed `final_momentum_amu_nm_ps` in `run.rs` to compute active COM momentum using post-evaporation `dyn_state_opt.masses` (`max|ΔP| = 1.532e-03 amu·nm/ps` vs surviving `.gro` across `40/52` atoms).
+  - Added `XtcWriter::open_append` and `TrajWriter::open_append` (`dynamol-io`) plus `--demux-out` resume protection in `remd.rs`: validates binary `.xtc`/`.dmtj` frame counts via `count_trajectory_frames_strided` before appending, and writes 1:1 segmented `_rXXXXXX` trajectories + `replica_index_history_r*.csv` + `demux_segments.json` on checkpoint rollbacks without silent truncation.
+
 ## [1.13.0] - 2026-12-15
 
 Backward-compatible minor feature release delivering **Dynamic Electrostatic Embedding ML/MM (SHM ABI v2) with Subtractive ONIOM, Link-Atom & ASE Calculator bridges**, **Production REMD Engine (multi-threaded concurrency, bit-exact atomic checkpoint resume, and continuous replica/state trajectory demux)**, **VOTCA-XTP-grade Thole-damped polarizable environment ($P^\pm$) & dynamic screened Coulomb bipolar ToF kMC**, and unconstrained Leapfrog `f64` velocity precision hardening across CPU and CUDA.

@@ -306,6 +306,17 @@ unsafe extern "C" {
         k_umb: f64,
     ) -> i32;
 
+    fn dynamol_cuda_resident_set_umbrella_params(
+        ptr: *mut c_void,
+        z0: f64,
+        k_umb: f64,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_get_umbrella_cv(
+        ptr: *mut c_void,
+        h_cv_out: *mut f64,
+    ) -> i32;
+
     fn dynamol_cuda_resident_set_metad(
         ptr: *mut c_void,
         cv_kind: i32,
@@ -363,6 +374,20 @@ unsafe extern "C" {
         n_subset: i32,
         h_pos_out: *mut f64,
         h_cell6_out: *mut f64,
+    ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn dynamol_cuda_resident_gather_env_atoms(
+        ptr: *mut c_void,
+        h_subset_idx: *const i32,
+        n_subset: i32,
+        env_cutoff_nm: f64,
+        h_sub_pos_out: *mut f64,
+        h_cell6_out: *mut f64,
+        h_n_env_out: *mut i32,
+        h_env_idx_out: *mut i32,
+        h_env_pos_out: *mut f64,
+        h_env_q_out: *mut f64,
+        out_cap: i32,
     ) -> i32;
     fn dynamol_cuda_resident_add_subset_forces(
         ptr: *mut c_void,
@@ -439,6 +464,9 @@ pub struct ResidentGpuEngine {
     enable_walls: bool,
     init_diag: [f64; 3],
     io_slot_in_flight: [bool; 2],
+    env_idx_scratch: Vec<i32>,
+    env_pos_scratch: Vec<f64>,
+    env_q_scratch: Vec<f64>,
 }
 
 // Each ResidentGpuEngine owns exclusive device allocations, non-blocking CUDA streams,
@@ -762,6 +790,9 @@ impl ResidentGpuEngine {
             enable_walls,
             init_diag: cell.diagonal,
             io_slot_in_flight: [false; 2],
+            env_idx_scratch: Vec::new(),
+            env_pos_scratch: Vec::new(),
+            env_q_scratch: Vec::new(),
         })
     }
 
@@ -1246,6 +1277,28 @@ impl ResidentGpuEngine {
         Ok(())
     }
 
+    pub fn set_umbrella_params(&mut self, z0_nm: f64, k_kj_mol_nm2: f64) -> Result<(), String> {
+        if !z0_nm.is_finite() || !k_kj_mol_nm2.is_finite() || k_kj_mol_nm2 < 0.0 {
+            return Err("ResidentGpuEngine::set_umbrella_params invalid z0 or k".into());
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_umbrella_params(self.ptr, z0_nm, k_kj_mol_nm2)
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_umbrella_params failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn last_umbrella_cv(&self) -> Result<f64, String> {
+        let mut cv = 0.0f64;
+        let st = unsafe { dynamol_cuda_resident_get_umbrella_cv(self.ptr, &mut cv) };
+        if st != 0 {
+            return Err(format!("CUDA get_umbrella_cv failed with status {st}"));
+        }
+        Ok(cv)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_metad(
         &mut self,
@@ -1490,7 +1543,14 @@ impl ResidentGpuEngine {
                 Vec::new(),
             ));
         }
-        let idx_i32: Vec<i32> = subset.iter().map(|&i| i as i32).collect();
+        let mut idx_i32 = Vec::with_capacity(n);
+        for &i in subset {
+            if i >= self.n_atoms {
+                return Err(format!("gather_subset_pos atom index {i} out of 0..{}", self.n_atoms));
+            }
+            let ii = i32::try_from(i).map_err(|_| "subset index exceeds i32::MAX".to_string())?;
+            idx_i32.push(ii);
+        }
         let mut flat = vec![0.0f64; 3 * n];
         let mut c6 = [0.0f64; 6];
         let st = unsafe {
@@ -1515,6 +1575,117 @@ impl ResidentGpuEngine {
         Ok((cell, pos))
     }
 
+    /// Gather ML/MM subset coordinates AND GPU-screened non-subset MM environment atoms within
+    /// `env_cutoff_nm` under exact MIC PBC, with ZERO full-box D2H position/velocity copy.
+    #[allow(clippy::type_complexity)]
+    pub fn gather_env_atoms(
+        &mut self,
+        subset: &[usize],
+        env_cutoff_nm: f64,
+    ) -> Result<(Cell, Vec<Vec3>, Vec<usize>, Vec<Vec3>, Vec<f64>), String> {
+        let n_sub = subset.len();
+        if n_sub == 0 {
+            return Ok((
+                Cell {
+                    diagonal: [0.0; 3],
+                    tilt: [0.0; 3],
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+        let mut idx_i32 = Vec::with_capacity(n_sub);
+        for &i in subset {
+            if i >= self.n_atoms {
+                return Err(format!("gather_env_atoms atom index {i} out of 0..{}", self.n_atoms));
+            }
+            let ii = i32::try_from(i).map_err(|_| "subset index exceeds i32::MAX".to_string())?;
+            idx_i32.push(ii);
+        }
+        let mut sub_flat = vec![0.0f64; 3 * n_sub];
+        let mut c6 = [0.0f64; 6];
+
+        if self.env_idx_scratch.is_empty() {
+            let init_cap = self.n_atoms.clamp(64, 2048);
+            self.env_idx_scratch.resize(init_cap, 0);
+            self.env_pos_scratch.resize(3 * init_cap, 0.0);
+            self.env_q_scratch.resize(init_cap, 0.0);
+        }
+
+        let mut n_env_i32 = 0i32;
+        let mut cap = self.env_idx_scratch.len();
+        let st = unsafe {
+            dynamol_cuda_resident_gather_env_atoms(
+                self.ptr,
+                idx_i32.as_ptr(),
+                n_sub as i32,
+                env_cutoff_nm,
+                sub_flat.as_mut_ptr(),
+                c6.as_mut_ptr(),
+                &mut n_env_i32,
+                self.env_idx_scratch.as_mut_ptr(),
+                self.env_pos_scratch.as_mut_ptr(),
+                self.env_q_scratch.as_mut_ptr(),
+                cap as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA gather_env_atoms failed with status {st}"));
+        }
+        let n_env = n_env_i32.max(0) as usize;
+        if n_env > cap {
+            cap = n_env.min(self.n_atoms);
+            self.env_idx_scratch.resize(cap, 0);
+            self.env_pos_scratch.resize(3 * cap, 0.0);
+            self.env_q_scratch.resize(cap, 0.0);
+            let st2 = unsafe {
+                dynamol_cuda_resident_gather_env_atoms(
+                    self.ptr,
+                    idx_i32.as_ptr(),
+                    n_sub as i32,
+                    env_cutoff_nm,
+                    sub_flat.as_mut_ptr(),
+                    c6.as_mut_ptr(),
+                    &mut n_env_i32,
+                    self.env_idx_scratch.as_mut_ptr(),
+                    self.env_pos_scratch.as_mut_ptr(),
+                    self.env_q_scratch.as_mut_ptr(),
+                    cap as i32,
+                )
+            };
+            if st2 != 0 {
+                return Err(format!("CUDA gather_env_atoms retry failed with status {st2}"));
+            }
+        }
+        let final_n = (n_env_i32.max(0) as usize).min(cap);
+        let cell = Cell {
+            diagonal: [c6[0], c6[1], c6[2]],
+            tilt: [c6[3], c6[4], c6[5]],
+        };
+        let sub_pos: Vec<Vec3> = (0..n_sub)
+            .map(|k| [sub_flat[3 * k], sub_flat[3 * k + 1], sub_flat[3 * k + 2]])
+            .collect();
+
+        // Sort by global atom index so order matches CPU select_env_atoms deterministically
+        let mut order: Vec<usize> = (0..final_n).collect();
+        order.sort_unstable_by_key(|&k| self.env_idx_scratch[k]);
+        let mut env_idx = Vec::with_capacity(final_n);
+        let mut env_pos = Vec::with_capacity(final_n);
+        let mut env_q = Vec::with_capacity(final_n);
+        for k in order {
+            env_idx.push(self.env_idx_scratch[k] as usize);
+            env_pos.push([
+                self.env_pos_scratch[3 * k],
+                self.env_pos_scratch[3 * k + 1],
+                self.env_pos_scratch[3 * k + 2],
+            ]);
+            env_q.push(self.env_q_scratch[k]);
+        }
+        Ok((cell, sub_pos, env_idx, env_pos, env_q))
+    }
+
     /// Add external ML/MM subset forces H2D onto `d_forces` and symmetric virial onto `d_virial`.
     pub fn add_subset_forces(
         &mut self,
@@ -1529,7 +1700,14 @@ impl ResidentGpuEngine {
         if forces.len() != n {
             return Err("add_subset_forces length mismatch".into());
         }
-        let idx_i32: Vec<i32> = subset.iter().map(|&i| i as i32).collect();
+        let mut idx_i32 = Vec::with_capacity(n);
+        for &i in subset {
+            if i >= self.n_atoms {
+                return Err(format!("add_subset_forces atom index {i} out of 0..{}", self.n_atoms));
+            }
+            let ii = i32::try_from(i).map_err(|_| "subset index exceeds i32::MAX".to_string())?;
+            idx_i32.push(ii);
+        }
         let mut flat = Vec::with_capacity(3 * n);
         for f in forces {
             flat.extend_from_slice(f);

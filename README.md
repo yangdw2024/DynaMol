@@ -4,7 +4,7 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.13.0 — Dynamic Electrostatic ML/MM SHM v2 & ONIOM/Link-Atom/ASE, Concurrent/Resumable REMD & Demux, VOTCA-XTP Thole Polarization & Dynamic Screened Coulomb ToF kMC)
+## Core Capabilities (v1.14.0 — Non-Blocking Multi-Stream CUDA REMD/REUS, Zero-Full-Box GPU ML/MM + Reaction-Field, Peierls Dynamic Disorder & TLT)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
   - Triclinic PBC, multi-type LJ (combination rules `1` `C6/C12`, `2` Lorentz–Berthelot, and `3` geometric; **`[ nonbond_params ]` pairwise overrides**; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned `nrexcl` exclusion-pair `<C6>` energy & virial), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`[ pairtypes ]` & `[ nonbond_params ]` fallback for omitted parameters).

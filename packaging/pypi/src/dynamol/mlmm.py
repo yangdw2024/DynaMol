@@ -588,6 +588,45 @@ def _mic_triclinic(dx: float, dy: float, dz: float, cell6_nm: Sequence[float]) -
     return rx, ry, rz
 
 
+def _validate_electrostatic_params(
+    embedding: str,
+    cutoff_nm: float | None,
+    coulomb_scheme: str,
+    eps_rf: float,
+) -> tuple[float | None, str, float]:
+    """Validate electrostatic embedding, cutoff, Reaction-Field scheme, and dielectric constant."""
+    if embedding not in ("mechanical", "electrostatic"):
+        raise ValueError(f"Unsupported embedding mode: {embedding}")
+    scheme = str(coulomb_scheme)
+    if scheme not in ("shifted_force", "reaction_field"):
+        raise ValueError(
+            f"Unsupported coulomb_scheme '{scheme}' (expected 'shifted_force' or 'reaction_field')"
+        )
+    eps_rf_f = float(eps_rf)
+    if not (math.isinf(eps_rf_f) and eps_rf_f > 0.0) and (
+        not math.isfinite(eps_rf_f) or eps_rf_f < 1.0
+    ):
+        raise ValueError(f"eps_rf must be >= 1.0 or +inf, got {eps_rf}")
+    rc = float(cutoff_nm) if cutoff_nm is not None else None
+    if rc is not None and (not math.isfinite(rc) or rc <= 0.0):
+        raise ValueError(f"env_cutoff_nm must be finite and > 0, got {cutoff_nm}")
+    if embedding == "electrostatic" and scheme == "reaction_field" and rc is None:
+        raise ValueError("coulomb_scheme='reaction_field' requires positive env_cutoff_nm")
+    return rc, scheme, eps_rf_f
+
+
+def _normalize_excluded_pairs(
+    excluded_pairs: Sequence[tuple[int, int]] | None,
+) -> set[tuple[int, int]]:
+    out: set[tuple[int, int]] = set()
+    if excluded_pairs:
+        for a, b in excluded_pairs:
+            ia, ib = int(a), int(b)
+            out.add((ia, ib))
+            out.add((ib, ia))
+    return out
+
+
 def _electrostatic_embedding_with_reaction(
     positions_nm: Sequence[Sequence[float]],
     subset_charges: Sequence[float],
@@ -596,34 +635,75 @@ def _electrostatic_embedding_with_reaction(
     cell6_nm: Sequence[float],
     *,
     cutoff_nm: float | None = None,
+    coulomb_scheme: str = "shifted_force",
+    eps_rf: float = 78.5,
+    subset_indices: Sequence[int] | None = None,
+    env_indices: Sequence[int] | None = None,
+    excluded_pairs: set[tuple[int, int]] | Sequence[tuple[int, int]] | None = None,
 ) -> tuple[float, list[list[float]], list[list[float]], list[float]]:
     """Compute exact minimum-image Coulomb electrostatic embedding energy, subset forces,
     MM environment reaction forces (strict Newton's 3rd law: F_env = -F_sub, sum F = 0),
     and affine-strain virial (orthogonal or triclinic PBC).
 
-    When `cutoff_nm` is positive, applies C^1-smooth shifted-force Coulomb:
-      `V(r) = f * q_i * q_j * (1/r - 1/rc + (r - rc) / rc^2)` for `r < rc`, `0` for `r >= rc`,
-      `F_i  = f * q_i * q_j * (1/r^2 - 1/rc^2) * (r_ij / r)`,  `F_j = -F_i`,
-    ensuring exact NVE energy conservation even as MM solvent atoms cross `cutoff_nm`.
+    Note: In additive ML/MM runs with `DynaMolEngine`, zero the classical charges on QM
+    subset atoms in the `.top` topology to avoid double-counting subset-MM Coulomb forces.
+    Optional `excluded_pairs` skips covalent boundary pairs `(sub_global_idx, env_global_idx)`.
+
+    Supported `coulomb_scheme` modes when `cutoff_nm` is positive:
+      - `"shifted_force"` (default): C^1-smooth shifted-force Coulomb:
+          `V(r) = f * q_i * q_j * (1/r - 1/rc + (r - rc) / rc^2)` for `r < rc`, `0` for `r >= rc`.
+      - `"reaction_field"`: C^1-smooth force-shifted Onsager Reaction-Field with dielectric `eps_rf`:
+          `k_rf = (eps_rf - 1) / ((2 * eps_rf + 1) * rc^3)` (or `1 / (2 * rc^3)` for `eps_rf = inf`),
+          `g(r) = 1/r + k_rf * r^2`, `V(r) = f * q_i * q_j * (g(r) - g(rc) - g'(rc) * (r - rc))`,
+          preserving exact C^1 continuity (`V(rc) = 0, F(rc) = 0`) and Newton's 3rd law.
     """
+    cutoff_nm, coulomb_scheme, eps_rf_f = _validate_electrostatic_params(
+        "electrostatic", cutoff_nm, coulomb_scheme, eps_rf
+    )
+    excl_set = (
+        excluded_pairs
+        if isinstance(excluded_pairs, set)
+        else _normalize_excluded_pairs(excluded_pairs)
+    )
+
     n_sub = len(positions_nm)
     n_env = len(env_positions_nm)
     forces = [[0.0, 0.0, 0.0] for _ in range(n_sub)]
     env_forces = [[0.0, 0.0, 0.0] for _ in range(n_env)]
     vir = [0.0] * 9
     energy = 0.0
-    use_sf = cutoff_nm is not None and cutoff_nm > 0.0
-    rc = float(cutoff_nm) if use_sf else 0.0
+    use_cut = cutoff_nm is not None and cutoff_nm > 0.0
+    if coulomb_scheme == "reaction_field" and not use_cut:
+        raise ValueError("coulomb_scheme='reaction_field' requires positive cutoff_nm")
+    rc = float(cutoff_nm) if use_cut else 0.0
     rc2 = rc * rc
-    inv_rc = (1.0 / rc) if use_sf else 0.0
-    inv_rc2 = (1.0 / rc2) if use_sf else 0.0
+    inv_rc = (1.0 / rc) if use_cut else 0.0
+    inv_rc2 = (1.0 / rc2) if use_cut else 0.0
+    if coulomb_scheme == "reaction_field":
+        inv_rc3 = inv_rc2 * inv_rc
+        k_rf = (
+            0.5 * inv_rc3
+            if math.isinf(eps_rf_f)
+            else ((eps_rf_f - 1.0) / (2.0 * eps_rf_f + 1.0)) * inv_rc3
+        )
+        g_rc = inv_rc + k_rf * rc2
+        gp_rc = -inv_rc2 + 2.0 * k_rf * rc
+    else:
+        k_rf = 0.0
+        g_rc = 0.0
+        gp_rc = 0.0
 
     for i in range(n_sub):
         qi = float(subset_charges[i])
         if qi == 0.0:
             continue
+        gi = int(subset_indices[i]) if subset_indices is not None else i
         xi, yi, zi = float(positions_nm[i][0]), float(positions_nm[i][1]), float(positions_nm[i][2])
         for j in range(n_env):
+            if excl_set:
+                gj = int(env_indices[j]) if env_indices is not None else j
+                if (gi, gj) in excl_set:
+                    continue
             qj_f = float(env_charges[j])
             if qj_f == 0.0:
                 continue
@@ -636,11 +716,14 @@ def _electrostatic_embedding_with_reaction(
             r2 = dx * dx + dy * dy + dz * dz
             if r2 <= 1e-18:
                 continue
-            if use_sf and r2 >= rc2:
+            if use_cut and r2 >= rc2:
                 continue
             r = math.sqrt(r2)
             pref = COULOMB_KJ_NM_MOL_E2 * qi * qj_f
-            if use_sf:
+            if coulomb_scheme == "reaction_field":
+                energy += pref * ((1.0 / r + k_rf * r2) - g_rc - gp_rc * (r - rc))
+                f_over_r = pref * ((1.0 / r2 - inv_rc2) / r - 2.0 * k_rf * (1.0 - rc / r))
+            elif use_cut:
                 energy += pref * (1.0 / r - inv_rc + (r - rc) * inv_rc2)
                 f_over_r = pref * (1.0 / r2 - inv_rc2) / r
             else:
@@ -671,10 +754,19 @@ def _electrostatic_embedding_correction(
     cell6_nm: Sequence[float],
     *,
     cutoff_nm: float | None = None,
+    coulomb_scheme: str = "shifted_force",
+    eps_rf: float = 78.5,
 ) -> tuple[float, list[list[float]], list[float]]:
     """Backward-compatible helper returning `(energy, subset_forces, virial9)`."""
     e, f, _ef, v = _electrostatic_embedding_with_reaction(
-        positions_nm, subset_charges, env_positions_nm, env_charges, cell6_nm, cutoff_nm=cutoff_nm
+        positions_nm,
+        subset_charges,
+        env_positions_nm,
+        env_charges,
+        cell6_nm,
+        cutoff_nm=cutoff_nm,
+        coulomb_scheme=coulomb_scheme,
+        eps_rf=eps_rf,
     )
     return e, f, v
 
@@ -704,6 +796,9 @@ class TorchMLIPAdapter:
         env_positions_nm: Sequence[Sequence[float]] | None = None,
         env_charges: Sequence[float] | None = None,
         env_cutoff_nm: float | None = None,
+        coulomb_scheme: str = "shifted_force",
+        eps_rf: float = 78.5,
+        excluded_pairs: Sequence[tuple[int, int]] | None = None,
     ) -> None:
         import torch
 
@@ -732,7 +827,10 @@ class TorchMLIPAdapter:
         )
         self.env_positions_nm = list(env_positions_nm) if env_positions_nm is not None else []
         self.env_charges = list(env_charges) if env_charges is not None else []
-        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+        self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
+            embedding, env_cutoff_nm, coulomb_scheme, eps_rf
+        )
+        self.excluded_pairs = _normalize_excluded_pairs(excluded_pairs)
 
     def __call__(
         self,
@@ -813,6 +911,11 @@ class TorchMLIPAdapter:
                 active_env_q,
                 cell6_nm,
                 cutoff_nm=self.env_cutoff_nm,
+                coulomb_scheme=self.coulomb_scheme,
+                eps_rf=self.eps_rf,
+                subset_indices=subset_indices,
+                env_indices=env_indices,
+                excluded_pairs=self.excluded_pairs,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -851,6 +954,8 @@ class OnnxMLIPAdapter:
         env_positions_nm: Sequence[Sequence[float]] | None = None,
         env_charges: Sequence[float] | None = None,
         env_cutoff_nm: float | None = None,
+        coulomb_scheme: str = "shifted_force",
+        eps_rf: float = 78.5,
     ) -> None:
         import numpy as np
         import onnxruntime as ort
@@ -878,7 +983,9 @@ class OnnxMLIPAdapter:
         )
         self.env_positions_nm = list(env_positions_nm) if env_positions_nm is not None else []
         self.env_charges = list(env_charges) if env_charges is not None else []
-        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+        self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
+            embedding, env_cutoff_nm, coulomb_scheme, eps_rf
+        )
 
     def __call__(
         self,
@@ -949,6 +1056,8 @@ class OnnxMLIPAdapter:
                 active_env_q,
                 cell6_nm,
                 cutoff_nm=self.env_cutoff_nm,
+                coulomb_scheme=self.coulomb_scheme,
+                eps_rf=self.eps_rf,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -1104,13 +1213,17 @@ class SubtractiveONIOMAdapter:
         embedding: str = "mechanical",
         subset_charges: Sequence[float] | None = None,
         env_cutoff_nm: float | None = None,
+        coulomb_scheme: str = "shifted_force",
+        eps_rf: float = 78.5,
     ) -> None:
         self.ml_sub_fn = ml_sub_fn
         self.mm_sub_fn = mm_sub_fn
         self.link_scheme = link_scheme
         self.embedding = embedding
         self.subset_charges = [float(q) for q in subset_charges] if subset_charges is not None else None
-        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+        self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
+            embedding, env_cutoff_nm, coulomb_scheme, eps_rf
+        )
 
     def __call__(
         self,
@@ -1162,6 +1275,12 @@ class SubtractiveONIOMAdapter:
             env_f = [[0.0, 0.0, 0.0] for _ in range(n_env)]
 
         if self.embedding == "electrostatic" and dyn_env and env_positions_nm and env_charges and self.subset_charges:
+            cut_excl: set[tuple[int, int]] = set()
+            if self.link_scheme is not None:
+                for q_local, mm_global, _g, _z in self.link_scheme.cut_bonds:
+                    q_global = int(subset_indices[q_local]) if q_local < len(subset_indices) else q_local
+                    cut_excl.add((q_global, int(mm_global)))
+                    cut_excl.add((int(mm_global), q_global))
             e_el, f_el, ef_el, v_el = _electrostatic_embedding_with_reaction(
                 positions_nm,
                 self.subset_charges,
@@ -1169,6 +1288,11 @@ class SubtractiveONIOMAdapter:
                 env_charges,
                 cell6_nm,
                 cutoff_nm=self.env_cutoff_nm,
+                coulomb_scheme=self.coulomb_scheme,
+                eps_rf=self.eps_rf,
+                subset_indices=subset_indices,
+                env_indices=env_indices,
+                excluded_pairs=cut_excl,
             )
             de += e_el
             for i in range(n_qm):
@@ -1206,6 +1330,8 @@ class AseCalculatorAdapter:
         embedding: str = "mechanical",
         subset_charges: Sequence[float] | None = None,
         env_cutoff_nm: float | None = None,
+        coulomb_scheme: str = "shifted_force",
+        eps_rf: float = 78.5,
     ) -> None:
         self.calculator = calculator
         self.mapper = mapper
@@ -1218,7 +1344,9 @@ class AseCalculatorAdapter:
         self._explicit_subset_charges = (
             [float(q) for q in subset_charges] if subset_charges is not None else None
         )
-        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+        self.env_cutoff_nm, self.coulomb_scheme, self.eps_rf = _validate_electrostatic_params(
+            embedding, env_cutoff_nm, coulomb_scheme, eps_rf
+        )
 
     def __call__(
         self,
@@ -1276,6 +1404,10 @@ class AseCalculatorAdapter:
                 env_charges,
                 cell6_nm,
                 cutoff_nm=self.env_cutoff_nm,
+                coulomb_scheme=self.coulomb_scheme,
+                eps_rf=self.eps_rf,
+                subset_indices=subset_indices,
+                env_indices=env_indices,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
