@@ -131,8 +131,10 @@ impl Metadynamics2DState {
         if !(temperature_k.is_finite() && temperature_k > 0.0) {
             return Err("2D metadynamics temperature_k must be finite and > 0".into());
         }
-        if bias_factor.is_nan() {
-            return Err("2D metadynamics bias_factor must not be NaN".into());
+        if bias_factor.is_nan() || bias_factor <= 1.0 {
+            return Err(format!(
+                "2D metadynamics bias_factor must be > 1.0 or +inf (got {bias_factor})"
+            ));
         }
         validate_cv(&cvs[0])?;
         validate_cv(&cvs[1])?;
@@ -258,8 +260,10 @@ impl MetadynamicsState {
         if !(temperature_k.is_finite() && temperature_k > 0.0) {
             return Err("metadynamics temperature_k must be finite and > 0".into());
         }
-        if !bias_factor.is_finite() && !bias_factor.is_infinite() {
-            return Err("metadynamics bias_factor must not be NaN".into());
+        if bias_factor.is_nan() || bias_factor <= 1.0 {
+            return Err(format!(
+                "metadynamics bias_factor must be > 1.0 or +inf (got {bias_factor})"
+            ));
         }
         match &cv {
             CollectiveVariable::ComZ {
@@ -1134,6 +1138,116 @@ mod tests {
             }
         }
         assert!(max_f_err < 1e-7, "2D MetaD force FD max_err={max_f_err:.3e}");
+
+        // 2D WT-MetaD affine box strain virial finite difference (< 1e-6)
+        let eps = 1e-6;
+        let mut max_v_err = 0.0f64;
+        for a in 0..3 {
+            for b in a..3 {
+                let apply_strain = |sign: f64| {
+                    let e = sign * eps;
+                    let mut m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                    if a == b {
+                        m[a][a] += e;
+                    } else {
+                        m[a][b] += 0.5 * e;
+                        m[b][a] += 0.5 * e;
+                    }
+                    let mul = |v: Vec3| -> Vec3 {
+                        [
+                            m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+                            m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+                            m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+                        ]
+                    };
+                    let v1 = mul([cell.diagonal[0], 0.0, 0.0]);
+                    let v2 = mul([cell.tilt[0], cell.diagonal[1], 0.0]);
+                    let v3 = mul([cell.tilt[1], cell.tilt[2], cell.diagonal[2]]);
+                    let e1_norm = dot3(v1, v1).sqrt();
+                    let q1 = [v1[0] / e1_norm, v1[1] / e1_norm, v1[2] / e1_norm];
+                    let r12 = dot3(q1, v2);
+                    let u2 = [v2[0] - r12 * q1[0], v2[1] - r12 * q1[1], v2[2] - r12 * q1[2]];
+                    let e2_norm = dot3(u2, u2).sqrt();
+                    let q2 = [u2[0] / e2_norm, u2[1] / e2_norm, u2[2] / e2_norm];
+                    let q3 = cross3(q1, q2);
+                    let r13 = dot3(q1, v3);
+                    let r23 = dot3(q2, v3);
+                    let r33 = dot3(q3, v3);
+                    let new_cell = Cell {
+                        diagonal: [e1_norm, e2_norm, r33],
+                        tilt: [r12, r13, r23],
+                    };
+                    let new_pos: Vec<Vec3> = pos
+                        .iter()
+                        .map(|&p| {
+                            let mp = mul(p);
+                            [dot3(q1, mp), dot3(q2, mp), dot3(q3, mp)]
+                        })
+                        .collect();
+                    (new_cell, new_pos)
+                };
+                let (cp, pp) = apply_strain(1.0);
+                let (cm, pm) = apply_strain(-1.0);
+                let mut ft = vec![[0.0; 3]; pos.len()];
+                let mut vt = [[0.0; 3]; 3];
+                let (up, _) = evaluate_metadynamics_2d(cp, &pp, &st, &mut ft, &mut vt).unwrap();
+                let (um, _) = evaluate_metadynamics_2d(cm, &pm, &st, &mut ft, &mut vt).unwrap();
+                let du_deps = (up - um) / (2.0 * eps);
+                let v_ana = if a == b {
+                    2.0 * virial[a][a]
+                } else {
+                    virial[a][b] + virial[b][a]
+                };
+                max_v_err = max_v_err.max((v_ana - du_deps).abs());
+            }
+        }
+        assert!(max_v_err < 1e-6, "2D MetaD virial FD max_err={max_v_err:.3e}");
+
+        // Parameter validation guard: bias_factor <= 1.0 or NaN must be rejected
+        for bad_gamma in [f64::NAN, f64::NEG_INFINITY, -2.0, 0.0, 0.5, 1.0] {
+            assert!(
+                MetadynamicsState::new(
+                    CollectiveVariable::Angle { atoms: [0, 1, 2] },
+                    1.0,
+                    0.2,
+                    bad_gamma,
+                    300.0,
+                    10
+                )
+                .is_err(),
+                "1D MetaD should reject bias_factor={bad_gamma}"
+            );
+            assert!(
+                Metadynamics2DState::new(
+                    [
+                        CollectiveVariable::Angle { atoms: [0, 1, 2] },
+                        CollectiveVariable::Dihedral { atoms: [0, 1, 2, 3] },
+                    ],
+                    1.0,
+                    [0.2, 0.3],
+                    bad_gamma,
+                    300.0,
+                    10
+                )
+                .is_err(),
+                "2D MetaD should reject bias_factor={bad_gamma}"
+            );
+        }
+        assert!(
+            Metadynamics2DState::new(
+                [
+                    CollectiveVariable::Angle { atoms: [0, 1, 2] },
+                    CollectiveVariable::Dihedral { atoms: [0, 1, 2, 3] },
+                ],
+                1.0,
+                [0.2, 0.3],
+                f64::INFINITY,
+                300.0,
+                10
+            )
+            .is_ok(),
+            "2D MetaD should accept +inf bias_factor for standard MetaD"
+        );
 
         // 2D Langevin double-well FES reconstruction: U(x,y) = 4*(x^2 - 1)^2 + 3*(y^2 - 1)^2
         let temp_k = 300.0;

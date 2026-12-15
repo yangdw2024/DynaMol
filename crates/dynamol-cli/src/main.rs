@@ -10,6 +10,7 @@ mod molecular;
 mod molecular_nve;
 mod morphology;
 mod nve;
+mod remd;
 mod rerun;
 mod run;
 mod wham;
@@ -32,6 +33,7 @@ CORE SUBCOMMANDS:
   transport       Compute OPV 3D domain purity, pi-pi percolation & Marcus kMC mobility (--morphology-adv --transport)
   wham            Reconstruct PMF free energy profiles with bootstrap error bars from Umbrella Sampling windows
   mbar            Multi-state MBAR / BAR / TI free energy estimator with overlap matrix & bootstrap errors
+  remd            Native Replica Exchange MD (T-REMD & alchemical lambda-HREX with u_nk export for MBAR)
   export          Export .dmtj or GROMACS .xtc trajectories to .gro / .pdb / .xtc for GROMACS / MolNova / VMD
   inspect         Validate and summarize GROMACS .gro + .top/.itp molecular topologies
 
@@ -69,6 +71,9 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "mbar") {
         return mbar::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "remd") {
+        return remd::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "analyze") {
         return analyze::run(&args[1..]);

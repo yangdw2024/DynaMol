@@ -2,6 +2,33 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.12.0] - 2026-12-14
+
+Backward-compatible minor feature release delivering the native **Replica Exchange MD engine (`dynamol remd`: T-REMD & alchemical $\lambda$-HREX $\to$ MBAR)**, **CUDA-resident 2D Well-Tempered Metadynamics**, production **PyTorch TorchScript & ONNX Runtime MLIP-MM adapters** (`TopologyElementMapper`, `TorchMLIPAdapter`, `OnnxMLIPAdapter`) with GPU pre-minimization support, and **VOTCA-XTP physical-time ToF 3D bipolar kMC + multi-image $2R_0$ Förster search + real CalChem SCF multiscale loop**, while closing all v1.11.0 and v1.12.0 independent physics audit findings.
+
+### Added
+- **Native Replica Exchange Engine (`dynamol remd`, `crates/dynamol-cli/src/remd.rs`, `sdk.py`)**:
+  - Added `dynamol remd --mode tremd --temps t0,t1,...` with strict detailed-balance odd/even alternating adjacent-pair Metropolis swaps ($\Delta = (\beta_i - \beta_j)(U_j - U_i)$) and exact $\sqrt{T_{\text{new}}/T_{\text{old}}}$ velocity rescaling on CPU and CUDA.
+  - Added `dynamol remd --mode hrex --lambdas l0,l1,...` for alchemical $\lambda$-HREX ($\Delta = \beta[(U_i(x_j)+U_j(x_i))-(U_i(x_i)+U_j(x_j))]$) with real-time acceptance-rate matrix, full round-trip counting (`0 -> K-1 -> 0` / `K-1 -> 0 -> K-1`), and direct `u_nk.json` / `u_nk.csv` export into `dynamol mbar` (verified within `0.024 kJ/mol` of independent FEP$\to$MBAR on polar solute in water, and `< 0.15 kJ/mol` vs exact analytic harmonic free energy).
+- **CUDA-Resident 2D Well-Tempered Metadynamics (`resident_m3.cu`, `resident.rs`, `run.rs`)**:
+  - Offloaded 2D WT-MetaD to GPU via `k_res_metad2d_impl`, `dynamol_cuda_resident_set_metad2d`, `set_metad2d_hills`, and `get_metad2d_cv`, lifting the CPU-only restriction on `--cv c1,c2`.
+  - Verified CPU `f64` vs CUDA `f64` parity on `--cv dist,dihedral` and `--cv z,dist`: `0.000e+00` hill & FES error, `1.819e-12 kJ/mol` initial energy difference.
+- **Production MLIP / NNP-MM Adapters (`packaging/pypi/src/dynamol/mlmm.py`, `__init__.py`)**:
+  - Added `TopologyElementMapper` (automatic `.gro`/`.top` element, atomic number $Z$, mass, and partial charge extraction with 6/7/8-column `[ atomtypes ]` support + exact CODATA 2018 `nm`/`kJ/mol` $\leftrightarrow$ `Å`/`eV` unit conversion).
+  - Added `TorchMLIPAdapter` (PyTorch `nn.Module` / TorchScript `.pt` with exact autograd forces $-\nabla_{\mathbf{r}} E$ and symmetric affine-strain virial $\frac{1}{2}\partial E/\partial\boldsymbol{\epsilon}$, supporting `mechanical` and `electrostatic` embedding with triclinic MIC and optional `subset_charges` override) and `OnnxMLIPAdapter` (`onnxruntime` `.onnx` inference).
+  - Verified deterministic Radial-Basis MLP exported to `.pt` (`force FD = 4.014e-09`, `virial FD = 2.514e-10`) and real `onnxruntime` `.onnx` (`dE = 0.000e+00`, `dF = 1.819e-12`), plus 500-step GPU-Hybrid NVE $\Delta t$-convergence (`2.06x`) and 200-step 300 K NVT stability.
+- **VOTCA-XTP Physical-Time ToF 3D Bipolar kMC, Multi-Image $2R_0$ & Real CalChem Multiscale Loop (`morphology.rs`, `sdk.py`)**:
+  - Upgraded exciton Förster neighbor search to multi-image periodic box traversal up to $2R_0$ with half-space self-image deduplication, eliminating PBC undercounting when $2R_0 > 0.5 L_{\min}$.
+  - Added explicit Gillespie physical time $t_{\text{global}}$ (ns), Ramo–Shockley Time-of-Flight (ToF) transient photocurrent $I(t)$ exported to `bipolar_tof.csv`, exact carrier fate conservation (`collected_frac + recombined_frac + trapped_unresolved_frac == 1.0`), `delta_v_disorder_mv`, and `interface_recomb_events`.
+  - Extended `DynaMolEngine.import_qc_couplings(...)` to parse native `calchem run --json` orbital blocks directly, completing the real `export_kmc_pairs -> calchem run (RHF-Rust/sto-3g) -> import_qc_couplings -> bipolar kMC` multiscale loop on `BT1` (`V_ij = 0.2687 eV`) and 5-system `Binary` + `BT1..BT4` ToF comparison (`docs/images/v1_12_0_remd_mlip_opv_tof.png`).
+
+### Fixed
+- **v1.11.0 Independent Audit Residuals**:
+  - Added 2D WT-MetaD triclinic affine box strain virial finite-difference regression test (`< 1e-6`) and hardened `bias_factor <= 1.0 || is_nan()` parameter validation in `crates/dynamol-cpu/src/metad.rs`.
+  - Added `external_forces` evaluation & H2D injection during `minimize_steps > 0` in `run_md_cuda` (`crates/dynamol-cli/src/run.rs`, verified `evals = 11` for 5 minimize + 5 MD steps).
+  - Added cross-platform atomic memory fence/exchange wrappers (`memory_fence`, `atomic_load_u32`, `atomic_store_u32` with Windows `InterlockedExchange` + portable OS-lock fence) and explicit `req_seq` (offset 20) read/echo verification in `packaging/pypi/src/dynamol/mlmm.py`.
+- **v1.12.0 Independent Physics Audit Remediation**: Eliminated divergent `__syncthreads()` early return in `k_res_metad2d_impl` (C1), added triclinic MIC + `subset_charges` override in electrostatic embedding (M1), hardened biomolecular atom-name inference (`HE1`/`HG1`/`NE2`) & 8-column `[ atomtypes ]` parsing (M2), tightened `RoundTripTracker` to full round-trips (L1), guarded final ToF bin ULP boundary (L2), and added finite/`sigma > 0` checks in `ResidentGpuEngine::set_metad2d_hills` (L3).
+
 ## [1.11.0] - 2026-12-14
 
 Backward-compatible minor feature release completing the **MBAR / BAR / TI multi-state free energy & closed-loop FEP** pipeline, **2D Well-Tempered Metadynamics**, **GPU-Hybrid ML/MM** (zero-dependency C-ABI dynamic library loader + CUDA subset bridge + Python `MLMMForceServer`), and **OPV long-range $\kappa^2$ Förster exciton + 3D bipolar kMC device proxy** + CalChem/Gaussian QC coupling bridge, while closing all v1.10.0 independent audit residuals.

@@ -613,6 +613,21 @@ class DynaMolEngine:
                         pair_couplings_ev[pk] = 0.5 * abs(
                             float(jdata["lumo_plus_1_ev"]) - float(jdata["lumo_ev"])
                         )
+                    elif isinstance(jdata.get("orbitals"), list) and jdata["orbitals"]:
+                        occ_e = [
+                            float(o["energy_hartree"])
+                            for o in jdata["orbitals"]
+                            if float(o.get("occupation", 0.0)) > 0.5 and "energy_hartree" in o
+                        ]
+                        virt_e = [
+                            float(o["energy_hartree"])
+                            for o in jdata["orbitals"]
+                            if float(o.get("occupation", 0.0)) <= 0.5 and "energy_hartree" in o
+                        ]
+                        if j_pt == "AA" and len(virt_e) >= 2:
+                            pair_couplings_ev[pk] = 0.5 * abs(virt_e[1] - virt_e[0]) * ha_to_ev
+                        elif len(occ_e) >= 2:
+                            pair_couplings_ev[pk] = 0.5 * abs(occ_e[-1] - occ_e[-2]) * ha_to_ev
                 continue
 
             # Parse Gaussian 16 / CalChem text .log/.out
@@ -727,3 +742,115 @@ class DynaMolEngine:
 
     def inspect(self, gro: str | Path, top: str | Path) -> dict[str, Any]:
         return self._exec_json(["inspect", "--gro", str(gro), "--top", str(top)])
+
+    def remd(
+        self,
+        gro: str | Path,
+        top: str | Path,
+        *,
+        mode: str = "tremd",
+        temps: Sequence[float] | None = None,
+        lambdas: Sequence[float] | None = None,
+        coul_lambdas: Sequence[float] | None = None,
+        alchemical_atoms: str | Sequence[int] | None = None,
+        alchemical_resname: str | None = None,
+        vdw_only: bool = False,
+        steps: int = 1000,
+        exchange_every: int = 50,
+        dt: float = 0.002,
+        temp: float = 300.0,
+        tau_t: float = 0.5,
+        cutoff: float = 1.2,
+        no_spme: bool = False,
+        constraints: str = "none",
+        device: str = "cpu",
+        seed: int = 42,
+        out_dir: str | Path | None = None,
+        unk_out: str | Path | None = None,
+        csv_out: str | Path | None = None,
+        json_out: str | Path | None = None,
+        extra_args: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run native Replica Exchange MD (`dynamol remd`: T-REMD or alchemical lambda-HREX)."""
+        import tempfile
+
+        tmp_ctx = None
+        if json_out is None:
+            if out_dir is not None:
+                json_p = Path(out_dir).resolve() / "remd_summary.json"
+            else:
+                tmp_ctx = tempfile.TemporaryDirectory()
+                json_p = Path(tmp_ctx.name) / "remd_summary.json"
+        else:
+            json_p = Path(json_out).resolve()
+
+        args: list[str] = [
+            "remd",
+            "--gro",
+            str(Path(gro).resolve()),
+            "--top",
+            str(Path(top).resolve()),
+            "--mode",
+            mode,
+            "--steps",
+            str(steps),
+            "--exchange-every",
+            str(exchange_every),
+            "--dt",
+            str(dt),
+            "--temp",
+            str(temp),
+            "--tau-t",
+            str(tau_t),
+            "--cutoff",
+            str(cutoff),
+            "--constraints",
+            constraints,
+            "--device",
+            device,
+            "--seed",
+            str(seed),
+            "--json-out",
+            str(json_p),
+        ]
+        if temps is not None:
+            args += ["--temps", ",".join(str(t) for t in temps)]
+        if lambdas is not None:
+            args += ["--lambdas", ",".join(str(l) for l in lambdas)]
+        if coul_lambdas is not None:
+            args += ["--coul-lambdas", ",".join(str(l) for l in coul_lambdas)]
+        if alchemical_atoms is not None:
+            if isinstance(alchemical_atoms, str):
+                args += ["--alchemical-atoms", alchemical_atoms]
+            else:
+                args += ["--alchemical-atoms", ",".join(str(int(a)) for a in alchemical_atoms)]
+        if alchemical_resname is not None:
+            args += ["--alchemical-resname", alchemical_resname]
+        if vdw_only:
+            args.append("--vdw-only")
+        if no_spme:
+            args.append("--no-spme")
+        if out_dir is not None:
+            args += ["--out-dir", str(Path(out_dir).resolve())]
+        if unk_out is not None:
+            args += ["--unk-out", str(Path(unk_out).resolve())]
+        if csv_out is not None:
+            args += ["--csv-out", str(Path(csv_out).resolve())]
+        if extra_args:
+            args.extend(extra_args)
+
+        try:
+            proc = subprocess.run(
+                [str(self.binary), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"dynamol remd exited with code {proc.returncode}:\n{proc.stderr or proc.stdout}"
+                )
+            return json.loads(json_p.read_text(encoding="utf-8"))
+        finally:
+            if tmp_ctx is not None:
+                tmp_ctx.cleanup()

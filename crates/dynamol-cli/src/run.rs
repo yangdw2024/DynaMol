@@ -2588,6 +2588,46 @@ pub(crate) fn build_resident_gpu_engine(
             }
         }
     }
+    if let Some(ref metad2d) = topo.metad2d {
+        let mut flat_hills = Vec::with_capacity(metad2d.hills.len() * 5);
+        for h in &metad2d.hills {
+            flat_hills.push(h.center[0]);
+            flat_hills.push(h.center[1]);
+            flat_hills.push(h.height);
+            flat_hills.push(h.sigma[0]);
+            flat_hills.push(h.sigma[1]);
+        }
+        type EncodedCv = (i32, bool, [i32; 4], Vec<i32>, Vec<f64>, Vec<i32>, Vec<f64>);
+        let encode_cv = |cv: &CollectiveVariable| -> EncodedCv {
+            match cv {
+                CollectiveVariable::ComZ { group_a, weights_a, group_b, weights_b, periodic } => (
+                    1, *periodic, [0; 4],
+                    group_a.iter().map(|&a| a as i32).collect(), weights_a.clone(),
+                    group_b.iter().map(|&a| a as i32).collect(), weights_b.clone(),
+                ),
+                CollectiveVariable::ComDist { group_a, weights_a, group_b, weights_b } => (
+                    2, false, [0; 4],
+                    group_a.iter().map(|&a| a as i32).collect(), weights_a.clone(),
+                    group_b.iter().map(|&a| a as i32).collect(), weights_b.clone(),
+                ),
+                CollectiveVariable::Angle { atoms } => (
+                    3, false, [atoms[0] as i32, atoms[1] as i32, atoms[2] as i32, 0],
+                    Vec::new(), Vec::new(), Vec::new(), Vec::new(),
+                ),
+                CollectiveVariable::Dihedral { atoms } => (
+                    4, true, [atoms[0] as i32, atoms[1] as i32, atoms[2] as i32, atoms[3] as i32],
+                    Vec::new(), Vec::new(), Vec::new(), Vec::new(),
+                ),
+            }
+        };
+        let (k0, p0, a0, ga0, wa0, gb0, wb0) = encode_cv(&metad2d.cvs[0]);
+        let (k1, p1, a1, ga1, wa1, gb1, wb1) = encode_cv(&metad2d.cvs[1]);
+        eng.set_metad2d(
+            k0, p0, a0, &ga0, &wa0, &gb0, &wb0,
+            k1, p1, a1, &ga1, &wa1, &gb1, &wb1,
+            &flat_hills,
+        )?;
+    }
     if let Some(ref alc) = topo.alchemical {
         eng.set_alchemical(
             &alc.perturbed_atoms,
@@ -2942,9 +2982,6 @@ fn run_md_cuda(
     traj_sink: Option<(&Path, bool)>,
     collect_frames: bool,
 ) -> Result<(RunSummary, GpuRunStats), String> {
-    if topo.metad2d.is_some() {
-        return Err("2D WT-MetaD (--cv c1,c2) is currently supported on --device cpu".into());
-    }
     let effective_fast =
         fast_mode && topo.alchemical.is_none() && topo.external_forces.is_empty();
     let fast_mode = effective_fast;
@@ -3036,6 +3073,16 @@ fn run_md_cuda(
         for _ in 0..minimize_steps {
             let (_em, vm) = eng.eval_and_step(false, cfg.dt_ps, 1.0, 1.0, 1.0)?;
             peak_vram = peak_vram.max(vm);
+            if !active_topo.external_forces.is_empty() {
+                for hook in &active_topo.external_forces {
+                    let subset = hook.0.subset_atoms();
+                    let (sub_cell, sub_pos) = eng.gather_subset_pos(subset)?;
+                    let mut sub_f = vec![[0.0; 3]; subset.len()];
+                    let mut sub_v = [[0.0; 3]; 3];
+                    let _ = hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+                    eng.add_subset_forces(subset, &sub_f, sub_v)?;
+                }
+            }
             eng.minimize_step(minimize_step_nm, minimize_step_nm)?;
         }
         let (p_m, v_m, c_m) = eng.get_state()?;
@@ -3248,6 +3295,13 @@ fn run_md_cuda(
         {
             let abs_prev = step_offset + s - 1;
             let rem = metad.pace - (abs_prev % metad.pace);
+            chunk = chunk.min(rem);
+        }
+        if let Some(ref metad2d) = active_topo.metad2d
+            && metad2d.pace > 0
+        {
+            let abs_prev = step_offset + s - 1;
+            let rem = metad2d.pace - (abs_prev % metad2d.pace);
             chunk = chunk.min(rem);
         }
         let s_end = s + chunk - 1;
@@ -3601,6 +3655,23 @@ fn run_md_cuda(
             }
             eng.set_metad_hills(&flat)?;
         }
+        if let Some(ref mut metad2d) = active_topo.metad2d
+            && metad2d.pace > 0
+            && (step_offset + s_end).is_multiple_of(metad2d.pace)
+        {
+            let cv2 = eng.last_metad2d_cv()?;
+            let periods = metad2d.periods(cell);
+            metad2d.deposit_hill(cv2, periods);
+            let mut flat = Vec::with_capacity(metad2d.hills.len() * 5);
+            for h in &metad2d.hills {
+                flat.push(h.center[0]);
+                flat.push(h.center[1]);
+                flat.push(h.height);
+                flat.push(h.sigma[0]);
+                flat.push(h.sigma[1]);
+            }
+            eng.set_metad2d_hills(&flat)?;
+        }
 
         s = s_end + 1;
     }
@@ -3675,7 +3746,11 @@ fn run_md_cuda(
                 .as_ref()
                 .map(|m| m.hills.clone())
                 .unwrap_or_default(),
-            final_metad2d_hills: Vec::new(),
+            final_metad2d_hills: active_topo
+                .metad2d
+                .as_ref()
+                .map(|m| m.hills.clone())
+                .unwrap_or_default(),
         },
         GpuRunStats {
             peak_vram_bytes: peak_vram,

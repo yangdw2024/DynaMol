@@ -328,6 +328,35 @@ unsafe extern "C" {
     ) -> i32;
 
     fn dynamol_cuda_resident_get_metad_cv(ptr: *mut c_void, h_cv_out: *mut f64) -> i32;
+    fn dynamol_cuda_resident_set_metad2d(
+        ptr: *mut c_void,
+        cv_kind0: i32,
+        periodic0: i32,
+        h_atoms0_4: *const i32,
+        h_a0: *const i32,
+        h_wa0: *const f64,
+        n_a0: i32,
+        h_b0: *const i32,
+        h_wb0: *const f64,
+        n_b0: i32,
+        cv_kind1: i32,
+        periodic1: i32,
+        h_atoms1_4: *const i32,
+        h_a1: *const i32,
+        h_wa1: *const f64,
+        n_a1: i32,
+        h_b1: *const i32,
+        h_wb1: *const f64,
+        n_b1: i32,
+        h_hills5: *const f64,
+        n_hills: i32,
+    ) -> i32;
+    fn dynamol_cuda_resident_set_metad2d_hills(
+        ptr: *mut c_void,
+        h_hills5: *const f64,
+        n_hills: i32,
+    ) -> i32;
+    fn dynamol_cuda_resident_get_metad2d_cv(ptr: *mut c_void, h_cv2_out: *mut f64) -> i32;
     fn dynamol_cuda_resident_gather_subset_pos(
         ptr: *mut c_void,
         h_subset_idx: *const i32,
@@ -1304,6 +1333,145 @@ impl ResidentGpuEngine {
             return Err(format!("CUDA get_metad_cv failed with status {st}"));
         }
         Ok(cv)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_metad2d(
+        &mut self,
+        cv_kind0: i32,
+        periodic0: bool,
+        atoms0: [i32; 4],
+        group_a0: &[i32],
+        weights_a0: &[f64],
+        group_b0: &[i32],
+        weights_b0: &[f64],
+        cv_kind1: i32,
+        periodic1: bool,
+        atoms1: [i32; 4],
+        group_a1: &[i32],
+        weights_a1: &[f64],
+        group_b1: &[i32],
+        weights_b1: &[f64],
+        hills_flat5: &[f64],
+    ) -> Result<(), String> {
+        let validate_one = |cv_kind: i32,
+                            atoms: [i32; 4],
+                            ga: &[i32],
+                            wa: &[f64],
+                            gb: &[i32],
+                            wb: &[f64]|
+         -> Result<(), String> {
+            if !(1..=4).contains(&cv_kind) {
+                return Err(format!(
+                    "ResidentGpuEngine::set_metad2d invalid cv_kind {cv_kind} (expected 1..=4)"
+                ));
+            }
+            if ga.len() != wa.len() || gb.len() != wb.len() {
+                return Err("metad2d group/weight length mismatch".into());
+            }
+            if (cv_kind == 1 || cv_kind == 2) && ga.is_empty() {
+                return Err("ResidentGpuEngine::set_metad2d COM CV requires non-empty group_a".into());
+            }
+            if cv_kind == 2 && gb.is_empty() {
+                return Err("ResidentGpuEngine::set_metad2d ComDist requires non-empty group_b".into());
+            }
+            for &a in ga.iter().chain(gb.iter()) {
+                if a < 0 || (a as usize) >= self.n_atoms {
+                    return Err(format!("ResidentGpuEngine::set_metad2d atom {a} out of bounds"));
+                }
+            }
+            if cv_kind == 3 || cv_kind == 4 {
+                let count = if cv_kind == 3 { 3 } else { 4 };
+                for &a in &atoms[..count] {
+                    if a < 0 || (a as usize) >= self.n_atoms {
+                        return Err(format!(
+                            "ResidentGpuEngine::set_metad2d CV atom {a} out of bounds"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        };
+        validate_one(cv_kind0, atoms0, group_a0, weights_a0, group_b0, weights_b0)?;
+        validate_one(cv_kind1, atoms1, group_a1, weights_a1, group_b1, weights_b1)?;
+        if !hills_flat5.len().is_multiple_of(5) {
+            return Err("metad2d hills_flat5 length must be a multiple of 5".into());
+        }
+        for h in hills_flat5.as_chunks::<5>().0 {
+            if !h[0].is_finite()
+                || !h[1].is_finite()
+                || !h[2].is_finite()
+                || !(h[3].is_finite() && h[3] > 0.0)
+                || !(h[4].is_finite() && h[4] > 0.0)
+            {
+                return Err("ResidentGpuEngine::set_metad2d invalid hill parameters".into());
+            }
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_metad2d(
+                self.ptr,
+                cv_kind0,
+                i32::from(periodic0),
+                atoms0.as_ptr(),
+                if group_a0.is_empty() { std::ptr::null() } else { group_a0.as_ptr() },
+                if weights_a0.is_empty() { std::ptr::null() } else { weights_a0.as_ptr() },
+                group_a0.len() as i32,
+                if group_b0.is_empty() { std::ptr::null() } else { group_b0.as_ptr() },
+                if weights_b0.is_empty() { std::ptr::null() } else { weights_b0.as_ptr() },
+                group_b0.len() as i32,
+                cv_kind1,
+                i32::from(periodic1),
+                atoms1.as_ptr(),
+                if group_a1.is_empty() { std::ptr::null() } else { group_a1.as_ptr() },
+                if weights_a1.is_empty() { std::ptr::null() } else { weights_a1.as_ptr() },
+                group_a1.len() as i32,
+                if group_b1.is_empty() { std::ptr::null() } else { group_b1.as_ptr() },
+                if weights_b1.is_empty() { std::ptr::null() } else { weights_b1.as_ptr() },
+                group_b1.len() as i32,
+                if hills_flat5.is_empty() { std::ptr::null() } else { hills_flat5.as_ptr() },
+                (hills_flat5.len() / 5) as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_metad2d failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_metad2d_hills(&mut self, hills_flat5: &[f64]) -> Result<(), String> {
+        if !hills_flat5.len().is_multiple_of(5) {
+            return Err("metad2d hills_flat5 length must be a multiple of 5".into());
+        }
+        for h in hills_flat5.as_chunks::<5>().0 {
+            if !h[0].is_finite()
+                || !h[1].is_finite()
+                || !h[2].is_finite()
+                || !(h[3].is_finite() && h[3] > 0.0)
+                || !(h[4].is_finite() && h[4] > 0.0)
+            {
+                return Err("ResidentGpuEngine::set_metad2d_hills invalid hill parameters".into());
+            }
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_metad2d_hills(
+                self.ptr,
+                if hills_flat5.is_empty() { std::ptr::null() } else { hills_flat5.as_ptr() },
+                (hills_flat5.len() / 5) as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_metad2d_hills failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    pub fn last_metad2d_cv(&self) -> Result<[f64; 2], String> {
+        let mut cv2 = [0.0f64; 2];
+        let st = unsafe { dynamol_cuda_resident_get_metad2d_cv(self.ptr, cv2.as_mut_ptr()) };
+        if st != 0 {
+            return Err(format!("CUDA get_metad2d_cv failed with status {st}"));
+        }
+        Ok(cv2)
     }
 
     /// Gather only the ML/MM subset atom coordinates D2H (`3 * n_subset` f64) + current cell.

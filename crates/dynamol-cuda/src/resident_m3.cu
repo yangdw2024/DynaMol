@@ -4377,6 +4377,308 @@ __global__ void k_res_metad_impl(
     }
 }
 
+template <bool CalcEnerVir, typename ForceT>
+__global__ void k_res_metad2d_impl(
+    const double* __restrict__ pos,
+    int cv_kind0, int periodic0,
+    int32_t a00, int32_t a01, int32_t a02, int32_t a03,
+    const int32_t* __restrict__ grp_a0, const double* __restrict__ wa0, int n_a0,
+    const int32_t* __restrict__ grp_b0, const double* __restrict__ wb0, int n_b0,
+    int cv_kind1, int periodic1,
+    int32_t a10, int32_t a11, int32_t a12, int32_t a13,
+    const int32_t* __restrict__ grp_a1, const double* __restrict__ wa1, int n_a1,
+    const int32_t* __restrict__ grp_b1, const double* __restrict__ wb1, int n_b1,
+    const double* __restrict__ hills5, int n_hills,
+    CellMat cell,
+    ForceT* forces, double* e_metad, double* vir6, double* last_cv2, uint32_t* err_flag,
+    const GraphStepParams* __restrict__ d_gp = nullptr
+) {
+    if (d_gp) cell = d_gp->cell;
+    __shared__ double s_ax[256], s_ay[256], s_az[256];
+    __shared__ double s_bx[256], s_by[256], s_bz[256];
+    __shared__ double s_v_part[256], s_dv0_part[256], s_dv1_part[256];
+    __shared__ double s_cv[2], s_dv[2], s_dx[2], s_dy[2], s_dz[2], s_r[2];
+    __shared__ int s_bad;
+    int tid = threadIdx.x;
+    if (tid == 0) s_bad = 0;
+    __syncthreads();
+
+    int cv_kinds[2] = {cv_kind0, cv_kind1};
+    int periodics[2] = {periodic0, periodic1};
+    int32_t atoms[2][4] = {{a00, a01, a02, a03}, {a10, a11, a12, a13}};
+    const int32_t* grps_a[2] = {grp_a0, grp_a1};
+    const double* ws_a[2] = {wa0, wa1};
+    int ns_a[2] = {n_a0, n_a1};
+    const int32_t* grps_b[2] = {grp_b0, grp_b1};
+    const double* ws_b[2] = {wb0, wb1};
+    int ns_b[2] = {n_b0, n_b1};
+
+    // 1. Evaluate both CVs
+    for (int d = 0; d < 2; ++d) {
+        int ck = cv_kinds[d];
+        int per = periodics[d];
+        int32_t a0 = atoms[d][0], a1 = atoms[d][1], a2 = atoms[d][2], a3 = atoms[d][3];
+        const int32_t* ga = grps_a[d]; const double* wa = ws_a[d]; int na = ns_a[d];
+        const int32_t* gb = grps_b[d]; const double* wb = ws_b[d]; int nb = ns_b[d];
+        if (ck == 1 || ck == 2) {
+            double r0ax = pos[3 * ga[0] + 0], r0ay = pos[3 * ga[0] + 1], r0az = pos[3 * ga[0] + 2];
+            double ax = 0.0, ay = 0.0, az = 0.0;
+            for (int i = tid; i < na; i += blockDim.x) {
+                int idx = ga[i];
+                double dx, dy, dz;
+                mic_vec(cell, pos[3 * idx + 0] - r0ax, pos[3 * idx + 1] - r0ay, pos[3 * idx + 2] - r0az, dx, dy, dz);
+                double w = wa[i];
+                ax += dx * w; ay += dy * w; az += dz * w;
+            }
+            double bx = 0.0, by = 0.0, bz = 0.0;
+            if (nb > 0) {
+                double r0bx = pos[3 * gb[0] + 0], r0by = pos[3 * gb[0] + 1], r0bz = pos[3 * gb[0] + 2];
+                for (int i = tid; i < nb; i += blockDim.x) {
+                    int idx = gb[i];
+                    double dx, dy, dz;
+                    mic_vec(cell, pos[3 * idx + 0] - r0bx, pos[3 * idx + 1] - r0by, pos[3 * idx + 2] - r0bz, dx, dy, dz);
+                    double w = wb[i];
+                    bx += dx * w; by += dy * w; bz += dz * w;
+                }
+            }
+            s_ax[tid] = ax; s_ay[tid] = ay; s_az[tid] = az;
+            s_bx[tid] = bx; s_by[tid] = by; s_bz[tid] = bz;
+            __syncthreads();
+            for (int s = 128; s > 0; s >>= 1) {
+                if (tid < s) {
+                    s_ax[tid] += s_ax[tid + s]; s_ay[tid] += s_ay[tid + s]; s_az[tid] += s_az[tid + s];
+                    s_bx[tid] += s_bx[tid + s]; s_by[tid] += s_by[tid + s]; s_bz[tid] += s_bz[tid + s];
+                }
+                __syncthreads();
+            }
+            if (tid == 0) {
+                double com_ax = pos[3 * ga[0] + 0] + s_ax[0];
+                double com_ay = pos[3 * ga[0] + 1] + s_ay[0];
+                double com_az = pos[3 * ga[0] + 2] + s_az[0];
+                if (ck == 1) {
+                    double cv = com_az;
+                    if (nb > 0) {
+                        double com_bz = pos[3 * gb[0] + 2] + s_bz[0];
+                        cv = com_az - com_bz;
+                        if (per && cell.cz > 0.0) cv -= cell.cz * rint(cv / cell.cz);
+                    }
+                    s_cv[d] = cv;
+                    if (!isfinite(cv)) { s_bad = 1; atomicOr(err_flag, 4u); }
+                } else {
+                    double com_bx = pos[3 * gb[0] + 0] + s_bx[0];
+                    double com_by = pos[3 * gb[0] + 1] + s_by[0];
+                    double com_bz = pos[3 * gb[0] + 2] + s_bz[0];
+                    double dx, dy, dz;
+                    mic_vec(cell, com_ax - com_bx, com_ay - com_by, com_az - com_bz, dx, dy, dz);
+                    double r = sqrt(dx * dx + dy * dy + dz * dz);
+                    s_dx[d] = dx; s_dy[d] = dy; s_dz[d] = dz; s_r[d] = r; s_cv[d] = r;
+                    if (!isfinite(r) || r <= 1e-12) { s_bad = 1; atomicOr(err_flag, 4u); }
+                }
+            }
+        } else if (tid == 0) {
+            if (ck == 3) {
+                double l0x, l0y, l0z, l1x, l1y, l1z;
+                mic_vec(cell, pos[3*a1]-pos[3*a0], pos[3*a1+1]-pos[3*a0+1], pos[3*a1+2]-pos[3*a0+2], l0x, l0y, l0z);
+                mic_vec(cell, pos[3*a2]-pos[3*a1], pos[3*a2+1]-pos[3*a1+1], pos[3*a2+2]-pos[3*a1+2], l1x, l1y, l1z);
+                double ux = -l0x, uy = -l0y, uz = -l0z;
+                double vx = l1x, vy = l1y, vz = l1z;
+                double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                double sn = sqrt(nx * nx + ny * ny + nz * nz);
+                double c = ux * vx + uy * vy + uz * vz;
+                if (!isfinite(sn) || sn <= 1e-14) { s_bad = 1; atomicOr(err_flag, 4u); }
+                else { s_cv[d] = atan2(sn, c); }
+            } else if (ck == 4) {
+                double l0x, l0y, l0z, l1x, l1y, l1z, l2x, l2y, l2z;
+                mic_vec(cell, pos[3*a1]-pos[3*a0], pos[3*a1+1]-pos[3*a0+1], pos[3*a1+2]-pos[3*a0+2], l0x, l0y, l0z);
+                mic_vec(cell, pos[3*a2]-pos[3*a1], pos[3*a2+1]-pos[3*a1+1], pos[3*a2+2]-pos[3*a1+2], l1x, l1y, l1z);
+                mic_vec(cell, pos[3*a3]-pos[3*a2], pos[3*a3+1]-pos[3*a2+1], pos[3*a3+2]-pos[3*a2+2], l2x, l2y, l2z);
+                double n1x = l0y*l1z - l0z*l1y, n1y = l0z*l1x - l0x*l1z, n1z = l0x*l1y - l0y*l1x;
+                double n2x = l1y*l2z - l1z*l2y, n2y = l1z*l2x - l1x*l2z, n2z = l1x*l2y - l1y*l2x;
+                double n1s = n1x*n1x + n1y*n1y + n1z*n1z;
+                double n2s = n2x*n2x + n2y*n2y + n2z*n2z;
+                if (n1s <= 0.0 || n2s <= 0.0) { s_bad = 1; atomicOr(err_flag, 4u); }
+                else {
+                    double blen = sqrt(l1x*l1x + l1y*l1y + l1z*l1z);
+                    double cx = n1y*n2z - n1z*n2y, cy = n1z*n2x - n1x*n2z, cz = n1x*n2y - n1y*n2x;
+                    double x = n1x*n2x + n1y*n2y + n1z*n2z;
+                    double y = (cx*l1x + cy*l1y + cz*l1z) / blen;
+                    s_cv[d] = atan2(y, x);
+                }
+            }
+        }
+        __syncthreads();
+        if (s_bad) return;
+    }
+
+    // 2. Parallel sum over 2D Gaussian hills: [c0, c1, height, sigma0, sigma1]
+    double period0 = (cv_kind0 == 1 && periodic0 && cell.cz > 0.0) ? cell.cz : ((cv_kind0 == 4) ? 6.28318530717958647692 : 0.0);
+    double period1 = (cv_kind1 == 1 && periodic1 && cell.cz > 0.0) ? cell.cz : ((cv_kind1 == 4) ? 6.28318530717958647692 : 0.0);
+    double cv0 = s_cv[0], cv1 = s_cv[1];
+    double v_loc = 0.0, dv0_loc = 0.0, dv1_loc = 0.0;
+    for (int k = tid; k < n_hills; k += blockDim.x) {
+        double hc0 = hills5[5 * k + 0];
+        double hc1 = hills5[5 * k + 1];
+        double hh  = hills5[5 * k + 2];
+        double hs0 = hills5[5 * k + 3];
+        double hs1 = hills5[5 * k + 4];
+        double ds0 = cv0 - hc0;
+        if (period0 > 0.0) ds0 -= period0 * rint(ds0 / period0);
+        double ds1 = cv1 - hc1;
+        if (period1 > 0.0) ds1 -= period1 * rint(ds1 / period1);
+        double inv_s0_2 = 1.0 / (hs0 * hs0);
+        double inv_s1_2 = 1.0 / (hs1 * hs1);
+        double arg = -0.5 * (ds0 * ds0 * inv_s0_2 + ds1 * ds1 * inv_s1_2);
+        if (arg > -50.0) {
+            double g = hh * exp(arg);
+            v_loc += g;
+            dv0_loc += -ds0 * inv_s0_2 * g;
+            dv1_loc += -ds1 * inv_s1_2 * g;
+        }
+    }
+    s_v_part[tid] = v_loc;
+    s_dv0_part[tid] = dv0_loc;
+    s_dv1_part[tid] = dv1_loc;
+    __syncthreads();
+    for (int s = 128; s > 0; s >>= 1) {
+        if (tid < s) {
+            s_v_part[tid] += s_v_part[tid + s];
+            s_dv0_part[tid] += s_dv0_part[tid + s];
+            s_dv1_part[tid] += s_dv1_part[tid + s];
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        if (last_cv2) { last_cv2[0] = cv0; last_cv2[1] = cv1; }
+        s_dv[0] = s_dv0_part[0];
+        s_dv[1] = s_dv1_part[0];
+        if (!isfinite(s_v_part[0]) || !isfinite(s_dv[0]) || !isfinite(s_dv[1])
+            || fabs(s_dv[0]) > kForceGuard || fabs(s_dv[1]) > kForceGuard) {
+            s_bad = 1;
+            atomicOr(err_flag, 4u);
+        } else if constexpr (CalcEnerVir) {
+            atomicAdd(e_metad, s_v_part[0]);
+        }
+    }
+    __syncthreads();
+    if (s_bad || n_hills == 0) return;
+
+    // 3. Apply chain-rule forces & affine-strain virial for both CVs
+    for (int d = 0; d < 2; ++d) {
+        int ck = cv_kinds[d];
+        double dv = s_dv[d];
+        int32_t a0 = atoms[d][0], a1 = atoms[d][1], a2 = atoms[d][2], a3 = atoms[d][3];
+        const int32_t* ga = grps_a[d]; const double* wa = ws_a[d]; int na = ns_a[d];
+        const int32_t* gb = grps_b[d]; const double* wb = ws_b[d]; int nb = ns_b[d];
+        if (ck == 1) {
+            double f_tot = -dv;
+            for (int i = tid; i < na; i += blockDim.x) {
+                atomicAdd(&forces[3 * ga[i] + 2], static_cast<ForceT>(f_tot * wa[i]));
+            }
+            for (int i = tid; i < nb; i += blockDim.x) {
+                atomicAdd(&forces[3 * gb[i] + 2], static_cast<ForceT>(-f_tot * wb[i]));
+            }
+            if (tid == 0) {
+                if constexpr (CalcEnerVir) atomicAdd(&vir6[2], -0.5 * s_cv[d] * f_tot);
+            }
+        } else if (ck == 2) {
+            double sc = dv / s_r[d];
+            double gx = s_dx[d] * sc, gy = s_dy[d] * sc, gz = s_dz[d] * sc;
+            for (int i = tid; i < na; i += blockDim.x) {
+                int idx = ga[i]; double w = wa[i];
+                atomicAdd(&forces[3 * idx + 0], static_cast<ForceT>(-w * gx));
+                atomicAdd(&forces[3 * idx + 1], static_cast<ForceT>(-w * gy));
+                atomicAdd(&forces[3 * idx + 2], static_cast<ForceT>(-w * gz));
+            }
+            for (int i = tid; i < nb; i += blockDim.x) {
+                int idx = gb[i]; double w = wb[i];
+                atomicAdd(&forces[3 * idx + 0], static_cast<ForceT>(w * gx));
+                atomicAdd(&forces[3 * idx + 1], static_cast<ForceT>(w * gy));
+                atomicAdd(&forces[3 * idx + 2], static_cast<ForceT>(w * gz));
+            }
+            if (tid == 0) {
+                if constexpr (CalcEnerVir) {
+                    atomic_add_vir6(vir6,
+                        0.5 * s_dx[d] * gx, 0.5 * s_dy[d] * gy, 0.5 * s_dz[d] * gz,
+                        0.5 * s_dx[d] * gy, 0.5 * s_dx[d] * gz, 0.5 * s_dy[d] * gz);
+                }
+            }
+        } else if (tid == 0 && ck == 3) {
+            double l0x, l0y, l0z, l1x, l1y, l1z;
+            mic_vec(cell, pos[3*a1]-pos[3*a0], pos[3*a1+1]-pos[3*a0+1], pos[3*a1+2]-pos[3*a0+2], l0x, l0y, l0z);
+            mic_vec(cell, pos[3*a2]-pos[3*a1], pos[3*a2+1]-pos[3*a1+1], pos[3*a2+2]-pos[3*a1+2], l1x, l1y, l1z);
+            double ux = -l0x, uy = -l0y, uz = -l0z;
+            double vx = l1x, vy = l1y, vz = l1z;
+            double u2 = ux*ux + uy*uy + uz*uz;
+            double v2 = vx*vx + vy*vy + vz*vz;
+            double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            double sn = sqrt(nx * nx + ny * ny + nz * nz);
+            double c = ux * vx + uy * vy + uz * vz;
+            double gf = dv / sn;
+            double g0x = -((ux * (c / u2) - vx) * gf), g0y = -((uy * (c / u2) - vy) * gf), g0z = -((uz * (c / u2) - vz) * gf);
+            double g1x = (vx * (c / v2) - ux) * gf, g1y = (vy * (c / v2) - uy) * gf, g1z = (vz * (c / v2) - uz) * gf;
+            atomicAdd(&forces[3*a0+0], static_cast<ForceT>(g0x)); atomicAdd(&forces[3*a0+1], static_cast<ForceT>(g0y)); atomicAdd(&forces[3*a0+2], static_cast<ForceT>(g0z));
+            atomicAdd(&forces[3*a1+0], static_cast<ForceT>(g1x - g0x)); atomicAdd(&forces[3*a1+1], static_cast<ForceT>(g1y - g0y)); atomicAdd(&forces[3*a1+2], static_cast<ForceT>(g1z - g0z));
+            atomicAdd(&forces[3*a2+0], static_cast<ForceT>(-g1x)); atomicAdd(&forces[3*a2+1], static_cast<ForceT>(-g1y)); atomicAdd(&forces[3*a2+2], static_cast<ForceT>(-g1z));
+            if constexpr (CalcEnerVir) {
+                double vxx = 0.5 * (l0x * g0x + l1x * g1x);
+                double vyy = 0.5 * (l0y * g0y + l1y * g1y);
+                double vzz = 0.5 * (l0z * g0z + l1z * g1z);
+                double vxy = 0.25 * (l0x * g0y + l0y * g0x + l1x * g1y + l1y * g1x);
+                double vxz = 0.25 * (l0x * g0z + l0z * g0x + l1x * g1z + l1z * g1x);
+                double vyz = 0.25 * (l0y * g0z + l0z * g0y + l1y * g1z + l1z * g1y);
+                atomic_add_vir6(vir6, vxx, vyy, vzz, vxy, vxz, vyz);
+            }
+        } else if (tid == 0 && ck == 4) {
+            double l0x, l0y, l0z, l1x, l1y, l1z, l2x, l2y, l2z;
+            mic_vec(cell, pos[3*a1]-pos[3*a0], pos[3*a1+1]-pos[3*a0+1], pos[3*a1+2]-pos[3*a0+2], l0x, l0y, l0z);
+            mic_vec(cell, pos[3*a2]-pos[3*a1], pos[3*a2+1]-pos[3*a1+1], pos[3*a2+2]-pos[3*a1+2], l1x, l1y, l1z);
+            mic_vec(cell, pos[3*a3]-pos[3*a2], pos[3*a3+1]-pos[3*a2+1], pos[3*a3+2]-pos[3*a2+2], l2x, l2y, l2z);
+            double n1x = l0y*l1z - l0z*l1y, n1y = l0z*l1x - l0x*l1z, n1z = l0x*l1y - l0y*l1x;
+            double n2x = l1y*l2z - l1z*l2y, n2y = l1z*l2x - l1x*l2z, n2z = l1x*l2y - l1y*l2x;
+            double blen = sqrt(l1x*l1x + l1y*l1y + l1z*l1z);
+            double ncx = n1y*n2z - n1z*n2y, ncy = n1z*n2x - n1x*n2z, ncz = n1x*n2y - n1y*n2x;
+            double x = n1x*n2x + n1y*n2y + n1z*n2z;
+            double y = (ncx*l1x + ncy*l1y + ncz*l1z) / blen;
+            double denom = x*x + y*y;
+            if (!isfinite(denom) || denom <= 1e-24) {
+                s_bad = 1;
+                atomicOr(err_flag, 4u);
+            } else {
+                double gx = -dv * y / denom;
+                double gy = dv * x / denom;
+                double y_scale = gy / blen;
+                double gn1x = gx*n2x + y_scale*(n2y*l1z - n2z*l1y);
+                double gn1y = gx*n2y + y_scale*(n2z*l1x - n2x*l1z);
+                double gn1z = gx*n2z + y_scale*(n2x*l1y - n2y*l1x);
+                double gn2x = gx*n1x + y_scale*(l1y*n1z - l1z*n1y);
+                double gn2y = gx*n1y + y_scale*(l1z*n1x - l1x*n1z);
+                double gn2z = gx*n1z + y_scale*(l1x*n1y - l1y*n1x);
+                double g0x = l1y*gn1z - l1z*gn1y, g0y = l1z*gn1x - l1x*gn1z, g0z = l1x*gn1y - l1y*gn1x;
+                double yb2 = gy * y / (blen * blen);
+                double g1x = (gn1y*l0z - gn1z*l0y) + (l2y*gn2z - l2z*gn2y) + y_scale*ncx - yb2*l1x;
+                double g1y = (gn1z*l0x - gn1x*l0z) + (l2z*gn2x - l2x*gn2z) + y_scale*ncy - yb2*l1y;
+                double g1z = (gn1x*l0y - gn1y*l0x) + (l2x*gn2y - l2y*gn2x) + y_scale*ncz - yb2*l1z;
+                double g2x = gn2y*l1z - gn2z*l1y, g2y = gn2z*l1x - gn2x*l1z, g2z = gn2x*l1y - gn2y*l1x;
+                atomicAdd(&forces[3*a0+0], static_cast<ForceT>(g0x)); atomicAdd(&forces[3*a0+1], static_cast<ForceT>(g0y)); atomicAdd(&forces[3*a0+2], static_cast<ForceT>(g0z));
+                atomicAdd(&forces[3*a1+0], static_cast<ForceT>(g1x - g0x)); atomicAdd(&forces[3*a1+1], static_cast<ForceT>(g1y - g0y)); atomicAdd(&forces[3*a1+2], static_cast<ForceT>(g1z - g0z));
+                atomicAdd(&forces[3*a2+0], static_cast<ForceT>(g2x - g1x)); atomicAdd(&forces[3*a2+1], static_cast<ForceT>(g2y - g1y)); atomicAdd(&forces[3*a2+2], static_cast<ForceT>(g2z - g1z));
+                atomicAdd(&forces[3*a3+0], static_cast<ForceT>(-g2x)); atomicAdd(&forces[3*a3+1], static_cast<ForceT>(-g2y)); atomicAdd(&forces[3*a3+2], static_cast<ForceT>(-g2z));
+                if constexpr (CalcEnerVir) {
+                    double vxx = 0.5 * (l0x*g0x + l1x*g1x + l2x*g2x);
+                    double vyy = 0.5 * (l0y*g0y + l1y*g1y + l2y*g2y);
+                    double vzz = 0.5 * (l0z*g0z + l1z*g1z + l2z*g2z);
+                    double vxy = 0.25 * (l0x*g0y + l0y*g0x + l1x*g1y + l1y*g1x + l2x*g2y + l2y*g2x);
+                    double vxz = 0.25 * (l0x*g0z + l0z*g0x + l1x*g1z + l1z*g1x + l2x*g2z + l2z*g2x);
+                    double vyz = 0.25 * (l0y*g0z + l0z*g0y + l1y*g1z + l1z*g1y + l2y*g2z + l2z*g2y);
+                    atomic_add_vir6(vir6, vxx, vyy, vzz, vxy, vxz, vyz);
+                }
+            }
+        }
+        __syncthreads();
+        if (s_bad) return;
+    }
+}
+
 struct ResidentHandle {
     int n_atoms, n_types;
     int n_bonds, n_angles, n_ub_angles, n_dihs, n_rb_dihs, n_harm_imps, n_pairs, n_lincs, n_settles, n_vsites, n_posres, n_cmaps;
@@ -4442,6 +4744,10 @@ struct ResidentHandle {
     int32_t metad_atoms[4];
     int32_t *d_metad_a, *d_metad_b;
     double *d_metad_wa, *d_metad_wb, *d_metad_hills, *d_metad_last_cv;
+    int metad2d_cv_kind[2], metad2d_periodic[2], n_metad2d_a[2], n_metad2d_b[2], n_metad2d_hills, metad2d_hills_cap;
+    int32_t metad2d_atoms[2][4];
+    int32_t *d_metad2d_a[2], *d_metad2d_b[2];
+    double *d_metad2d_wa[2], *d_metad2d_wb[2], *d_metad2d_hills, *d_metad2d_last_cv;
     int32_t *d_ext_idx;
     double *d_ext_buf;
     int ext_cap;
@@ -5136,6 +5442,25 @@ static void enqueue_fast_step(
             k_res_metad_impl<false, float><<<1, 256, 0, snb>>>(h->d_pos, h->metad_cv_kind, h->metad_periodic, h->metad_atoms[0], h->metad_atoms[1], h->metad_atoms[2], h->metad_atoms[3], h->d_metad_a, h->d_metad_wa, h->n_metad_a, h->d_metad_b, h->d_metad_wb, h->n_metad_b, h->d_metad_hills, h->n_metad_hills, h->cell, h->d_forces_f32, &h->d_energies[kMetadOff], d_vir6, h->d_metad_last_cv, h->d_err, d_gp);
         }
     }
+    if (h->metad2d_cv_kind[0] > 0 && h->metad2d_cv_kind[1] > 0) {
+        if (calc_ener_vir) {
+            k_res_metad2d_impl<true, float><<<1, 256, 0, snb>>>(
+                h->d_pos,
+                h->metad2d_cv_kind[0], h->metad2d_periodic[0], h->metad2d_atoms[0][0], h->metad2d_atoms[0][1], h->metad2d_atoms[0][2], h->metad2d_atoms[0][3],
+                h->d_metad2d_a[0], h->d_metad2d_wa[0], h->n_metad2d_a[0], h->d_metad2d_b[0], h->d_metad2d_wb[0], h->n_metad2d_b[0],
+                h->metad2d_cv_kind[1], h->metad2d_periodic[1], h->metad2d_atoms[1][0], h->metad2d_atoms[1][1], h->metad2d_atoms[1][2], h->metad2d_atoms[1][3],
+                h->d_metad2d_a[1], h->d_metad2d_wa[1], h->n_metad2d_a[1], h->d_metad2d_b[1], h->d_metad2d_wb[1], h->n_metad2d_b[1],
+                h->d_metad2d_hills, h->n_metad2d_hills, h->cell, h->d_forces_f32, &h->d_energies[kMetadOff], d_vir6, h->d_metad2d_last_cv, h->d_err, d_gp);
+        } else {
+            k_res_metad2d_impl<false, float><<<1, 256, 0, snb>>>(
+                h->d_pos,
+                h->metad2d_cv_kind[0], h->metad2d_periodic[0], h->metad2d_atoms[0][0], h->metad2d_atoms[0][1], h->metad2d_atoms[0][2], h->metad2d_atoms[0][3],
+                h->d_metad2d_a[0], h->d_metad2d_wa[0], h->n_metad2d_a[0], h->d_metad2d_b[0], h->d_metad2d_wb[0], h->n_metad2d_b[0],
+                h->metad2d_cv_kind[1], h->metad2d_periodic[1], h->metad2d_atoms[1][0], h->metad2d_atoms[1][1], h->metad2d_atoms[1][2], h->metad2d_atoms[1][3],
+                h->d_metad2d_a[1], h->d_metad2d_wa[1], h->n_metad2d_a[1], h->d_metad2d_b[1], h->d_metad2d_wb[1], h->n_metad2d_b[1],
+                h->d_metad2d_hills, h->n_metad2d_hills, h->cell, h->d_forces_f32, &h->d_energies[kMetadOff], d_vir6, h->d_metad2d_last_cv, h->d_err, d_gp);
+        }
+    }
 
     if (h->beta > 0.0) {
         cudaStreamWaitEvent(snb, h->ev_spme_done, 0);
@@ -5606,6 +5931,15 @@ int dynamol_cuda_resident_eval_and_step(
     }
     if (h->metad_cv_kind > 0) {
         k_res_metad_impl<true, double><<<1, 256>>>(h->d_pos, h->metad_cv_kind, h->metad_periodic, h->metad_atoms[0], h->metad_atoms[1], h->metad_atoms[2], h->metad_atoms[3], h->d_metad_a, h->d_metad_wa, h->n_metad_a, h->d_metad_b, h->d_metad_wb, h->n_metad_b, h->d_metad_hills, h->n_metad_hills, h->cell, h->d_forces, &h->d_energies[kMetadOff], d_vir6, h->d_metad_last_cv, h->d_err);
+    }
+    if (h->metad2d_cv_kind[0] > 0 && h->metad2d_cv_kind[1] > 0) {
+        k_res_metad2d_impl<true, double><<<1, 256>>>(
+            h->d_pos,
+            h->metad2d_cv_kind[0], h->metad2d_periodic[0], h->metad2d_atoms[0][0], h->metad2d_atoms[0][1], h->metad2d_atoms[0][2], h->metad2d_atoms[0][3],
+            h->d_metad2d_a[0], h->d_metad2d_wa[0], h->n_metad2d_a[0], h->d_metad2d_b[0], h->d_metad2d_wb[0], h->n_metad2d_b[0],
+            h->metad2d_cv_kind[1], h->metad2d_periodic[1], h->metad2d_atoms[1][0], h->metad2d_atoms[1][1], h->metad2d_atoms[1][2], h->metad2d_atoms[1][3],
+            h->d_metad2d_a[1], h->d_metad2d_wa[1], h->n_metad2d_a[1], h->d_metad2d_b[1], h->d_metad2d_wb[1], h->n_metad2d_b[1],
+            h->d_metad2d_hills, h->n_metad2d_hills, h->cell, h->d_forces, &h->d_energies[kMetadOff], d_vir6, h->d_metad2d_last_cv, h->d_err);
     }
     if (h->n_vsites > 0) {
         k_res_vsite_redistribute_f64<true><<<(h->n_vsites + 255) / 256, 256>>>(h->d_pos, h->d_vsites, h->n_vsites, h->cell, h->d_forces, d_vir6, h->d_err);
@@ -6308,6 +6642,121 @@ int dynamol_cuda_resident_get_metad_cv(void* ptr, double* h_cv_out) {
     return static_cast<int>(st);
 }
 
+int dynamol_cuda_resident_set_metad2d(
+    void* ptr,
+    int cv_kind0, int periodic0, const int32_t* h_atoms0_4,
+    const int32_t* h_a0, const double* h_wa0, int n_a0,
+    const int32_t* h_b0, const double* h_wb0, int n_b0,
+    int cv_kind1, int periodic1, const int32_t* h_atoms1_4,
+    const int32_t* h_a1, const double* h_wa1, int n_a1,
+    const int32_t* h_b1, const double* h_wb1, int n_b1,
+    const double* h_hills5, int n_hills
+) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    clear_graph_cache(h);
+    const int32_t* ha[2] = {h_a0, h_a1};
+    const double* hwa[2] = {h_wa0, h_wa1};
+    int na[2] = {std::max(0, n_a0), std::max(0, n_a1)};
+    const int32_t* hb[2] = {h_b0, h_b1};
+    const double* hwb[2] = {h_wb0, h_wb1};
+    int nb[2] = {std::max(0, n_b0), std::max(0, n_b1)};
+    const int32_t* hatoms[2] = {h_atoms0_4, h_atoms1_4};
+    int ck[2] = {cv_kind0, cv_kind1};
+    int per[2] = {periodic0, periodic1};
+
+    if (!h->d_metad2d_last_cv) {
+        cudaError_t st = cudaMalloc(&h->d_metad2d_last_cv, sizeof(double) * 2);
+        if (st != cudaSuccess) return static_cast<int>(st);
+        cudaMemset(h->d_metad2d_last_cv, 0, sizeof(double) * 2);
+    }
+    for (int d = 0; d < 2; ++d) {
+        if (h->d_metad2d_a[d]) { cudaFree(h->d_metad2d_a[d]); h->d_metad2d_a[d] = nullptr; }
+        if (h->d_metad2d_wa[d]) { cudaFree(h->d_metad2d_wa[d]); h->d_metad2d_wa[d] = nullptr; }
+        if (h->d_metad2d_b[d]) { cudaFree(h->d_metad2d_b[d]); h->d_metad2d_b[d] = nullptr; }
+        if (h->d_metad2d_wb[d]) { cudaFree(h->d_metad2d_wb[d]); h->d_metad2d_wb[d] = nullptr; }
+        h->n_metad2d_a[d] = 0; h->n_metad2d_b[d] = 0;
+        if (na[d] > 0) {
+            cudaError_t st = cudaMalloc(&h->d_metad2d_a[d], sizeof(int32_t) * na[d]);
+            if (st != cudaSuccess) return static_cast<int>(st);
+            st = cudaMalloc(&h->d_metad2d_wa[d], sizeof(double) * na[d]);
+            if (st != cudaSuccess) return static_cast<int>(st);
+            cudaMemcpy(h->d_metad2d_a[d], ha[d], sizeof(int32_t) * na[d], cudaMemcpyHostToDevice);
+            cudaMemcpy(h->d_metad2d_wa[d], hwa[d], sizeof(double) * na[d], cudaMemcpyHostToDevice);
+            h->n_metad2d_a[d] = na[d];
+        }
+        if (nb[d] > 0) {
+            cudaError_t st = cudaMalloc(&h->d_metad2d_b[d], sizeof(int32_t) * nb[d]);
+            if (st != cudaSuccess) return static_cast<int>(st);
+            st = cudaMalloc(&h->d_metad2d_wb[d], sizeof(double) * nb[d]);
+            if (st != cudaSuccess) return static_cast<int>(st);
+            cudaMemcpy(h->d_metad2d_b[d], hb[d], sizeof(int32_t) * nb[d], cudaMemcpyHostToDevice);
+            cudaMemcpy(h->d_metad2d_wb[d], hwb[d], sizeof(double) * nb[d], cudaMemcpyHostToDevice);
+            h->n_metad2d_b[d] = nb[d];
+        }
+        h->metad2d_cv_kind[d] = ck[d];
+        h->metad2d_periodic[d] = per[d];
+        for (int k = 0; k < 4; ++k) h->metad2d_atoms[d][k] = hatoms[d] ? hatoms[d][k] : 0;
+    }
+    int nh = std::max(0, n_hills);
+    if (nh > h->metad2d_hills_cap) {
+        if (h->d_metad2d_hills) cudaFree(h->d_metad2d_hills);
+        int cap = std::max(nh, std::max(1024, h->metad2d_hills_cap * 2));
+        cudaError_t st = cudaMalloc(&h->d_metad2d_hills, sizeof(double) * 5 * cap);
+        if (st != cudaSuccess) { h->d_metad2d_hills = nullptr; h->metad2d_hills_cap = 0; return static_cast<int>(st); }
+        h->metad2d_hills_cap = cap;
+    }
+    if (nh > 0 && h_hills5) {
+        cudaMemcpy(h->d_metad2d_hills, h_hills5, sizeof(double) * 5 * nh, cudaMemcpyHostToDevice);
+    }
+    h->n_metad2d_hills = nh;
+    return 0;
+}
+
+int dynamol_cuda_resident_set_metad2d_hills(void* ptr, const double* h_hills5, int n_hills) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    clear_graph_cache(h);
+    int nh = std::max(0, n_hills);
+    if (nh > h->metad2d_hills_cap) {
+        if (h->d_metad2d_hills) cudaFree(h->d_metad2d_hills);
+        int cap = std::max(nh, std::max(1024, h->metad2d_hills_cap * 2));
+        cudaError_t st = cudaMalloc(&h->d_metad2d_hills, sizeof(double) * 5 * cap);
+        if (st != cudaSuccess) { h->d_metad2d_hills = nullptr; h->metad2d_hills_cap = 0; return static_cast<int>(st); }
+        h->metad2d_hills_cap = cap;
+    }
+    if (nh > 0 && h_hills5) {
+        cudaMemcpy(h->d_metad2d_hills, h_hills5, sizeof(double) * 5 * nh, cudaMemcpyHostToDevice);
+    }
+    h->n_metad2d_hills = nh;
+    return 0;
+}
+
+int dynamol_cuda_resident_get_metad2d_cv(void* ptr, double* h_cv2_out) {
+    auto* h = static_cast<ResidentHandle*>(ptr);
+    if (!h->d_metad2d_last_cv || !h_cv2_out) return 0;
+    cudaStream_t strm = h->fast_mode ? h->stream_nb : nullptr;
+    if (h->metad2d_cv_kind[0] > 0 && h->metad2d_cv_kind[1] > 0) {
+        cudaMemsetAsync(h->d_err, 0, sizeof(uint32_t), strm);
+        k_res_metad2d_impl<false, double><<<1, 256, 0, strm>>>(
+            h->d_pos,
+            h->metad2d_cv_kind[0], h->metad2d_periodic[0], h->metad2d_atoms[0][0], h->metad2d_atoms[0][1], h->metad2d_atoms[0][2], h->metad2d_atoms[0][3],
+            h->d_metad2d_a[0], h->d_metad2d_wa[0], h->n_metad2d_a[0], h->d_metad2d_b[0], h->d_metad2d_wb[0], h->n_metad2d_b[0],
+            h->metad2d_cv_kind[1], h->metad2d_periodic[1], h->metad2d_atoms[1][0], h->metad2d_atoms[1][1], h->metad2d_atoms[1][2], h->metad2d_atoms[1][3],
+            h->d_metad2d_a[1], h->d_metad2d_wa[1], h->n_metad2d_a[1], h->d_metad2d_b[1], h->d_metad2d_wb[1], h->n_metad2d_b[1],
+            nullptr, 0, h->cell, nullptr, nullptr, nullptr, h->d_metad2d_last_cv, h->d_err);
+        uint32_t cv_err = 0;
+        cudaError_t est = cudaMemcpyAsync(&cv_err, h->d_err, sizeof(uint32_t), cudaMemcpyDeviceToHost, strm);
+        if (est != cudaSuccess) return static_cast<int>(est);
+        cudaError_t cst = cudaMemcpyAsync(h_cv2_out, h->d_metad2d_last_cv, sizeof(double) * 2, cudaMemcpyDeviceToHost, strm);
+        if (cst != cudaSuccess) return static_cast<int>(cst);
+        cudaError_t sst = cudaStreamSynchronize(strm);
+        if (sst != cudaSuccess) return static_cast<int>(sst);
+        if (cv_err != 0) return 4;
+        return 0;
+    }
+    cudaError_t st = cudaMemcpy(h_cv2_out, h->d_metad2d_last_cv, sizeof(double) * 2, cudaMemcpyDeviceToHost);
+    return static_cast<int>(st);
+}
+
 int dynamol_cuda_resident_set_alchemical(
     void* ptr, const uint8_t* h_mask, const double* h_q_orig, int n_atoms,
     double lambda_vdw, double lambda_coul, double sc_alpha, int sc_power, double sc_sigma,
@@ -6583,6 +7032,14 @@ void dynamol_cuda_resident_destroy(void* ptr) {
     if (h->d_metad_wb) cudaFree(h->d_metad_wb);
     if (h->d_metad_hills) cudaFree(h->d_metad_hills);
     if (h->d_metad_last_cv) cudaFree(h->d_metad_last_cv);
+    for (int d = 0; d < 2; ++d) {
+        if (h->d_metad2d_a[d]) cudaFree(h->d_metad2d_a[d]);
+        if (h->d_metad2d_wa[d]) cudaFree(h->d_metad2d_wa[d]);
+        if (h->d_metad2d_b[d]) cudaFree(h->d_metad2d_b[d]);
+        if (h->d_metad2d_wb[d]) cudaFree(h->d_metad2d_wb[d]);
+    }
+    if (h->d_metad2d_hills) cudaFree(h->d_metad2d_hills);
+    if (h->d_metad2d_last_cv) cudaFree(h->d_metad2d_last_cv);
     if (h->d_alc_mask) cudaFree(h->d_alc_mask);
     if (h->d_q_orig) cudaFree(h->d_q_orig);
     if (h->d_ext_idx) cudaFree(h->d_ext_idx);

@@ -173,15 +173,32 @@ pub struct ExcitonFrameResult {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct TofBin {
+    pub time_ns: f64,
+    pub i_tof_ns_inv: f64,
+    pub collected_frac: f64,
+    pub recombined_frac: f64,
+    pub active_frac: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct BipolarDeviceFrameResult {
     pub iqe_proxy: f64,
     pub delta_vnr_disorder_mv: f64,
+    pub delta_v_disorder_mv: f64,
     pub mu_ratio_h_over_e: f64,
     pub mobility_balance: f64,
     pub collection_eff: f64,
     pub recombination_eff: f64,
+    pub collected_frac: f64,
+    pub recombined_frac: f64,
+    pub trapped_unresolved_frac: f64,
+    pub interface_recomb_events: usize,
+    pub t_global_ns: f64,
+    pub t_transit_ns: f64,
     pub coulomb_capture_radius_nm: f64,
     pub mean_kappa2: f64,
+    pub tof_curve: Vec<TofBin>,
 }
 
 #[derive(Clone, Debug)]
@@ -1263,8 +1280,34 @@ fn run_exciton_kmc(
     let k_ct = 1.0e12;
     let k_rec_base = 2.0e9;
 
-    // Build long-range COM Förster neighbor list up to 2*R0 with transition dipole kappa^2
+    // Build long-range multi-image periodic COM Förster neighbor list up to 2*R0
+    // Eliminates periodic boundary undercounting when 2*R0 > 0.5 * L_min.
     // k_FRET = (1/tau) * (3/2) * kappa^2 * (R0 / r)^6 * exp(-max(0, dE) / kBT)
+    let nx_img = if cell.diagonal[0] > 1e-3 {
+        ((fret_rc / cell.diagonal[0]).ceil() as i32).clamp(0, 3)
+    } else {
+        0
+    };
+    let ny_img = if cell.diagonal[1] > 1e-3 {
+        ((fret_rc / cell.diagonal[1]).ceil() as i32).clamp(0, 3)
+    } else {
+        0
+    };
+    let nz_img = if cell.diagonal[2] > 1e-3 {
+        ((fret_rc / cell.diagonal[2]).ceil() as i32).clamp(0, 3)
+    } else {
+        0
+    };
+    let mut shifts: Vec<(i32, i32, i32, [f64; 3])> = Vec::new();
+    for ix in -nx_img..=nx_img {
+        for iy in -ny_img..=ny_img {
+            for iz in -nz_img..=nz_img {
+                let sh = cell.cartesian([ix as f64, iy as f64, iz as f64]);
+                shifts.push((ix, iy, iz, sh));
+            }
+        }
+    }
+
     let mut fret_adj: Vec<Vec<(usize, [f64; 3], f64)>> = vec![Vec::new(); n_tot];
     let mut kappa2_sum = 0.0f64;
     let mut kappa2_cnt = 0usize;
@@ -1275,37 +1318,53 @@ fn run_exciton_kmc(
         let m = net.centers.len();
         for i in 0..m {
             let ei = if cfg.use_disorder { 0.15 * site_e[i] } else { 0.0 };
-            for j in (i + 1)..m {
-                let dr = mic_cell(
-                    cell,
-                    [
-                        net.centers[j][0] - net.centers[i][0],
-                        net.centers[j][1] - net.centers[i][1],
-                        net.centers[j][2] - net.centers[i][2],
-                    ],
-                );
-                let r2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
-                if r2 > fret_rc2 || r2 <= 1e-12 {
-                    continue;
-                }
-                let r_raw = r2.sqrt();
-                let r_hat = [dr[0] / r_raw, dr[1] / r_raw, dr[2] / r_raw];
-                let k2 = forster_kappa2(net.dipoles[i], net.dipoles[j], r_hat);
-                kappa2_sum += k2;
-                kappa2_cnt += 1;
-                let r_eff = r_raw.max(0.35);
-                let base_rate = k_decay * 1.5 * k2 * (r0_6 / r_eff.powi(6));
-                if base_rate <= 0.0 {
-                    continue;
-                }
+            for j in i..m {
+                let dr0 = if i == j {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    mic_cell(
+                        cell,
+                        [
+                            net.centers[j][0] - net.centers[i][0],
+                            net.centers[j][1] - net.centers[i][1],
+                            net.centers[j][2] - net.centers[i][2],
+                        ],
+                    )
+                };
                 let ej = if cfg.use_disorder { 0.15 * site_e[j] } else { 0.0 };
-                let k_ij = base_rate * (-(ej - ei).max(0.0) / kbt_ev).exp();
-                let k_ji = base_rate * (-(ei - ej).max(0.0) / kbt_ev).exp();
-                if k_ij > 0.0 {
-                    out[offset + i].push((offset + j, dr, k_ij));
-                }
-                if k_ji > 0.0 {
-                    out[offset + j].push((offset + i, [-dr[0], -dr[1], -dr[2]], k_ji));
+                let boltz_ij = (-(ej - ei).max(0.0) / kbt_ev).exp();
+                let boltz_ji = (-(ei - ej).max(0.0) / kbt_ev).exp();
+                for &(ix, iy, iz, sh) in &shifts {
+                    if i == j {
+                        // Only half-space of non-zero self-images so +sh and -sh are added once
+                        let pos_half = ix > 0 || (ix == 0 && iy > 0) || (ix == 0 && iy == 0 && iz > 0);
+                        if !pos_half {
+                            continue;
+                        }
+                    }
+                    let dr = [dr0[0] + sh[0], dr0[1] + sh[1], dr0[2] + sh[2]];
+                    let r2 = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2];
+                    if r2 > fret_rc2 || r2 <= 1e-12 {
+                        continue;
+                    }
+                    let r_raw = r2.sqrt();
+                    let r_hat = [dr[0] / r_raw, dr[1] / r_raw, dr[2] / r_raw];
+                    let k2 = forster_kappa2(net.dipoles[i], net.dipoles[j], r_hat);
+                    kappa2_sum += k2;
+                    kappa2_cnt += 1;
+                    let r_eff = r_raw.max(0.35);
+                    let base_rate = k_decay * 1.5 * k2 * (r0_6 / r_eff.powi(6));
+                    if base_rate <= 0.0 {
+                        continue;
+                    }
+                    let k_ij = base_rate * boltz_ij;
+                    let k_ji = base_rate * boltz_ji;
+                    if k_ij > 0.0 {
+                        out[offset + i].push((offset + j, dr, k_ij));
+                    }
+                    if k_ji > 0.0 {
+                        out[offset + j].push((offset + i, [-dr[0], -dr[1], -dr[2]], k_ji));
+                    }
                 }
             }
         }
@@ -1438,12 +1497,20 @@ fn run_bipolar_device_kmc(
         return BipolarDeviceFrameResult {
             iqe_proxy: 0.0,
             delta_vnr_disorder_mv: delta_vnr_mv,
+            delta_v_disorder_mv: delta_vnr_mv,
             mu_ratio_h_over_e: if mu_ratio.is_finite() { mu_ratio } else { 0.0 },
             mobility_balance: mob_bal,
             collection_eff: 0.0,
             recombination_eff: 1.0,
+            collected_frac: 0.0,
+            recombined_frac: 0.0,
+            trapped_unresolved_frac: 1.0,
+            interface_recomb_events: 0,
+            t_global_ns: 0.0,
+            t_transit_ns: 0.0,
             coulomb_capture_radius_nm: r_coulomb_nm,
             mean_kappa2: exciton_res.mean_kappa2,
+            tof_curve: Vec::new(),
         };
     }
 
@@ -1539,8 +1606,15 @@ fn run_bipolar_device_kmc(
     }
 
     let n_seeded = h_site.len();
+    let total_carriers = 2 * n_seeded;
     let mut collected = 0usize;
     let mut recombined = 0usize;
+    let mut interface_recomb_events = 0usize;
+    let mut t_global_s = 0.0f64;
+    let mut transit_times_ns: Vec<f64> = Vec::new();
+    // Event log for exact Ramo-Shockley ToF transient photocurrent I(t):
+    // (t_ns, q_sign * dz_nm, collected_so_far, recombined_so_far)
+    let mut tof_events: Vec<(f64, f64, usize, usize)> = Vec::new();
     let max_events = cfg.kmc_steps * n_seeded.max(1) * 4;
 
     for _ in 0..max_events {
@@ -1573,6 +1647,11 @@ fn run_bipolar_device_kmc(
         if k_sys <= 0.0 {
             break;
         }
+        // Exact Gillespie physical waiting time dt = -ln(u1) / k_sys
+        let u1 = rng.next_f64().max(1e-15);
+        t_global_s += -u1.ln() / k_sys;
+        let t_ns = t_global_s * 1.0e9;
+
         let u2 = rng.next_f64() * k_sys;
         let mut acc = 0.0f64;
         let mut done = false;
@@ -1589,10 +1668,12 @@ fn run_bipolar_device_kmc(
                             if h_dz[cid].abs() >= lz_collect {
                                 h_site[cid] = None;
                                 collected += 1;
+                                transit_times_ns.push(t_ns);
                             } else {
                                 occ_h[to] = Some(cid);
                                 h_site[cid] = Some(to);
                             }
+                            tof_events.push((t_ns, dr[2], collected, recombined));
                             done = true;
                             break;
                         }
@@ -1610,6 +1691,8 @@ fn run_bipolar_device_kmc(
                             h_site[cid] = None;
                             e_site[ecid] = None;
                             recombined += 2;
+                            interface_recomb_events += 1;
+                            tof_events.push((t_ns, 0.0, collected, recombined));
                             done = true;
                             break;
                         }
@@ -1635,10 +1718,13 @@ fn run_bipolar_device_kmc(
                             if e_dz[cid].abs() >= lz_collect {
                                 e_site[cid] = None;
                                 collected += 1;
+                                transit_times_ns.push(t_ns);
                             } else {
                                 occ_e[to] = Some(cid);
                                 e_site[cid] = Some(to);
                             }
+                            // Electron charge q = -1 -> Ramo-Shockley contribution -dr[2]
+                            tof_events.push((t_ns, -dr[2], collected, recombined));
                             break 'e_pick;
                         }
                     }
@@ -1647,34 +1733,92 @@ fn run_bipolar_device_kmc(
         }
     }
 
-    // Remaining carriers still mobile at cutoff time count toward partial collection if drifting
-    let total_resolved = collected + recombined;
-    let collection_eff = if total_resolved > 0 {
-        (collected as f64) / (total_resolved as f64)
-    } else if n_seeded > 0 {
-        // No recombination occurred during window: estimate from mobility balance & drift
-        let drifted = h_dz
-            .iter()
-            .chain(e_dz.iter())
-            .filter(|&&dz| dz.abs() > 0.1 * lz_collect)
-            .count();
-        ((drifted as f64) / ((2 * n_seeded) as f64)).clamp(0.0, 1.0)
+    let t_global_ns = t_global_s * 1.0e9;
+    let t_transit_ns = if !transit_times_ns.is_empty() {
+        transit_times_ns.sort_by(|a, b| a.total_cmp(b));
+        transit_times_ns[transit_times_ns.len() / 2]
     } else {
-        0.0
+        t_global_ns
     };
-    let recombination_eff = (1.0 - collection_eff).clamp(0.0, 1.0);
-    // IQE_proxy = eta_CT_diss (which already includes eta_Q * p_diss) * eta_collection
-    let iqe_proxy = (exciton_res.ct_dissociation_eff * collection_eff).clamp(0.0, 1.0);
+
+    // Exact carrier fate partitioning (no unresolved-carrier bias!)
+    let (collected_frac, recombined_frac, trapped_unresolved_frac) = if total_carriers > 0 {
+        let cf = (collected as f64) / (total_carriers as f64);
+        let rf = (recombined as f64) / (total_carriers as f64);
+        let tf = (total_carriers.saturating_sub(collected + recombined) as f64)
+            / (total_carriers as f64);
+        (cf, rf, tf)
+    } else {
+        (0.0, 0.0, 1.0)
+    };
+    let collection_eff = collected_frac;
+    let recombination_eff = recombined_frac;
+    // IQE_proxy = eta_CT_diss * collected_frac
+    let iqe_proxy = (exciton_res.ct_dissociation_eff * collected_frac).clamp(0.0, 1.0);
+
+    // Build 32-bin logarithmic Time-of-Flight (ToF) transient photocurrent curve I(t)
+    let n_bins = 32usize;
+    let mut tof_curve = Vec::with_capacity(n_bins);
+    if !tof_events.is_empty() && t_global_ns > 0.0 && total_carriers > 0 {
+        let t_min = tof_events
+            .first()
+            .map(|e| e.0)
+            .unwrap_or(1e-6)
+            .max(1e-6);
+        let t_max = t_global_ns.max(t_min * 10.0);
+        let log_min = t_min.ln();
+        let log_max = t_max.ln();
+        let mut bin_qdz = vec![0.0f64; n_bins];
+        let mut bin_coll = vec![0usize; n_bins];
+        let mut bin_rec = vec![0usize; n_bins];
+        let mut last_c = 0usize;
+        let mut last_r = 0usize;
+        let mut ev_idx = 0usize;
+        for b in 0..n_bins {
+            let t_lo = (log_min + (log_max - log_min) * (b as f64) / (n_bins as f64)).exp();
+            let t_hi = (log_min + (log_max - log_min) * ((b + 1) as f64) / (n_bins as f64)).exp();
+            while ev_idx < tof_events.len() && (b + 1 == n_bins || tof_events[ev_idx].0 <= t_hi) {
+                let (_, qdz, c_now, r_now) = tof_events[ev_idx];
+                bin_qdz[b] += qdz;
+                last_c = c_now;
+                last_r = r_now;
+                ev_idx += 1;
+            }
+            bin_coll[b] = last_c;
+            bin_rec[b] = last_r;
+            let dt_bin = (t_hi - t_lo).max(1e-12);
+            let t_mid = (t_lo * t_hi).sqrt();
+            let i_tof = bin_qdz[b] / ((total_carriers as f64) * lz_collect * dt_bin);
+            let cf_b = (bin_coll[b] as f64) / (total_carriers as f64);
+            let rf_b = (bin_rec[b] as f64) / (total_carriers as f64);
+            let af_b = (1.0 - cf_b - rf_b).clamp(0.0, 1.0);
+            tof_curve.push(TofBin {
+                time_ns: t_mid,
+                i_tof_ns_inv: i_tof,
+                collected_frac: cf_b,
+                recombined_frac: rf_b,
+                active_frac: af_b,
+            });
+        }
+    }
 
     BipolarDeviceFrameResult {
         iqe_proxy,
         delta_vnr_disorder_mv: delta_vnr_mv,
+        delta_v_disorder_mv: delta_vnr_mv,
         mu_ratio_h_over_e: if mu_ratio.is_finite() { mu_ratio } else { 0.0 },
         mobility_balance: mob_bal,
         collection_eff,
         recombination_eff,
+        collected_frac,
+        recombined_frac,
+        trapped_unresolved_frac,
+        interface_recomb_events,
+        t_global_ns,
+        t_transit_ns,
         coulomb_capture_radius_nm: r_coulomb_nm,
         mean_kappa2: exciton_res.mean_kappa2,
+        tof_curve,
     }
 }
 
@@ -1917,20 +2061,31 @@ pub fn summarize_and_write_morphology(
     }
     if frames[0].bipolar.is_some() {
         let iqe = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.iqe_proxy).sum::<f64>() / nf;
-        let dvnr = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.delta_vnr_disorder_mv).sum::<f64>() / nf;
+        let dvnr = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.delta_v_disorder_mv).sum::<f64>() / nf;
         let mur = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mu_ratio_h_over_e).sum::<f64>() / nf;
         let mbal = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mobility_balance).sum::<f64>() / nf;
-        let coll = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.collection_eff).sum::<f64>() / nf;
-        let rec = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.recombination_eff).sum::<f64>() / nf;
+        let coll = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.collected_frac).sum::<f64>() / nf;
+        let rec = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.recombined_frac).sum::<f64>() / nf;
+        let trapped = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.trapped_unresolved_frac).sum::<f64>() / nf;
+        let irec = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.interface_recomb_events as f64).sum::<f64>() / nf;
+        let t_glob = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.t_global_ns).sum::<f64>() / nf;
+        let t_tran = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.t_transit_ns).sum::<f64>() / nf;
         let rc_nm = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.coulomb_capture_radius_nm).sum::<f64>() / nf;
         let mk2 = frames.iter().filter_map(|f| f.bipolar.as_ref()).map(|b| b.mean_kappa2).sum::<f64>() / nf;
         summary["bipolar_device_proxy"] = json!({
             "iqe_proxy": iqe,
             "delta_vnr_disorder_mv": dvnr,
+            "delta_v_disorder_mv": dvnr,
             "mu_ratio_h_over_e": mur,
             "mobility_balance": mbal,
             "collection_eff": coll,
             "recombination_eff": rec,
+            "collected_frac": coll,
+            "recombined_frac": rec,
+            "trapped_unresolved_frac": trapped,
+            "interface_recomb_events": irec,
+            "t_global_ns": t_glob,
+            "t_transit_ns": t_tran,
             "coulomb_capture_radius_nm": rc_nm,
             "mean_kappa2": mk2,
         });
@@ -1986,14 +2141,26 @@ pub fn summarize_and_write_morphology(
         }
         if frames[0].bipolar.is_some() {
             let mut w = BufWriter::new(File::create(dir.join("bipolar_device.csv")).map_err(|e| e.to_string())?);
-            writeln!(w, "step,time_ps,iqe_proxy,delta_vnr_disorder_mv,mu_ratio_h_over_e,mobility_balance,collection_eff,recombination_eff,coulomb_capture_radius_nm,mean_kappa2").map_err(|e| e.to_string())?;
+            writeln!(w, "step,time_ps,iqe_proxy,delta_v_disorder_mv,mu_ratio_h_over_e,mobility_balance,collected_frac,recombined_frac,trapped_unresolved_frac,interface_recomb_events,t_global_ns,t_transit_ns,coulomb_capture_radius_nm,mean_kappa2").map_err(|e| e.to_string())?;
             for f in frames {
                 let p = &f.purity;
                 if let Some(ref b) = f.bipolar {
-                    writeln!(w, "{},{:.6},{:.6},{:.4},{:.6e},{:.6},{:.6},{:.6},{:.4},{:.6}", p.step, p.time_ps, b.iqe_proxy, b.delta_vnr_disorder_mv, b.mu_ratio_h_over_e, b.mobility_balance, b.collection_eff, b.recombination_eff, b.coulomb_capture_radius_nm, b.mean_kappa2).map_err(|e| e.to_string())?;
+                    writeln!(w, "{},{:.6},{:.6},{:.4},{:.6e},{:.6},{:.6},{:.6},{:.6},{},{:.6e},{:.6e},{:.4},{:.6}", p.step, p.time_ps, b.iqe_proxy, b.delta_v_disorder_mv, b.mu_ratio_h_over_e, b.mobility_balance, b.collected_frac, b.recombined_frac, b.trapped_unresolved_frac, b.interface_recomb_events, b.t_global_ns, b.t_transit_ns, b.coulomb_capture_radius_nm, b.mean_kappa2).map_err(|e| e.to_string())?;
                 }
             }
             w.flush().map_err(|e| e.to_string())?;
+
+            // Export Time-of-Flight (ToF) transient photocurrent curve I(t)
+            let mut w_tof = BufWriter::new(File::create(dir.join("bipolar_tof.csv")).map_err(|e| e.to_string())?);
+            writeln!(w_tof, "frame,step,time_ns,i_tof_ns_inv,collected_frac,recombined_frac,active_frac").map_err(|e| e.to_string())?;
+            for (fi, f) in frames.iter().enumerate() {
+                if let Some(ref b) = f.bipolar {
+                    for bin in &b.tof_curve {
+                        writeln!(w_tof, "{},{},{:.6e},{:.6e},{:.6},{:.6},{:.6}", fi, f.purity.step, bin.time_ns, bin.i_tof_ns_inv, bin.collected_frac, bin.recombined_frac, bin.active_frac).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            w_tof.flush().map_err(|e| e.to_string())?;
         }
     }
 
