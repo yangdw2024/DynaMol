@@ -904,6 +904,220 @@ pub fn evaluate_spme_recip_with_dhdl(
     Ok((energy_recip, dhdl_recip, forces, virial))
 }
 
+/// Compute bidirectional SPME reciprocal back-reaction forces `+q_j * E_ML_recip(r_j)` on
+/// non-subset MM atoms and the exact ML<->MM reciprocal cross-virial tensor from ML subset
+/// charges `ml_charges` superimposed onto the SPME grid.
+pub fn evaluate_spme_ml_backreaction(
+    cell: Cell,
+    positions: &[Vec3],
+    mm_charges: &[f64],
+    subset: &[usize],
+    ml_charges: &[f64],
+    params: SpmeParams,
+) -> Result<(Vec<Vec3>, [[f64; 3]; 3]), String> {
+    let n = positions.len();
+    if mm_charges.len() != n || subset.len() != ml_charges.len() {
+        return Err("evaluate_spme_ml_backreaction slice length mismatch".into());
+    }
+    let mut forces = vec![[0.0; 3]; n];
+    let mut virial = [[0.0; 3]; 3];
+    if subset.is_empty() || ml_charges.iter().all(|&q| q == 0.0) {
+        return Ok((forces, virial));
+    }
+    let beta = params.beta()?;
+    let [nx, ny, nz] = params.grid;
+    let order = params.order;
+
+    let inv_h: [[f64; 3]; 3] = {
+        let c0 = cell.fractional([1.0, 0.0, 0.0]);
+        let c1 = cell.fractional([0.0, 1.0, 0.0]);
+        let c2 = cell.fractional([0.0, 0.0, 1.0]);
+        [
+            [c0[0], c1[0], c2[0]],
+            [c0[1], c1[1], c2[1]],
+            [c0[2], c1[2], c2[2]],
+        ]
+    };
+
+    let mut is_sub = vec![false; n];
+    for &idx in subset {
+        if idx < n {
+            is_sub[idx] = true;
+        }
+    }
+
+    let mut q_ml_grid = vec![C64::default(); nx * ny * nz];
+    let mut q_mm_grid = vec![C64::default(); nx * ny * nz];
+    let mut mx = vec![0.0; order];
+    let mut my = vec![0.0; order];
+    let mut mz = vec![0.0; order];
+    let mut dmx = vec![0.0; order];
+    let mut dmy = vec![0.0; order];
+    let mut dmz = vec![0.0; order];
+
+    for (&idx, &q) in subset.iter().zip(ml_charges) {
+        if idx >= n || q == 0.0 {
+            continue;
+        }
+        let s = cell.fractional(positions[idx]);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [u[0].floor() as isize, u[1].floor() as isize, u[2].floor() as isize];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            let qx = q * mx[ix];
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let qxy = qx * my[iy];
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    q_ml_grid[row + gz].re += qxy * mz[iz];
+                }
+            }
+        }
+    }
+
+    for (j, &pos) in positions.iter().enumerate() {
+        if is_sub[j] {
+            continue;
+        }
+        let q = mm_charges[j];
+        if q == 0.0 {
+            continue;
+        }
+        let s = cell.fractional(pos);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [u[0].floor() as isize, u[1].floor() as isize, u[2].floor() as isize];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            let qx = q * mx[ix];
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let qxy = qx * my[iy];
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    q_mm_grid[row + gz].re += qxy * mz[iz];
+                }
+            }
+        }
+    }
+
+    fft_3d(&mut q_ml_grid, [nx, ny, nz], false);
+    fft_3d(&mut q_mm_grid, [nx, ny, nz], false);
+
+    let bx_m = bspline_moduli_sq(nx, order);
+    let by_m = bspline_moduli_sq(ny, order);
+    let bz_m = bspline_moduli_sq(nz, order);
+    let vol = cell.diagonal[0] * cell.diagonal[1] * cell.diagonal[2];
+    let pref = 2.0 * PI * F_ELEC / vol;
+    let inv_4b2 = 1.0 / (4.0 * beta * beta);
+    let inv_2b2 = 1.0 / (2.0 * beta * beta);
+    let is_tric =
+        cell.tilt[0].abs() > 1e-12 || cell.tilt[1].abs() > 1e-12 || cell.tilt[2].abs() > 1e-12;
+
+    for ix in 0..nx {
+        let kx_i = if ix <= nx / 2 { ix as f64 } else { (ix as f64) - (nx as f64) };
+        for iy in 0..ny {
+            let ky_i = if iy <= ny / 2 { iy as f64 } else { (iy as f64) - (ny as f64) };
+            let row = (ix * ny + iy) * nz;
+            for iz in 0..nz {
+                if ix == 0 && iy == 0 && iz == 0 {
+                    q_ml_grid[0] = C64::default();
+                    continue;
+                }
+                let is_nyq = (nx.is_multiple_of(2) && ix == nx / 2)
+                    || (ny.is_multiple_of(2) && iy == ny / 2)
+                    || (nz.is_multiple_of(2) && iz == nz / 2);
+                if is_tric && is_nyq {
+                    q_ml_grid[row + iz] = C64::default();
+                    continue;
+                }
+                let kz_i = if iz <= nz / 2 { iz as f64 } else { (iz as f64) - (nz as f64) };
+                let k = [
+                    2.0 * PI * (inv_h[0][0] * kx_i + inv_h[1][0] * ky_i + inv_h[2][0] * kz_i),
+                    2.0 * PI * (inv_h[0][1] * kx_i + inv_h[1][1] * ky_i + inv_h[2][1] * kz_i),
+                    2.0 * PI * (inv_h[0][2] * kx_i + inv_h[1][2] * ky_i + inv_h[2][2] * kz_i),
+                ];
+                let k2 = k[0] * k[0] + k[1] * k[1] + k[2] * k[2];
+                let g = pref * (-k2 * inv_4b2).exp() / k2 * bx_m[ix] * by_m[iy] * bz_m[iz];
+                let q_ml_k = q_ml_grid[row + iz];
+                let q_mm_k = q_mm_grid[row + iz];
+                let cross_re = q_ml_k.re * q_mm_k.re + q_ml_k.im * q_mm_k.im;
+                let e_term = 2.0 * g * cross_re;
+                let v_factor = 2.0 / k2 + inv_2b2;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let delta = if a == b { 1.0 } else { 0.0 };
+                        virial[a][b] += 0.5 * e_term * (v_factor * k[a] * k[b] - delta);
+                    }
+                }
+                let scale = 2.0 * g * ((nx * ny * nz) as f64);
+                q_ml_grid[row + iz] = C64::new(q_ml_k.re * scale, q_ml_k.im * scale);
+            }
+        }
+    }
+
+    fft_3d(&mut q_ml_grid, [nx, ny, nz], true);
+
+    for (j, &pos) in positions.iter().enumerate() {
+        if is_sub[j] {
+            continue;
+        }
+        let q = mm_charges[j];
+        if q == 0.0 {
+            continue;
+        }
+        let s = cell.fractional(pos);
+        let u = [
+            (s[0] - s[0].floor()) * (nx as f64),
+            (s[1] - s[1].floor()) * (ny as f64),
+            (s[2] - s[2].floor()) * (nz as f64),
+        ];
+        let base = [u[0].floor() as isize, u[1].floor() as isize, u[2].floor() as isize];
+        bspline_weights(u[0] - u[0].floor(), order, &mut mx, &mut dmx);
+        bspline_weights(u[1] - u[1].floor(), order, &mut my, &mut dmy);
+        bspline_weights(u[2] - u[2].floor(), order, &mut mz, &mut dmz);
+        let mut grad_u = [0.0; 3];
+        for ix in 0..order {
+            let gx = (base[0] - (ix as isize)).rem_euclid(nx as isize) as usize;
+            for iy in 0..order {
+                let gy = (base[1] - (iy as isize)).rem_euclid(ny as isize) as usize;
+                let row = (gx * ny + gy) * nz;
+                for iz in 0..order {
+                    let gz = (base[2] - (iz as isize)).rem_euclid(nz as isize) as usize;
+                    let phi = q_ml_grid[row + gz].re;
+                    grad_u[0] += dmx[ix] * my[iy] * mz[iz] * phi;
+                    grad_u[1] += mx[ix] * dmy[iy] * mz[iz] * phi;
+                    grad_u[2] += mx[ix] * my[iy] * dmz[iz] * phi;
+                }
+            }
+        }
+        let grad_s = [grad_u[0] * (nx as f64), grad_u[1] * (ny as f64), grad_u[2] * (nz as f64)];
+        for a in 0..3 {
+            let d_u_dr =
+                inv_h[0][a] * grad_s[0] + inv_h[1][a] * grad_s[1] + inv_h[2][a] * grad_s[2];
+            forces[j][a] -= q * d_u_dr;
+        }
+    }
+
+    Ok((forces, virial))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,5 +1218,85 @@ mod tests {
         let trace = tri_out.virial[0][0] + tri_out.virial[1][1] + tri_out.virial[2][2];
         let rel = (trace - trace_fd).abs() / trace_fd.abs().max(1.0);
         assert!(rel < 1e-5, "Triclinic SPME virial trace rel err = {rel}");
+    }
+
+    #[test]
+    fn spme_ml_backreaction_matches_finite_difference_on_mm_and_ml_atoms() {
+        let cell = Cell {
+            diagonal: [3.0, 3.0, 3.0],
+            tilt: [0.0; 3],
+        };
+        let pos = vec![
+            [1.10, 1.20, 1.30],
+            [1.40, 1.25, 1.32],
+            [0.40, 0.50, 0.60],
+            [2.10, 2.20, 2.00],
+            [0.70, 2.00, 1.10],
+        ];
+        // Subset = [0, 1] has zeroed classical charges; MM = [2, 3, 4] carry classical charges
+        let mm_q = vec![0.0, 0.0, 0.6, -0.4, -0.2];
+        let ml_q = vec![0.45, -0.45];
+        let subset = vec![0usize, 1usize];
+        let params = SpmeParams {
+            cutoff: 1.0,
+            ewald_rtol: 1e-5,
+            grid: [24, 24, 24],
+            order: 4,
+            shift: true,
+        };
+        let eval_total_u_and_f = |p: &[Vec3]| {
+            let (out, _q_phi, q_ef) = evaluate_spme_with_query(
+                cell,
+                p,
+                &mm_q,
+                &HashSet::new(),
+                &HashMap::new(),
+                params,
+                &[p[0], p[1]],
+            )
+            .unwrap();
+            let (out2, q_phi, _) = evaluate_spme_with_query(
+                cell,
+                p,
+                &mm_q,
+                &HashSet::new(),
+                &HashMap::new(),
+                params,
+                &[p[0], p[1]],
+            )
+            .unwrap();
+            let _ = out2;
+            let u_ml_mm: f64 = ml_q.iter().zip(&q_phi).map(|(&q, &phi)| q * phi).sum();
+            let u_tot = out.total_energy() + u_ml_mm;
+            let (back_f, _back_v) =
+                evaluate_spme_ml_backreaction(cell, p, &mm_q, &subset, &ml_q, params).unwrap();
+            let mut f_tot = out.forces;
+            for (k, &idx) in subset.iter().enumerate() {
+                for a in 0..3 {
+                    f_tot[idx][a] += ml_q[k] * q_ef[k][a];
+                }
+            }
+            for j in 0..p.len() {
+                for a in 0..3 {
+                    f_tot[j][a] += back_f[j][a];
+                }
+            }
+            (u_tot, f_tot)
+        };
+        let (_u0, f0) = eval_total_u_and_f(&pos);
+        let h = 1e-5;
+        for i in 0..pos.len() {
+            for a in 0..3 {
+                let mut pp = pos.clone();
+                let mut pm = pos.clone();
+                pp[i][a] += h;
+                pm[i][a] -= h;
+                let (up, _) = eval_total_u_and_f(&pp);
+                let (um, _) = eval_total_u_and_f(&pm);
+                let f_fd = -(up - um) / (2.0 * h);
+                let err = (f0[i][a] - f_fd).abs() / f_fd.abs().max(1.0);
+                assert!(err < 1e-7, "bidirectional PME FD atom {i} axis {a}: err={err}");
+            }
+        }
     }
 }

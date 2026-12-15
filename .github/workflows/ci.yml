@@ -30,8 +30,50 @@ jobs:
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
           python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py
-          python3 -B -c "import sys; sys.path.insert(0, 'packaging/pypi/src'); import dynamol; assert dynamol.__version__ == '1.14.0'; assert hasattr(dynamol, 'DynaMolEngine'); assert hasattr(dynamol, 'ExternalForceSpec'); assert hasattr(dynamol, 'MLMMForceServer'); assert hasattr(dynamol, 'TopologyElementMapper'); assert hasattr(dynamol, 'TorchMLIPAdapter'); assert hasattr(dynamol, 'OnnxMLIPAdapter'); assert hasattr(dynamol, 'LinkAtomScheme'); assert hasattr(dynamol, 'SubtractiveONIOMAdapter'); assert hasattr(dynamol, 'AseCalculatorAdapter'); assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2"
-          cargo run --release --bin dynamol --locked -- --version
+          python3 -B - <<'EOF'
+          import json, pathlib, re, subprocess, sys
+          sys.path.insert(0, "packaging/pypi/src")
+          import dynamol
+
+          cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          pyproj_txt = pathlib.Path("packaging/pypi/pyproject.toml").read_text(encoding="utf-8")
+          npm_pkg = json.loads(pathlib.Path("npm/package.json").read_text(encoding="utf-8"))
+
+          m_cargo = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt)
+          m_pyproj = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproj_txt)
+          assert m_cargo and m_pyproj, "Failed to parse version from Cargo.toml or pyproject.toml"
+          cargo_ver = m_cargo.group(1)
+          pyproj_ver = m_pyproj.group(1)
+          npm_ver = npm_pkg["version"]
+
+          cli_out = subprocess.check_output(
+              ["cargo", "run", "--release", "--bin", "dynamol", "--locked", "--", "--version"],
+              text=True,
+          ).strip()
+          cli_ver = cli_out.split()[-1]
+
+          assert dynamol.__version__ == cargo_ver == pyproj_ver == npm_ver == cli_ver, (
+              f"Version mismatch: __version__={dynamol.__version__}, Cargo={cargo_ver}, "
+              f"pyproject={pyproj_ver}, npm={npm_ver}, cli={cli_ver}"
+          )
+          for attr in (
+              "DynaMolEngine",
+              "ExternalForceSpec",
+              "MLMMForceServer",
+              "TopologyElementMapper",
+              "TorchMLIPAdapter",
+              "OnnxMLIPAdapter",
+              "LinkAtomScheme",
+              "SubtractiveONIOMAdapter",
+              "AseCalculatorAdapter",
+              "PmeElectrostaticWrapper",
+              "shm_layout_offsets_v3",
+          ):
+              assert hasattr(dynamol, attr), f"Missing export dynamol.{attr}"
+          assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2
+          assert dynamol.EXTERNAL_FORCE_SHM_ABI_V3 == 3
+          print(f"Version & exports verified: v{cargo_ver}")
+          EOF
           cargo run --release --bin dynamol --locked -- wham --help
           cargo run --release --bin dynamol --locked -- mbar --help
           cargo run --release --bin dynamol --locked -- remd --help
@@ -47,7 +89,7 @@ jobs:
           import pathlib, re, subprocess, sys
           files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
           drive_pat = re.compile(
-              r"(?<![A-Za-z])[CDE]:\\\\|(?<![A-Za-z])[CDE]:/(?:Users|YDW|Program)|/mnt/[cde]/",
+              r"(?<![A-Za-z])[CDE]:[\\/]|/mnt/[cde]/",
               re.IGNORECASE,
           )
           bad = []

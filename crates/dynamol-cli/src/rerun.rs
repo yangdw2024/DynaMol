@@ -294,6 +294,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         } else {
             None
         },
+        spme_zero_net_force: false,
         ewald_zfac: p.ewald_zfac,
         enable_3dc: p.enable_3dc,
         z_walls: if p.enable_walls {

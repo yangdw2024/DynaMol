@@ -2,6 +2,28 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.16.0] - 2026-12-15
+
+Backward-compatible minor feature release delivering **CI & Python Export Alignment**, **PME-ML/MM Zero-Double-Counting Guardrails & Bidirectional Polarization (`--mlmm-zero-subset-charges`, `--mlmm-strict-charges`, CPU/CUDA SPME backreaction)**, **GPU Polystate CUDA Graph Slots (`REST2` / `HREX --fast`) & Zero-Dependency In-Process ONNX C-ABI ML/MM (`--external-force-onnx`)**, and **Closed-Loop OPV KPM-TLT Optical Conductivity $\sigma(\omega)$, $\mu_{\text{TLT}}(T)$ & Onsager–Braun Device Efficiency Prediction**.
+
+### Added
+- **P0 CI Alignment & PyPI Exports (`.github/workflows/ci.yml`, `packaging/pypi/src/dynamol/__init__.py`)**:
+  - Replaced hardcoded version assertions in `.github/workflows/ci.yml` with dynamic cross-checks validating `Cargo.toml`, `packaging/pypi/pyproject.toml`, `npm/package.json`, `dynamol.__version__`, and `dynamol --version` agreement, plus import verification for `EXTERNAL_FORCE_SHM_ABI_V3`, `shm_layout_offsets_v3`, `PmeElectrostaticWrapper`, `detect_ort_capi_library`, and `resolve_onnx_mlmm_backend`.
+- **PME-ML/MM Double-Counting Guardrails & Bidirectional Moving Polarization (`crates/dynamol-cpu/src/spme.rs`, `engine.rs`, `crates/dynamol-cuda/src/resident_m3.cu`, `crates/dynamol-cli/src/run.rs`)**:
+  - Added `--mlmm-zero-subset-charges` and `--mlmm-strict-charges` (plus explicit `WARNING` telemetry when non-zero classical charges remain inside an ML subset under `--external-force-pme`), automatically zeroing subset classical charges during CPU/CUDA setup and recomputing `e_self`.
+  - Added bidirectional ML $\leftrightarrow$ MM reciprocal backreaction (`evaluate_spme_ml_backreaction` on CPU, `dynamol_cuda_resident_apply_pme_ml_backreaction` on GPU) with exact ML $\leftrightarrow$ MM reciprocal cross-virials (`k_res_spme_kspace_ml_z` / `k_res_spme_kspace_ml_r2c`), finite-difference validated to `2.57e-9`, plus moving-system ML+MM NVE 2nd-order convergence (`5.82x` / `4.51x`) and momentum conservation (`|ΔP| CPU = 8.29e-14`, `CUDA f64 = 4.44e-14 amu·nm/ps`) under `--spme-zero-net-force`.
+- **GPU Polystate CUDA Graph Slots & In-Process ONNX C-ABI (`crates/dynamol-cuda/src/resident_m3.cu`, `resident.rs`, `crates/dynamol-cli/src/remd.rs`, `crates/dynamol-core/src/external_force.rs`, `mlmm.py`)**:
+  - Added pre-allocated device parameter slots (`rest2_states` / `alchemical_states`) and `active_state_id` CUDA Graph cache keying in `resident_m3.cu`, eliminating `clear_graph_cache` and H2D parameter re-uploads on high-frequency GPU REST2/HREX swaps (`10,261` vs `8,655 step/s`, `48` captures / `1,600` launches on 100 rounds at `--exchange-every 20`; HREX `935 step/s` with `18` captures / `800` launches).
+  - Upgraded `DynamicLibExternalForce` to support ABI v1–v3 and added zero-hardcoding `OnnxCAbiExternalForce` (`--external-force-onnx`, dynamically resolving `OrtApi` v14 via `ORT_DYLIB_PATH` / `DYNAMOL_ONNXRUNTIME_LIB` / `PATH`, with graceful SHM v2/v3 fallback via `resolve_onnx_mlmm_backend`). Measured **`1.50x` MD throughput speedup** (`1,882.5` vs `1,258.1 step/s`) over Python SHM v3 on an 800-step 4,002-atom CUDA water box.
+- **OPV KPM-TLT $\sigma(\omega)$, $\mu_{\text{TLT}}(T)$ & Onsager–Braun Device Efficiency (`crates/dynamol-cli/src/morphology.rs`, `analyze.rs`, `sdk.py`)**:
+  - Added analytical Lorentzian Chebyshev moments (with Jackson damping for non-oscillating positivity) for Kubo–Greenwood optical conductivity $\sigma_1(\hbar\omega)$ (`peierls_conductivity.csv`) and multi-temperature TLT sweeps `--tlt-temps` (`tlt_temperature_dependence.csv`).
+  - Integrated `domain_purity`, interface `S/V`, percolation, $\mu_h/\mu_e$, $L_D$, and `onsager_braun_dissociation` (`--ct-sep-nm`) into `opv_device_efficiency` + `opv_device_report.csv`, verified on $M_c \ge 2500$ blends (`Ordered NFA IQE = 0.7623 > Disordered BHJ IQE = 0.0000`, `docs/images/v1_16_0_pme_guard_polystate_opv.png`).
+
+### Fixed
+- **Independent Audit Closures (`external_force.rs`, `resident_m3.cu`, `resident.rs`, `engine.rs`, `alchemical.rs`, `run.rs`, `morphology.rs`, `analyze.rs`, `mlmm.py`, `ci.yml`)**:
+  - Added strict `GetTensorShapeElementCount` (`OrtApi` slot `64`), non-finite guards (`Virial`, `EnvForces`, `MlCharges`), JSON escape decoding in `OnnxForceConfig`, extended element mass inference + config file merging in `run.rs`, and explicit error on SHM ABI mismatch in `resolve_onnx_mlmm_backend`.
+  - Cleared CUDA Graph caches in `register_rest2_state` / `set_pair_matrix`, validated pair matrix lengths in `resident.rs`, added GPU ML $\leftrightarrow$ MM reciprocal cross-virial accumulation and step-0 unconditional backreaction virial, restricted `--spme-zero-net-force` cleanly to SPME forces (preserving walls/restraints, including CPU alchemical mode and proper vsite redistribution order), removed the silent `1e-4` floor in `onsager_braun_dissociation`, damped small-$\gamma$ KPM moments, validated CLI arguments in `analyze.rs`, and tightened the CI path regex.
+
 ## [1.15.0] - 2026-12-15
 
 Backward-compatible minor feature release delivering **Linear-Scaling KPM-TLT Quantum Transport & `--vib-spectrum`**, **GPU-Native REST2 & HREX `--fast` CUDA Graph Acceleration**, **`--fast` ML/MM Synergy + PME-ML/MM (SHM ABI v3)**, and full closure of all v1.14.0 independent audit LOW residuals.

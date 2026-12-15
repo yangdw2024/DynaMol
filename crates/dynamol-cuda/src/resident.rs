@@ -382,6 +382,22 @@ unsafe extern "C" {
         h_phi_out: *mut f64,
         h_efield_out: *mut f64,
     ) -> i32;
+    fn dynamol_cuda_resident_set_charges(
+        ptr: *mut c_void,
+        h_q: *const f64,
+        n_atoms: i32,
+    ) -> i32;
+    fn dynamol_cuda_resident_set_spme_zero_net_force(
+        ptr: *mut c_void,
+        enabled: i32,
+    ) -> i32;
+    fn dynamol_cuda_resident_zero_net_force(ptr: *mut c_void) -> i32;
+    fn dynamol_cuda_resident_apply_pme_ml_backreaction(
+        ptr: *mut c_void,
+        h_subset_idx: *const i32,
+        h_ml_charges: *const f64,
+        n_subset: i32,
+    ) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn dynamol_cuda_resident_gather_env_atoms(
         ptr: *mut c_void,
@@ -457,6 +473,56 @@ unsafe extern "C" {
         n_harm_imps: i32,
         h_pairs: *const Pair14Gpu,
         n_pairs: i32,
+    ) -> i32;
+
+    #[allow(clippy::too_many_arguments)]
+    fn dynamol_cuda_resident_register_rest2_state(
+        ptr: *mut c_void,
+        state_id: i32,
+        h_q: *const f64,
+        n_atoms: i32,
+        h_pair_c6: *const f64,
+        h_pair_c12: *const f64,
+        h_bonds: *const BondGpu,
+        n_bonds: i32,
+        h_angles: *const AngleGpu,
+        n_angles: i32,
+        h_ub_angles: *const UbAngleGpu,
+        n_ub_angles: i32,
+        h_dihs: *const DihedralGpu,
+        n_dihs: i32,
+        h_rb_dihs: *const RbDihedralGpu,
+        n_rb_dihs: i32,
+        h_harm_imps: *const HarmonicImproperGpu,
+        n_harm_imps: i32,
+        h_pairs: *const Pair14Gpu,
+        n_pairs: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_select_rest2_state(ptr: *mut c_void, state_id: i32) -> i32;
+
+    #[allow(clippy::too_many_arguments)]
+    fn dynamol_cuda_resident_register_alchemical_states(
+        ptr: *mut c_void,
+        h_mask: *const u8,
+        h_q_orig: *const f64,
+        n_atoms: i32,
+        h_lam_vdw: *const f64,
+        h_lam_coul: *const f64,
+        n_states: i32,
+        sc_alpha: f64,
+        sc_power: i32,
+        sc_sigma: f64,
+        sc_coul: i32,
+        couple_intramol: i32,
+    ) -> i32;
+
+    fn dynamol_cuda_resident_select_alchemical_state(ptr: *mut c_void, state_id: i32) -> i32;
+
+    fn dynamol_cuda_resident_graph_stats(
+        ptr: *mut c_void,
+        out_captures: *mut u64,
+        out_launches: *mut u64,
     ) -> i32;
 
     fn dynamol_cuda_resident_set_pair_matrix(
@@ -1652,6 +1718,84 @@ impl ResidentGpuEngine {
         Ok((phi, efield))
     }
 
+    /// Update classical atom charges on GPU (recomputing `e_self` and `d_pos_f32.w` in `--fast` mode).
+    pub fn set_charges(&mut self, charges: &[f64]) -> Result<(), String> {
+        if charges.len() != self.n_atoms {
+            return Err(format!(
+                "set_charges length mismatch: expected {}, got {}",
+                self.n_atoms,
+                charges.len()
+            ));
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_set_charges(self.ptr, charges.as_ptr(), self.n_atoms as i32)
+        };
+        if st == 3 {
+            return Err("3dc net charge exceeds neutrality tolerance 1e-4 e".into());
+        }
+        if st != 0 {
+            return Err(format!("CUDA set_charges failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Enable or disable mass-weighted SPME residual net-force removal inside `eval_and_step` / CUDA Graph.
+    pub fn set_spme_zero_net_force(&mut self, enabled: bool) -> Result<(), String> {
+        let st = unsafe {
+            dynamol_cuda_resident_set_spme_zero_net_force(self.ptr, i32::from(enabled))
+        };
+        if st != 0 {
+            return Err(format!("CUDA set_spme_zero_net_force failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Project out mass-weighted net force on device force buffer (for exact SPME NVE momentum conservation).
+    pub fn zero_net_force(&mut self) -> Result<(), String> {
+        let st = unsafe { dynamol_cuda_resident_zero_net_force(self.ptr) };
+        if st != 0 {
+            return Err(format!("CUDA zero_net_force failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Apply bidirectional SPME reciprocal back-reaction `+q_j * E_ML_recip(r_j)` onto non-subset MM atoms.
+    pub fn apply_pme_ml_backreaction(
+        &mut self,
+        subset: &[usize],
+        ml_charges: &[f64],
+    ) -> Result<(), String> {
+        if subset.len() != ml_charges.len() {
+            return Err("apply_pme_ml_backreaction subset/charges length mismatch".into());
+        }
+        if subset.is_empty() || ml_charges.iter().all(|&q| q == 0.0) {
+            return Ok(());
+        }
+        let mut idx_i32 = Vec::with_capacity(subset.len());
+        for &i in subset {
+            if i >= self.n_atoms {
+                return Err(format!(
+                    "apply_pme_ml_backreaction atom index {i} out of 0..{}",
+                    self.n_atoms
+                ));
+            }
+            let ii = i32::try_from(i).map_err(|_| "subset index exceeds i32::MAX".to_string())?;
+            idx_i32.push(ii);
+        }
+        let st = unsafe {
+            dynamol_cuda_resident_apply_pme_ml_backreaction(
+                self.ptr,
+                idx_i32.as_ptr(),
+                ml_charges.as_ptr(),
+                subset.len() as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA apply_pme_ml_backreaction failed with status {st}"));
+        }
+        Ok(())
+    }
+
     /// Gather ML/MM subset coordinates AND GPU-screened non-subset MM environment atoms within
     /// `env_cutoff_nm` under exact MIC PBC, with ZERO full-box D2H position/velocity copy.
     #[allow(clippy::type_complexity)]
@@ -1940,6 +2084,155 @@ impl ResidentGpuEngine {
             return Err(format!("CUDA set_rest2_params failed with status {st}"));
         }
         Ok(())
+    }
+
+    /// Pre-allocate and upload a device-resident REST2 Hamiltonian state slot (`d_rest2_states[state_id]`)
+    /// so swaps can switch pointers without clearing CUDA Graph caches or re-uploading parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_rest2_state(
+        &mut self,
+        state_id: usize,
+        charges: &[f64],
+        pair_c6: &[f64],
+        pair_c12: &[f64],
+        bonds: &[BondGpu],
+        angles: &[AngleGpu],
+        ub_angles: &[UbAngleGpu],
+        dihs: &[DihedralGpu],
+        rb_dihs: &[RbDihedralGpu],
+        harm_imps: &[HarmonicImproperGpu],
+        pairs_14: &[Pair14Gpu],
+    ) -> Result<(), String> {
+        if charges.len() != self.n_atoms {
+            return Err("register_rest2_state charge length mismatch".into());
+        }
+        let expected_pair = self.n_types * self.n_types;
+        if pair_c6.len() != expected_pair || pair_c12.len() != expected_pair {
+            return Err(format!(
+                "register_rest2_state pair matrix length mismatch: got ({}, {}), expected {expected_pair}",
+                pair_c6.len(),
+                pair_c12.len()
+            ));
+        }
+        let sid = i32::try_from(state_id).map_err(|_| "state_id out of range".to_string())?;
+        let st = unsafe {
+            dynamol_cuda_resident_register_rest2_state(
+                self.ptr,
+                sid,
+                charges.as_ptr(),
+                self.n_atoms as i32,
+                pair_c6.as_ptr(),
+                pair_c12.as_ptr(),
+                if bonds.is_empty() { std::ptr::null() } else { bonds.as_ptr() },
+                bonds.len() as i32,
+                if angles.is_empty() { std::ptr::null() } else { angles.as_ptr() },
+                angles.len() as i32,
+                if ub_angles.is_empty() { std::ptr::null() } else { ub_angles.as_ptr() },
+                ub_angles.len() as i32,
+                if dihs.is_empty() { std::ptr::null() } else { dihs.as_ptr() },
+                dihs.len() as i32,
+                if rb_dihs.is_empty() { std::ptr::null() } else { rb_dihs.as_ptr() },
+                rb_dihs.len() as i32,
+                if harm_imps.is_empty() { std::ptr::null() } else { harm_imps.as_ptr() },
+                harm_imps.len() as i32,
+                if pairs_14.is_empty() { std::ptr::null() } else { pairs_14.as_ptr() },
+                pairs_14.len() as i32,
+            )
+        };
+        if st != 0 {
+            return Err(format!("CUDA register_rest2_state({state_id}) failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Switch active GPU REST2 parameters to pre-registered `state_id` in O(1) without clearing CUDA Graphs.
+    pub fn select_rest2_state(&mut self, state_id: usize) -> Result<(), String> {
+        let sid = i32::try_from(state_id).map_err(|_| "state_id out of range".to_string())?;
+        let st = unsafe { dynamol_cuda_resident_select_rest2_state(self.ptr, sid) };
+        if st != 0 {
+            return Err(format!("CUDA select_rest2_state({state_id}) failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Pre-register all alchemical HREX states on GPU so swaps & `u_nk` evaluations switch state
+    /// without clearing CUDA Graph caches or re-uploading masks/charges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_alchemical_states(
+        &mut self,
+        mask: &[bool],
+        q_orig: &[f64],
+        lambdas_vdw: &[f64],
+        lambdas_coul: &[f64],
+        sc_alpha: f64,
+        sc_power: u32,
+        sc_sigma: f64,
+        sc_coul: bool,
+        couple_intramol: bool,
+    ) -> Result<(), String> {
+        if mask.len() != self.n_atoms || q_orig.len() != self.n_atoms {
+            return Err("register_alchemical_states mask/q_orig length mismatch".into());
+        }
+        if lambdas_vdw.is_empty() || lambdas_vdw.len() != lambdas_coul.len() {
+            return Err("register_alchemical_states lambda vector length mismatch".into());
+        }
+        for (&lv, &lc) in lambdas_vdw.iter().zip(lambdas_coul) {
+            if !(lv.is_finite() && (0.0..=1.0).contains(&lv))
+                || !(lc.is_finite() && (0.0..=1.0).contains(&lc))
+            {
+                return Err("register_alchemical_states invalid lambda".into());
+            }
+        }
+        if !(sc_alpha.is_finite() && sc_alpha >= 0.0)
+            || (sc_power != 1 && sc_power != 2)
+            || !(sc_sigma.is_finite() && sc_sigma > 0.0)
+        {
+            return Err("ResidentGpuEngine::register_alchemical_states invalid parameters".into());
+        }
+        let mask_u8: Vec<u8> = mask.iter().map(|&b| u8::from(b)).collect();
+        let st = unsafe {
+            dynamol_cuda_resident_register_alchemical_states(
+                self.ptr,
+                mask_u8.as_ptr(),
+                q_orig.as_ptr(),
+                self.n_atoms as i32,
+                lambdas_vdw.as_ptr(),
+                lambdas_coul.as_ptr(),
+                lambdas_vdw.len() as i32,
+                sc_alpha,
+                sc_power as i32,
+                sc_sigma,
+                i32::from(sc_coul),
+                i32::from(couple_intramol),
+            )
+        };
+        if st == 3 {
+            return Err("3dc alchemical State B net charge exceeds neutrality tolerance 1e-4 e".into());
+        }
+        if st != 0 {
+            return Err(format!("CUDA register_alchemical_states failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Switch active GPU alchemical HREX state in O(1) without clearing CUDA Graphs.
+    pub fn select_alchemical_state(&mut self, state_id: usize) -> Result<(), String> {
+        let sid = i32::try_from(state_id).map_err(|_| "state_id out of range".to_string())?;
+        let st = unsafe { dynamol_cuda_resident_select_alchemical_state(self.ptr, sid) };
+        if st != 0 {
+            return Err(format!("CUDA select_alchemical_state({state_id}) failed with status {st}"));
+        }
+        Ok(())
+    }
+
+    /// Return `(graph_captures, graph_launches)` telemetry for this GPU engine instance.
+    pub fn graph_stats(&self) -> (u64, u64) {
+        let mut captures = 0u64;
+        let mut launches = 0u64;
+        unsafe {
+            dynamol_cuda_resident_graph_stats(self.ptr, &mut captures, &mut launches);
+        }
+        (captures, launches)
     }
 
     pub fn prepare_async_traj(&mut self) -> Result<(), String> {

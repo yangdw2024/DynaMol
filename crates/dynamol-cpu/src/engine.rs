@@ -18,7 +18,7 @@ use crate::metad::{
 };
 use crate::molecular;
 use crate::settle::{SettleConstraint, SettleSystem};
-use crate::spme::{SpmeParams, evaluate_spme_with_query};
+use crate::spme::{SpmeParams, evaluate_spme_ml_backreaction, evaluate_spme_with_query};
 use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
@@ -111,6 +111,44 @@ impl FullTopology {
             out.extend_from_slice(&self.constraints);
         }
         out
+    }
+
+    /// Return `(atom_index_0based, charge)` for any external-force / ML subset atom that still
+    /// carries a non-zero classical partial charge in `self.charges`.
+    pub fn nonzero_external_force_subset_charges(&self) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for hook in &self.external_forces {
+            for &idx in hook.0.subset_atoms() {
+                if idx < self.charges.len() && seen.insert(idx) {
+                    let q = self.charges[idx];
+                    if q.abs() > 1e-12 {
+                        out.push((idx, q));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Zero out classical `.top` charges on all ML/external-force subset atoms to prevent
+    /// QM-QM and QM-MM electrostatic double counting. Returns `(n_zeroed, max_abs_charge)`.
+    pub fn zero_external_force_subset_charges(&mut self) -> (usize, f64) {
+        let mut n_zeroed = 0usize;
+        let mut max_q = 0.0f64;
+        for hook in &self.external_forces {
+            for &idx in hook.0.subset_atoms() {
+                if idx < self.charges.len() {
+                    let q = self.charges[idx];
+                    if q != 0.0 {
+                        max_q = max_q.max(q.abs());
+                        n_zeroed += 1;
+                        self.charges[idx] = 0.0;
+                    }
+                }
+            }
+        }
+        (n_zeroed, max_q)
     }
 
     /// GROMACS-aligned average LJ dispersion coefficient `<C6>` (kJ/mol * nm^6) over all
@@ -496,6 +534,7 @@ pub struct RunConfig {
     pub lj_modifier: Modifier,
     pub disp_corr: DispCorr,
     pub spme: Option<SpmeParams>,
+    pub spme_zero_net_force: bool,
     pub ewald_zfac: f64,
     pub enable_3dc: bool,
     pub z_walls: Option<ZWallConfig>,
@@ -792,6 +831,7 @@ pub fn evaluate_full(
     }
     let mut pme_phi_all: Vec<f64> = vec![0.0; pme_query_pos.len()];
     let mut pme_efield_all: Vec<Vec3> = vec![[0.0; 3]; pme_query_pos.len()];
+    let mut spme_net_f = [0.0f64; 3];
     if let Some(ref alc) = topo.alchemical {
         let mut ewald_cell = cell;
         ewald_cell.diagonal[2] *= cfg.ewald_zfac;
@@ -859,6 +899,9 @@ pub fn evaluate_full(
                 dst[a] += src[a];
             }
         }
+        for (dst, &src) in spme_net_f.iter_mut().zip(&alc_out.spme_net_force) {
+            *dst += src;
+        }
         add_virial(&mut virial, &alc_out.virial);
     } else {
         // 2. Multi-type LJ + exclusions + LJ-14
@@ -919,6 +962,7 @@ pub fn evaluate_full(
             for (dst, src) in forces.iter_mut().zip(&spme_out.forces) {
                 for a in 0..3 {
                     dst[a] += src[a];
+                    spme_net_f[a] += src[a];
                 }
             }
             add_virial(&mut virial, &spme_out.virial);
@@ -1072,6 +1116,50 @@ pub fn evaluate_full(
                 }
             }
             add_virial(&mut virial, &sub_v);
+            if use_pme
+                && let Some(spme_params) = cfg.spme
+                && pme_end - pme_start == subset.len()
+            {
+                let mut ml_q = vec![0.0f64; subset.len()];
+                if hook.0.pme_ml_charges(&mut ml_q) {
+                    let mut ewald_cell = cell;
+                    ewald_cell.diagonal[2] *= cfg.ewald_zfac;
+                    let (back_f, back_vir) = evaluate_spme_ml_backreaction(
+                        ewald_cell,
+                        eval_pos,
+                        &topo.charges,
+                        subset,
+                        &ml_q,
+                        spme_params,
+                    )?;
+                    for (dst, src) in forces.iter_mut().zip(&back_f) {
+                        for a in 0..3 {
+                            dst[a] += src[a];
+                            spme_net_f[a] += src[a];
+                        }
+                    }
+                    for (&qi, &ef) in ml_q.iter().zip(&pme_efield_all[pme_start..pme_end]) {
+                        for a in 0..3 {
+                            spme_net_f[a] += qi * ef[a];
+                        }
+                    }
+                    add_virial(&mut virial, &back_vir);
+                }
+            }
+        }
+    }
+
+    if cfg.spme_zero_net_force && cfg.spme.is_some() {
+        let m_tot: f64 = topo.masses.iter().filter(|&&m| m > 0.0).sum();
+        if m_tot > 0.0 {
+            for (f, &m) in forces.iter_mut().zip(&topo.masses) {
+                if m > 0.0 {
+                    let w = m / m_tot;
+                    for a in 0..3 {
+                        f[a] -= w * spme_net_f[a];
+                    }
+                }
+            }
         }
     }
 

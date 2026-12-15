@@ -1652,6 +1652,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             },
             disp_corr: p.disp_corr,
             spme: spme_params,
+            spme_zero_net_force: false,
             ewald_zfac: p.ewald_zfac,
             enable_3dc: p.enable_3dc,
             z_walls: None,
@@ -1805,6 +1806,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let mut final_replica_ckpts: Vec<ReplicaCkpt> = Vec::with_capacity(k_states);
     let t0_wall = Instant::now();
+
+    #[allow(unused_mut)]
+    let mut cuda_graph_captures: u64 = 0;
+    #[allow(unused_mut)]
+    let mut cuda_graph_launches: u64 = 0;
 
     match device {
         DeviceKind::Cpu => {
@@ -2242,7 +2248,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let mut replicas: Vec<CudaReplica> = (0..k_states)
                     .map(|r| {
                         let s_init = state_of_replica[r];
-                        if let Some(ref ck) = loaded_ckpt {
+                        let mut eng = if let Some(ref ck) = loaded_ckpt {
                             let rc = &ck.replicas[r];
                             let cell = Cell {
                                 diagonal: [
@@ -2266,7 +2272,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 .iter()
                                 .map(|b| [f64::from_bits(b[0]), f64::from_bits(b[1]), f64::from_bits(b[2])])
                                 .collect();
-                            let eng = build_resident_gpu_engine(
+                            build_resident_gpu_engine(
                                 cell,
                                 &positions,
                                 &velocities,
@@ -2274,14 +2280,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 &state_cfgs[s_init],
                                 fast_mode,
                                 p.nstlist,
-                            )?;
-                            Ok(CudaReplica {
-                                eng,
-                                cell,
-                                rng: RngState {
-                                    s: rc.cuda_rng_state,
-                                },
-                            })
+                            )?
                         } else {
                             let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
                             let mut init_rng = RngState::from_seed(r_seed ^ 0xA5A5_5A5A);
@@ -2293,7 +2292,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             } else {
                                 generate_mb_velocities(&base_topo.masses, temps[r], &mut init_rng)
                             };
-                            let eng = build_resident_gpu_engine(
+                            build_resident_gpu_engine(
                                 cell0,
                                 &pos0,
                                 &vel,
@@ -2301,7 +2300,63 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 &state_cfgs[s_init],
                                 fast_mode,
                                 p.nstlist,
+                            )?
+                        };
+                        if mode == RemdMode::Rest2 {
+                            for (sid, ps) in rest2_payloads.iter().enumerate() {
+                                eng.register_rest2_state(
+                                    sid,
+                                    &ps.charges,
+                                    &ps.pair_c6,
+                                    &ps.pair_c12,
+                                    &ps.bonds,
+                                    &ps.angles,
+                                    &ps.ub_angles,
+                                    &ps.dihs,
+                                    &ps.rb_dihs,
+                                    &ps.harm_imps,
+                                    &ps.pairs_14,
+                                )?;
+                            }
+                            eng.select_rest2_state(s_init)?;
+                        } else if mode == RemdMode::Hrex {
+                            let alc0 = state_topos[0].alchemical.as_ref().unwrap();
+                            eng.register_alchemical_states(
+                                &alc0.perturbed_atoms,
+                                &base_topo.charges,
+                                &lambdas_vdw,
+                                &lambdas_coul,
+                                alc0.sc_alpha,
+                                alc0.sc_power,
+                                alc0.sc_sigma,
+                                alc0.sc_coul,
+                                alc0.couple_intramol,
                             )?;
+                            eng.select_alchemical_state(s_init)?;
+                        }
+                        if let Some(ref ck) = loaded_ckpt {
+                            let rc = &ck.replicas[r];
+                            let cell = Cell {
+                                diagonal: [
+                                    f64::from_bits(rc.cell_bits[0]),
+                                    f64::from_bits(rc.cell_bits[1]),
+                                    f64::from_bits(rc.cell_bits[2]),
+                                ],
+                                tilt: [
+                                    f64::from_bits(rc.cell_bits[3]),
+                                    f64::from_bits(rc.cell_bits[4]),
+                                    f64::from_bits(rc.cell_bits[5]),
+                                ],
+                            };
+                            Ok(CudaReplica {
+                                eng,
+                                cell,
+                                rng: RngState {
+                                    s: rc.cuda_rng_state,
+                                },
+                            })
+                        } else {
+                            let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
                             Ok(CudaReplica {
                                 eng,
                                 cell: cell0,
@@ -2432,18 +2487,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 let u_k = if k == s {
                                     cur_u[r]
                                 } else {
-                                    let alc = state_topos[k].alchemical.as_ref().unwrap();
-                                    replicas[r].eng.set_alchemical(
-                                        &alc.perturbed_atoms,
-                                        &base_topo.charges,
-                                        alc.lambda_vdw,
-                                        alc.lambda_coul,
-                                        alc.sc_alpha,
-                                        alc.sc_power,
-                                        alc.sc_sigma,
-                                        alc.sc_coul,
-                                        alc.couple_intramol,
-                                    )?;
+                                    replicas[r].eng.select_alchemical_state(k)?;
                                     last_cuda_state[r] = k;
                                     let cell_r = replicas[r].cell;
                                     eval_cuda_total_potential(
@@ -2497,12 +2541,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 replicas[rep_a].cell.diagonal[2],
                             ),
                             RemdMode::Rest2 => {
-                                let pj = &rest2_payloads[st_j];
-                                replicas[rep_a].eng.set_rest2_params(
-                                    &pj.charges, &pj.pair_c6, &pj.pair_c12,
-                                    &pj.bonds, &pj.angles, &pj.ub_angles,
-                                    &pj.dihs, &pj.rb_dihs, &pj.harm_imps, &pj.pairs_14,
-                                )?;
+                                replicas[rep_a].eng.select_rest2_state(st_j)?;
                                 last_cuda_state[rep_a] = st_j;
                                 let cell_a = replicas[rep_a].cell;
                                 let u_j_xa = eval_cuda_total_potential(
@@ -2512,12 +2551,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                     p.dt_ps,
                                     cell_a,
                                 )?;
-                                let pi = &rest2_payloads[st_i];
-                                replicas[rep_b].eng.set_rest2_params(
-                                    &pi.charges, &pi.pair_c6, &pi.pair_c12,
-                                    &pi.bonds, &pi.angles, &pi.ub_angles,
-                                    &pi.dihs, &pi.rb_dihs, &pi.harm_imps, &pi.pairs_14,
-                                )?;
+                                replicas[rep_b].eng.select_rest2_state(st_i)?;
                                 last_cuda_state[rep_b] = st_i;
                                 let cell_b = replicas[rep_b].cell;
                                 let u_i_xb = eval_cuda_total_potential(
@@ -2561,35 +2595,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         }
                         st_i += 2;
                     }
-                    // Synchronize each GPU replica to its post-exchange alchemical / REST2 state once
+                    // Synchronize each GPU replica to its post-exchange alchemical / REST2 state in O(1)
                     if mode == RemdMode::Hrex {
                         for r in 0..k_states {
                             let target_s = state_of_replica[r];
                             if last_cuda_state[r] != target_s {
-                                let alc = state_topos[target_s].alchemical.as_ref().unwrap();
-                                replicas[r].eng.set_alchemical(
-                                    &alc.perturbed_atoms,
-                                    &base_topo.charges,
-                                    alc.lambda_vdw,
-                                    alc.lambda_coul,
-                                    alc.sc_alpha,
-                                    alc.sc_power,
-                                    alc.sc_sigma,
-                                    alc.sc_coul,
-                                    alc.couple_intramol,
-                                )?;
+                                replicas[r].eng.select_alchemical_state(target_s)?;
+                                last_cuda_state[r] = target_s;
                             }
                         }
                     } else if mode == RemdMode::Rest2 {
                         for r in 0..k_states {
                             let target_s = state_of_replica[r];
                             if last_cuda_state[r] != target_s {
-                                let pt = &rest2_payloads[target_s];
-                                replicas[r].eng.set_rest2_params(
-                                    &pt.charges, &pt.pair_c6, &pt.pair_c12,
-                                    &pt.bonds, &pt.angles, &pt.ub_angles,
-                                    &pt.dihs, &pt.rb_dihs, &pt.harm_imps, &pt.pairs_14,
-                                )?;
+                                replicas[r].eng.select_rest2_state(target_s)?;
                                 last_cuda_state[r] = target_s;
                             }
                         }
@@ -2615,6 +2634,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     }
                 }
 
+                for rep in &replicas {
+                    let (cap, lau) = rep.eng.graph_stats();
+                    cuda_graph_captures += cap;
+                    cuda_graph_launches += lau;
+                }
                 if checkpoint_out.is_some() {
                     for rep in &replicas {
                         let (pos, vel, cell_r) = rep.eng.get_state()?;
@@ -2877,6 +2901,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "final_state_of_replica": state_of_replica,
         "wall_seconds": elapsed_s,
         "throughput_steps_per_sec": if elapsed_s > 0.0 { (total_steps * k_states as u64) as f64 / elapsed_s } else { 0.0 },
+        "cuda_graph_captures": cuda_graph_captures,
+        "cuda_graph_launches": cuda_graph_launches,
     });
 
     if let Some(ref jp) = effective_json_out {

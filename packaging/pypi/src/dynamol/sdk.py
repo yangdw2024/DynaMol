@@ -34,15 +34,23 @@ class ExternalForceSpec:
 
     kind: str | None = "morse3body"
     atoms: Sequence[int] | None = None  # 1-based global atom indices
-    lib_path: str | Path | None = None  # C-ABI .dll/.so/.dylib plugin
+    lib_path: str | Path | None = None  # C-ABI .dll/.so/.dylib plugin (or ORT dylib override with onnx_path)
     shm_path: str | Path | None = None  # Shared-memory path for MLMMForceServer
+    onnx_path: str | Path | None = None  # In-process native ONNX Runtime MLIP model path
     config: str | None = None
     abi_version: int = EXTERNAL_FORCE_ABI_VERSION
     pme: bool = False
+    mlmm_zero_subset_charges: bool = False
+    mlmm_strict_charges: bool = False
+    spme_zero_net_force: bool = False
 
     def to_cli_args(self) -> list[str]:
         args: list[str] = []
-        if self.lib_path is not None:
+        if self.onnx_path is not None:
+            args.extend(["--external-force-onnx", str(self.onnx_path)])
+            if self.lib_path is not None:
+                args.extend(["--external-force-lib", str(self.lib_path)])
+        elif self.lib_path is not None:
             args.extend(["--external-force-lib", str(self.lib_path)])
         elif self.shm_path is not None:
             args.extend(["--external-force-shm", str(self.shm_path)])
@@ -54,6 +62,12 @@ class ExternalForceSpec:
             args.extend(["--external-force-atoms", ",".join(str(a) for a in self.atoms)])
         if self.pme:
             args.append("--external-force-pme")
+        if self.mlmm_zero_subset_charges:
+            args.append("--mlmm-zero-subset-charges")
+        if self.mlmm_strict_charges:
+            args.append("--mlmm-strict-charges")
+        if self.spme_zero_net_force:
+            args.append("--spme-zero-net-force")
         return args
 
 
@@ -174,6 +188,9 @@ class DynaMolEngine:
         couple_moltype: str | None = None,
         dhdl_out: str | Path | None = None,
         external_force: ExternalForceSpec | None = None,
+        mlmm_zero_subset_charges: bool = False,
+        mlmm_strict_charges: bool = False,
+        spme_zero_net_force: bool = False,
         extra_args: list[str] | None = None,
     ) -> dict[str, Any]:
         args = [
@@ -251,6 +268,12 @@ class DynaMolEngine:
             args.extend(["--dhdl-out", str(dhdl_out)])
         if external_force is not None:
             args.extend(external_force.to_cli_args())
+        if mlmm_zero_subset_charges and "--mlmm-zero-subset-charges" not in args:
+            args.append("--mlmm-zero-subset-charges")
+        if mlmm_strict_charges and "--mlmm-strict-charges" not in args:
+            args.append("--mlmm-strict-charges")
+        if spme_zero_net_force and "--spme-zero-net-force" not in args:
+            args.append("--spme-zero-net-force")
         if extra_args:
             args.extend(extra_args)
         return self._exec_json(args)
@@ -325,6 +348,8 @@ class DynaMolEngine:
         tlt_kpm_threshold: int | None = None,
         tlt_kpm_order: int | None = None,
         tlt_kpm_vectors: int | None = None,
+        tlt_temps: Sequence[float] | None = None,
+        ct_sep_nm: float | None = None,
         coupling_json: str | Path | None = None,
         csv_dir: str | Path | None = None,
         extra_args: Sequence[str] | None = None,
@@ -361,6 +386,10 @@ class DynaMolEngine:
             extra.extend(["--tlt-kpm-order", str(int(tlt_kpm_order))])
         if tlt_kpm_vectors is not None:
             extra.extend(["--tlt-kpm-vectors", str(int(tlt_kpm_vectors))])
+        if tlt_temps is not None:
+            extra.extend(["--tlt-temps", ",".join(str(float(t)) for t in tlt_temps)])
+        if ct_sep_nm is not None:
+            extra.extend(["--ct-sep-nm", str(float(ct_sep_nm))])
         if coupling_json is not None:
             extra.extend(["--coupling-json", str(coupling_json)])
         if extra_args:

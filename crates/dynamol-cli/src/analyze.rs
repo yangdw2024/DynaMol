@@ -1410,6 +1410,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     next(i)?.parse().map_err(|_| "bad --tlt-kpm-vectors")?;
                 i += 2;
             }
+            "--tlt-temps" => {
+                let mut temps = Vec::new();
+                for tok in next(i)?.split(',') {
+                    let s = tok.trim();
+                    if !s.is_empty() {
+                        let t: f64 = s.parse().map_err(|_| format!("bad --tlt-temps value '{s}'"))?;
+                        if !(t.is_finite() && t > 1.0) {
+                            return Err(format!("--tlt-temps must be > 1 K, got {t}"));
+                        }
+                        temps.push(t);
+                    }
+                }
+                if temps.is_empty() {
+                    return Err("--tlt-temps requires at least one temperature".into());
+                }
+                morph_cfg.tlt_temps_k = temps;
+                i += 2;
+            }
+            "--ct-sep-nm" => {
+                morph_cfg.ct_sep_nm = next(i)?.parse().map_err(|_| "bad --ct-sep-nm")?;
+                i += 2;
+            }
             "--forster-r0" => {
                 morph_cfg.forster_r0_nm = next(i)?.parse().map_err(|_| "bad --forster-r0")?;
                 i += 2;
@@ -1424,6 +1446,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => return Err(format!("unknown flag {other}")),
         }
+    }
+
+    if !(morph_cfg.temp_k.is_finite() && morph_cfg.temp_k > 1.0) {
+        return Err(format!("--temp must be finite and > 1 K, got {}", morph_cfg.temp_k));
+    }
+    if !(morph_cfg.eps_r.is_finite() && morph_cfg.eps_r >= 1.0) {
+        return Err(format!("--eps-r must be finite and >= 1.0, got {}", morph_cfg.eps_r));
+    }
+    if !(morph_cfg.ct_sep_nm.is_finite() && morph_cfg.ct_sep_nm > 0.0) {
+        return Err(format!("--ct-sep-nm must be finite and > 0, got {}", morph_cfg.ct_sep_nm));
+    }
+    if !(morph_cfg.e_field_v_cm.is_finite() && morph_cfg.e_field_v_cm >= 0.0) {
+        return Err(format!("--efield must be finite and >= 0, got {}", morph_cfg.e_field_v_cm));
     }
 
     let use_streaming = std::env::var("DYNAMOL_ANALYZE_STREAM").as_deref() != Ok("0");

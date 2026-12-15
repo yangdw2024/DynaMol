@@ -4,7 +4,7 @@
 
 **DynaMol** is a clean-room classical molecular dynamics (MD) engine written in Rust + CUDA, designed for organic photovoltaic (OPV) thin-film equilibration, solvent evaporation, and high-precision scientific verification against GROMACS 2026.3.
 
-## Core Capabilities (v1.15.0 — Linear-Scaling KPM-TLT & `--vib-spectrum`, GPU REST2 & HREX `--fast`, `--fast` ML/MM & PME-ML/MM SHM ABI v3)
+## Core Capabilities (v1.16.0 — PME-ML/MM Guardrails, GPU Polystate CUDA Graphs & ONNX C-ABI, OPV $\sigma(\omega)$ & Onsager–Braun Closed Loop)
 
 - **CPU `f64` Golden Reference (`dynamol-cpu` & `dynamol-oracle`)**:
   - Triclinic PBC, multi-type LJ (combination rules `1` `C6/C12`, `2` Lorentz–Berthelot, and `3` geometric; **`[ nonbond_params ]` pairwise overrides**; `plain`, `shift`, `force-switch`), analytical long-range dispersion correction (`--dispcorr enerpres`, GROMACS-aligned `nrexcl` exclusion-pair `<C6>` energy & virial), molecular exclusions (`nrexcl` + explicit), and 1-4 scaling (`[ pairtypes ]` & `[ nonbond_params ]` fallback for omitted parameters).
@@ -82,6 +82,7 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 - Physics specification: [PHYSICS_SPEC.md](PHYSICS_SPEC.md)
 - Acceptance criteria: [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md)
 - Failure ledger (`OPEN = 0`): [docs/FAILURE_LEDGER.md](docs/FAILURE_LEDGER.md)
+- v1.16.0 Release & Verification Report: [docs/V1_16_0_RELEASE_REPORT.md](docs/V1_16_0_RELEASE_REPORT.md)
 - v1.13.0 Release & Verification Report: [docs/V1_13_0_RELEASE_REPORT.md](docs/V1_13_0_RELEASE_REPORT.md)
 - v1.12.0 Release & Verification Report: [docs/V1_12_0_RELEASE_REPORT.md](docs/V1_12_0_RELEASE_REPORT.md)
 - v1.11.0 Release & Verification Report: [docs/V1_11_0_RELEASE_REPORT.md](docs/V1_11_0_RELEASE_REPORT.md)
@@ -96,7 +97,7 @@ python -B verification/plot_opv_morphology.py --binary-csv bin_csv --ternary-csv
 - v1.4 Binary vs. Ternary OPV Report: [docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md](docs/2026-12-06_DynaMol_v1_4_Binary_Ternary_Report.md)
 - v1.5 Dense-Bulk Acceleration, `DispCorr` & 5-Isomer Screening Report: [docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md](docs/2026-12-06_DynaMol_v1_5_PLY_Screening_Report.md)
 
-## Known Scope (v1.9.0)
+## Known Scope (v1.16.0)
 
 - **Triclinic 2D Slab Constraint**: Full 3D reduced triclinic cells (`|bx|<=0.5ax`, `|cx|<=0.5ax`, `|cy|<=0.5by`) are supported on both CPU and CUDA; 2D slab `3dc` and Z-walls additionally require `c` perpendicular to the XY plane (`cx = cy = 0`, hexagonal `bx != 0` allowed).
 - **Barostat Scope**: 3D isotropic, 2D semi-isotropic XY-only (`--semiisotropic`), and full 3×3 anisotropic triclinic (`--anisotropic`) C-rescale barostats are supported across CPU and CUDA (`--3dc` and `--z-walls` disallow `--anisotropic`).

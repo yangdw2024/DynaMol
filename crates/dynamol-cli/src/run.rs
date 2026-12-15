@@ -4,7 +4,8 @@ use dynamol_core::Modifier;
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeInstance};
 use dynamol_core::external_force::{
-    DynamicLibExternalForce, ExternalForceHook, Morse3BodyRefPotential, ShmExternalForce,
+    DynamicLibExternalForce, ExternalForceHook, Morse3BodyRefPotential, OnnxCAbiExternalForce,
+    ShmExternalForce,
 };
 #[cfg(feature = "cuda")]
 use dynamol_core::external_force::select_env_atoms;
@@ -871,9 +872,13 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut external_force_spec: Option<String> = None;
     let mut external_force_lib: Option<PathBuf> = None;
     let mut external_force_shm: Option<PathBuf> = None;
+    let mut external_force_onnx: Option<PathBuf> = None;
     let mut external_force_config: Option<String> = None;
     let mut external_force_atoms: Option<String> = None;
     let mut external_force_pme = false;
+    let mut mlmm_zero_subset_charges = false;
+    let mut mlmm_strict_charges = false;
+    let mut spme_zero_net_force = false;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
     let mut p = CommonSimParams::default();
@@ -939,9 +944,13 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--external-force" => { external_force_spec = Some(next(i)?.to_string()); i += 2; }
             "--external-force-lib" => { external_force_lib = Some(PathBuf::from(next(i)?)); i += 2; }
             "--external-force-shm" => { external_force_shm = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--external-force-onnx" => { external_force_onnx = Some(PathBuf::from(next(i)?)); i += 2; }
             "--external-force-config" => { external_force_config = Some(next(i)?.to_string()); i += 2; }
             "--external-force-atoms" => { external_force_atoms = Some(next(i)?.to_string()); i += 2; }
             "--external-force-pme" => { external_force_pme = true; i += 1; }
+            "--mlmm-zero-subset-charges" => { mlmm_zero_subset_charges = true; i += 1; }
+            "--mlmm-strict-charges" => { mlmm_strict_charges = true; i += 1; }
+            "--spme-zero-net-force" => { spme_zero_net_force = true; i += 1; }
             "--umbrella" => {
                 let parts: Vec<&str> = next(i)?.split(',').collect();
                 if parts.len() < 2 {
@@ -1389,6 +1398,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     if external_force_spec.is_some()
         || external_force_lib.is_some()
         || external_force_shm.is_some()
+        || external_force_onnx.is_some()
     {
         let subset: Vec<usize> = match external_force_atoms.as_deref() {
             Some(spec) => {
@@ -1430,11 +1440,125 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 }
             }
         }
-        if let Some(ref lib_path) = external_force_lib {
+        if let Some(ref lib_path) = external_force_lib
+            && external_force_onnx.is_none()
+        {
             let prov = DynamicLibExternalForce::load(
                 lib_path,
                 subset.clone(),
                 external_force_config.as_deref(),
+            )?;
+            topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(prov)));
+        }
+        if let Some(ref onnx_path) = external_force_onnx {
+            fn infer_z_from_mass(m: f64) -> i64 {
+                const TABLE: &[(f64, i64, f64)] = &[
+                    (1.008, 1, 0.25),   // H
+                    (4.0026, 2, 0.30),  // He
+                    (6.94, 3, 0.40),    // Li
+                    (9.012, 4, 0.40),   // Be
+                    (10.81, 5, 0.45),   // B
+                    (12.011, 6, 0.40),  // C
+                    (14.007, 7, 0.40),  // N
+                    (15.999, 8, 0.40),  // O
+                    (18.998, 9, 0.40),  // F
+                    (20.180, 10, 0.40), // Ne
+                    (22.990, 11, 0.50), // Na
+                    (24.305, 12, 0.50), // Mg
+                    (26.982, 13, 0.50), // Al
+                    (28.085, 14, 0.50), // Si
+                    (30.974, 15, 0.50), // P
+                    (32.06, 16, 0.50),  // S
+                    (35.45, 17, 0.60),  // Cl
+                    (39.098, 19, 0.45), // K
+                    (39.948, 18, 0.35), // Ar
+                    (40.078, 20, 0.45), // Ca
+                    (55.845, 26, 0.80), // Fe
+                    (63.546, 29, 0.80), // Cu
+                    (65.38, 30, 0.80),  // Zn
+                    (78.971, 34, 0.50), // Se
+                    (79.904, 35, 0.55), // Br
+                    (126.904, 53, 0.90),// I
+                    (195.084, 78, 0.90),// Pt
+                    (196.967, 79, 0.90),// Au
+                ];
+                let mut best = (f64::INFINITY, 1i64);
+                for &(mass, z, tol) in TABLE {
+                    let d = (m - mass).abs();
+                    if d < tol && d < best.0 {
+                        best = (d, z);
+                    }
+                }
+                best.1
+            }
+            let inferred_z: Vec<i64> = subset.iter().map(|&idx| infer_z_from_mass(topo.masses[idx])).collect();
+            let base_cfg_text = match &external_force_config {
+                Some(raw) => {
+                    let t = raw.trim();
+                    if !t.is_empty() && !t.starts_with('{') {
+                        Some(std::fs::read_to_string(t).map_err(|e| {
+                            format!("failed to read external-force config '{t}': {e}")
+                        })?)
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+                None => None,
+            };
+            let zs_arr: Vec<String> = inferred_z.iter().map(|z| z.to_string()).collect();
+            let zs_json = format!("\"atomic_numbers\":[{}]", zs_arr.join(","));
+            let cfg_with_ort = match (&external_force_lib, base_cfg_text) {
+                (Some(lp), Some(cfg_str)) => {
+                    let t = cfg_str.trim();
+                    if t.is_empty() {
+                        let esc = lp.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+                        Some(format!("{{\"ort_lib\":\"{esc}\",{zs_json}}}"))
+                    } else if t.starts_with('{') && t.ends_with('}') && t.len() >= 2 {
+                        let mut additions = Vec::new();
+                        if !t.contains("\"ort_lib\"") {
+                            let esc = lp.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+                            additions.push(format!("\"ort_lib\":\"{esc}\""));
+                        }
+                        if !t.contains("\"atomic_numbers\"") {
+                            additions.push(zs_json);
+                        }
+                        if additions.is_empty() {
+                            Some(t.to_string())
+                        } else {
+                            let inner = t[1..t.len() - 1].trim();
+                            if inner.is_empty() {
+                                Some(format!("{{{}}}", additions.join(",")))
+                            } else {
+                                Some(format!("{{{},{inner}}}", additions.join(",")))
+                            }
+                        }
+                    } else {
+                        Some(cfg_str)
+                    }
+                }
+                (Some(lp), None) => {
+                    let esc = lp.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+                    Some(format!("{{\"ort_lib\":\"{esc}\",{zs_json}}}"))
+                }
+                (None, Some(cfg_str)) => {
+                    let t = cfg_str.trim();
+                    if t.starts_with('{') && t.ends_with('}') && !t.contains("\"atomic_numbers\"") {
+                        let inner = t[1..t.len() - 1].trim();
+                        if inner.is_empty() {
+                            Some(format!("{{{zs_json}}}"))
+                        } else {
+                            Some(format!("{{{zs_json},{inner}}}"))
+                        }
+                    } else {
+                        Some(cfg_str)
+                    }
+                }
+                (None, None) => Some(format!("{{{zs_json}}}")),
+            };
+            let prov = OnnxCAbiExternalForce::load(
+                onnx_path,
+                subset.clone(),
+                cfg_with_ort.as_deref(),
             )?;
             topo.external_forces.push(ExternalForceHook(std::sync::Arc::new(prov)));
         }
@@ -1452,9 +1576,36 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut p_init = [0.0f64; 3];
     if external_force_pme && !topo.external_forces.iter().any(|h| h.0.pme_enabled()) {
         return Err(
-            "--external-force-pme requires an SHM v3 ML/MM server (enable_pme=True)".into(),
+            "--external-force-pme requires an SHM v3 or PME-enabled ML/MM provider (enable_pme=True)".into(),
         );
     }
+    let mut mlmm_zeroed_count = 0usize;
+    let mlmm_nonzero_classical_count = if mlmm_zero_subset_charges {
+        let (n_z, _) = topo.zero_external_force_subset_charges();
+        mlmm_zeroed_count = n_z;
+        0usize
+    } else if !topo.external_forces.is_empty() {
+        let nonzero = topo.nonzero_external_force_subset_charges();
+        if external_force_pme && !nonzero.is_empty() {
+            if mlmm_strict_charges {
+                return Err(format!(
+                    "PME-ML/MM double-counting guard: {} ML subset atom(s) (first 1-based idx={}, q={:.4} e) have non-zero classical charges in .top while --external-force-pme is enabled. Pass --mlmm-zero-subset-charges to zero ML subset classical charges automatically.",
+                    nonzero.len(),
+                    nonzero[0].0 + 1,
+                    nonzero[0].1
+                ));
+            }
+            eprintln!(
+                "[WARN] PME-ML/MM double-counting risk: {} ML subset atom(s) (first 1-based idx={}, q={:.4} e) carry non-zero classical charges in .top. Pass --mlmm-zero-subset-charges to zero them automatically.",
+                nonzero.len(),
+                nonzero[0].0 + 1,
+                nonzero[0].1
+            );
+        }
+        nonzero.len()
+    } else {
+        0usize
+    };
     for (v, &m) in velocities.iter().zip(&topo.masses) {
         if m > 0.0 {
             p_init[0] += m * v[0];
@@ -1497,6 +1648,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         } else {
             None
         },
+        spme_zero_net_force,
         ewald_zfac: p.ewald_zfac,
         enable_3dc: p.enable_3dc,
         z_walls: if p.enable_walls {
@@ -2259,6 +2411,11 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     out["initial_momentum_amu_nm_ps"] = json!(p_init);
     out["final_momentum_amu_nm_ps"] = json!(p_final);
     out["momentum_drift_norm"] = json!(momentum_drift_norm);
+    if !topo.external_forces.is_empty() {
+        out["mlmm_subset_charges_zeroed"] = json!(mlmm_zero_subset_charges);
+        out["mlmm_zeroed_charge_count"] = json!(mlmm_zeroed_count);
+        out["mlmm_nonzero_classical_charges_count"] = json!(mlmm_nonzero_classical_count);
+    }
     if print_forces {
         out["initial_forces_kj_mol_nm"] = json!(summary.initial_eval.forces);
     }
@@ -2593,6 +2750,9 @@ pub(crate) fn build_resident_gpu_engine(
         eng.set_pair_matrix(&pair_c6, &pair_c12)?;
     }
     eng.set_lincs_params(cfg.lincs_order, cfg.lincs_iter)?;
+    if cfg.spme_zero_net_force {
+        eng.set_spme_zero_net_force(true)?;
+    }
     if !topo.posres.is_empty() {
         let posres_gpu: Vec<PosResGpu> = topo
             .posres
@@ -3256,6 +3416,15 @@ fn run_md_cuda(
                         };
                         eng.add_subset_forces(subset, &sub_f, sub_v)?;
                     }
+                    if hook.0.pme_enabled() {
+                        let mut ml_q = vec![0.0f64; subset.len()];
+                        if hook.0.pme_ml_charges(&mut ml_q) {
+                            eng.apply_pme_ml_backreaction(subset, &ml_q)?;
+                        }
+                    }
+                }
+                if cfg.spme_zero_net_force {
+                    eng.zero_net_force()?;
                 }
             }
             eng.minimize_step(minimize_step_nm, minimize_step_nm)?;
@@ -3388,6 +3557,35 @@ fn run_md_cuda(
                     if let Some(dst) = initial_forces.get_mut(gidx) {
                         for a in 0..3 {
                             dst[a] += sf[a];
+                        }
+                    }
+                }
+            }
+            if hook.0.pme_enabled()
+                && let Some(spme_params) = cfg.spme
+            {
+                let mut ml_q = vec![0.0f64; subset.len()];
+                if hook.0.pme_ml_charges(&mut ml_q) {
+                    let mut ewald_cell = cell;
+                    ewald_cell.diagonal[2] *= cfg.ewald_zfac;
+                    let (back_f, back_vir) = dynamol_cpu::spme::evaluate_spme_ml_backreaction(
+                        ewald_cell,
+                        &positions,
+                        &active_topo.charges,
+                        subset,
+                        &ml_q,
+                        spme_params,
+                    )?;
+                    if read_initial_forces {
+                        for (dst, src) in initial_forces.iter_mut().zip(&back_f) {
+                            for a in 0..3 {
+                                dst[a] += src[a];
+                            }
+                        }
+                    }
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            vir0[a][b] += back_vir[a][b];
                         }
                     }
                 }
@@ -3682,8 +3880,23 @@ fn run_md_cuda(
                         }
                     }
                 }
+                if hook.0.pme_enabled() {
+                    let mut ml_q = vec![0.0f64; subset.len()];
+                    if hook.0.pme_ml_charges(&mut ml_q)
+                        && let Err(e) = eng.apply_pme_ml_backreaction(subset, &ml_q)
+                    {
+                        ext_err = Some(e);
+                        break;
+                    }
+                }
             }
             if let Some(e) = ext_err {
+                loop_err = Some(e);
+                break;
+            }
+            if cfg.spme_zero_net_force
+                && let Err(e) = eng.zero_net_force()
+            {
                 loop_err = Some(e);
                 break;
             }

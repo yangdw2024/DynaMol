@@ -81,6 +81,7 @@ pub struct AlchemicalNonbondedOutput {
     pub dhdl_vdw: f64,
     pub dhdl_coul: f64,
     pub forces: Vec<Vec3>,
+    pub spme_net_force: Vec3,
     pub virial: [[f64; 3]; 3],
 }
 
@@ -519,7 +520,9 @@ pub fn evaluate_alchemical_nonbonded(
         out.dhdl_coul += e_rec_b - e_rec_a;
         for i in 0..n {
             for a in 0..3 {
-                out.forces[i][a] += one_minus_lc * f_rec_a[i][a] + alc.lambda_coul * f_rec_b[i][a];
+                let fa = one_minus_lc * f_rec_a[i][a] + alc.lambda_coul * f_rec_b[i][a];
+                out.forces[i][a] += fa;
+                out.spme_net_force[a] += fa;
             }
         }
         for a in 0..3 {

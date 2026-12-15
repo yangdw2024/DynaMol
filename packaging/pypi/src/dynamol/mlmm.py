@@ -208,8 +208,10 @@ class MLMMForceServer:
                 self.v3_off,
                 self.pme_phi_off,
                 self.pme_efield_off,
-                self.total_bytes,
+                total_v3,
             ) = shm_layout_offsets_v3(self.n_subset, self.max_env)
+            self.ml_q_off = total_v3
+            self.total_bytes = total_v3 + 8 * self.n_subset
         elif max_env > 0:
             self.abi_version = EXTERNAL_FORCE_SHM_ABI_V2
             self.max_env = int(max_env)
@@ -229,6 +231,7 @@ class MLMMForceServer:
             self.v3_off = self.total_bytes
             self.pme_phi_off = 0
             self.pme_efield_off = 0
+            self.ml_q_off = 0
         else:
             self.abi_version = EXTERNAL_FORCE_ABI_VERSION
             self.max_env = 0
@@ -242,6 +245,7 @@ class MLMMForceServer:
             self.v3_off = self.total_bytes
             self.pme_phi_off = 0
             self.pme_efield_off = 0
+            self.ml_q_off = 0
         self._accepts_pme_args = False
         if self.enable_pme:
             try:
@@ -371,11 +375,20 @@ class MLMMForceServer:
                         res = self.callback(
                             indices, pos_list, cell6, env_indices, env_pos_list, env_charges
                         )
-                    if len(res) == 4:
+                    ml_charges_out = None
+                    if len(res) == 5:
+                        energy, forces, vir9, env_forces_out, ml_charges_out = res
+                    elif len(res) == 4:
                         energy, forces, vir9, env_forces_out = res
                     else:
                         energy, forces, vir9 = res
                         env_forces_out = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+                    if (
+                        ml_charges_out is None
+                        and self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3
+                        and getattr(self.callback, "bidirectional", False)
+                    ):
+                        ml_charges_out = getattr(self.callback, "last_ml_charges", None)
                 else:
                     energy, forces, vir9 = self.callback(indices, pos_list, cell6)
 
@@ -403,6 +416,17 @@ class MLMMForceServer:
                             f"callback returned {len(flat_ef)} env force components, expected {3 * n_env}"
                         )
                     struct.pack_into(f"<{3 * n_env}d", mm, self.env_frc_off, *flat_ef)
+                if self.abi_version >= EXTERNAL_FORCE_SHM_ABI_V3 and self.ml_q_off > 0:
+                    if ml_charges_out is not None:
+                        q_list = [float(x) for x in ml_charges_out]
+                        if len(q_list) != n:
+                            raise ValueError(
+                                f"callback returned {len(q_list)} ml_charges, expected {n}"
+                            )
+                        struct.pack_into(f"<{n}d", mm, self.ml_q_off, *q_list)
+                        struct.pack_into("<I", mm, self.v3_off + 4, 1)
+                    else:
+                        struct.pack_into("<I", mm, self.v3_off + 4, 0)
                 # Echo req_seq (offset 20) and publish RESP_READY with release fence
                 atomic_store_u32(mm, 20, req_seq)
                 self.last_req_seq = req_seq
@@ -1565,13 +1589,24 @@ class PmeElectrostaticWrapper:
         *,
         env_cutoff_nm: float | None = None,
         scale: float = 1.0,
+        bidirectional: bool = False,
+        polarizable_pairs: Sequence[tuple[int, int, float]] | None = None,
     ) -> None:
         self.subset_charges = [float(q) for q in subset_charges]
         self.base_callback = base_callback
         self.env_cutoff_nm = env_cutoff_nm
         self.scale = float(scale)
+        self.bidirectional = bool(bidirectional)
+        self.polarizable_pairs: list[tuple[int, int, float]] = []
+        if polarizable_pairs is not None:
+            for i_loc, j_loc, kappa in polarizable_pairs:
+                k_val = float(kappa)
+                if k_val <= 0.0:
+                    raise ValueError(f"polarizable_pairs kappa must be > 0, got {k_val}")
+                self.polarizable_pairs.append((int(i_loc), int(j_loc), k_val))
         self.last_pme_phi: list[float] | None = None
         self.last_pme_efield: list[tuple[float, float, float]] | None = None
+        self.last_ml_charges: list[float] | None = None
 
     def __call__(
         self,
@@ -1614,16 +1649,205 @@ class PmeElectrostaticWrapper:
             vir9 = [0.0] * 9
             env_forces = [[0.0, 0.0, 0.0] for _ in range(n_env)]
 
+        active_q = [self.scale * q for q in self.subset_charges]
         if pme_phi is not None and pme_efield is not None:
             self.last_pme_phi = list(pme_phi)
             self.last_pme_efield = list(pme_efield)
+            for i_loc, j_loc, kappa in self.polarizable_pairs:
+                if not (0 <= i_loc < n_qm and 0 <= j_loc < n_qm):
+                    raise IndexError(
+                        f"polarizable_pairs index ({i_loc}, {j_loc}) out of range 0..{n_qm}"
+                    )
+                dphi = float(pme_phi[j_loc]) - float(pme_phi[i_loc])
+                q_ind = -kappa * dphi
+                active_q[j_loc] += q_ind
+                active_q[i_loc] -= q_ind
+                # Variational polarization internal spring energy: +0.5 * q_ind^2 / kappa
+                energy += 0.5 * (q_ind * q_ind) / kappa
             for i in range(n_qm):
-                qi = self.scale * self.subset_charges[i]
+                qi = active_q[i]
                 energy += qi * float(pme_phi[i])
                 forces[i][0] += qi * float(pme_efield[i][0])
                 forces[i][1] += qi * float(pme_efield[i][1])
                 forces[i][2] += qi * float(pme_efield[i][2])
+        self.last_ml_charges = active_q
 
+        if self.bidirectional:
+            return energy, forces, tuple(vir9), env_forces, active_q
         if dyn_env:
             return energy, forces, tuple(vir9), env_forces
         return energy, forces, tuple(vir9)
+
+
+def detect_ort_capi_library(explicit_path: str | Path | None = None) -> Path | None:
+    """Locate the native ONNX Runtime shared library without hardcoded machine paths.
+
+    Checks ``explicit_path``, ``DYNAMOL_ONNXRUNTIME_LIB``, ``ORT_DYLIB_PATH``,
+    an installed ``onnxruntime`` Python package ``capi/`` directory, ``CONDA_PREFIX``,
+    ``VIRTUAL_ENV``, and ``PATH`` / ``LD_LIBRARY_PATH``. Returns ``None`` if unavailable.
+    """
+    import os
+
+    if sys.platform.startswith("win"):
+        lib_names = ("onnxruntime.dll",)
+    elif sys.platform == "darwin":
+        lib_names = ("libonnxruntime.dylib",)
+    else:
+        lib_names = ("libonnxruntime.so",)
+
+    candidates: list[Path] = []
+    if explicit_path is not None:
+        p = Path(explicit_path)
+        if p.is_file():
+            return p.resolve()
+        if p.is_dir():
+            for ln in lib_names:
+                candidates.append(p / ln)
+
+    for env_key in ("DYNAMOL_ONNXRUNTIME_LIB", "ORT_DYLIB_PATH"):
+        val = os.environ.get(env_key)
+        if val:
+            p = Path(val)
+            if p.is_file():
+                return p.resolve()
+            if p.is_dir():
+                for ln in lib_names:
+                    candidates.append(p / ln)
+
+    try:
+        import onnxruntime as _ort  # type: ignore[import-not-found]
+
+        capi_dir = Path(_ort.__file__).resolve().parent / "capi"
+        for ln in lib_names:
+            candidates.append(capi_dir / ln)
+        if not sys.platform.startswith("win") and capi_dir.is_dir():
+            candidates.extend(sorted(capi_dir.glob("libonnxruntime.so*")))
+    except Exception:
+        pass
+
+    for prefix_env in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        pref = os.environ.get(prefix_env)
+        if pref:
+            bp = Path(pref)
+            for ln in lib_names:
+                candidates.append(bp / "Lib" / "site-packages" / "onnxruntime" / "capi" / ln)
+                candidates.append(bp / "Library" / "bin" / ln)
+                candidates.append(bp / "lib" / ln)
+
+    for path_env in ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+        raw_p = os.environ.get(path_env)
+        if raw_p:
+            for item in raw_p.split(os.pathsep):
+                if item:
+                    ip = Path(item)
+                    for ln in lib_names:
+                        candidates.append(ip / ln)
+
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def resolve_onnx_mlmm_backend(
+    model_path: str | Path,
+    atoms: Sequence[int],
+    *,
+    atomic_numbers: Sequence[int] | None = None,
+    length_unit: str = "nm",
+    energy_unit: str = "kj_mol",
+    env_cutoff_nm: float | None = None,
+    pme: bool = False,
+    subset_charges: Sequence[float] | None = None,
+    mlmm_zero_subset_charges: bool = False,
+    mlmm_strict_charges: bool = False,
+    spme_zero_net_force: bool = False,
+    ort_lib_path: str | Path | None = None,
+    shm_fallback_path: str | Path | None = None,
+    intra_op_threads: int = 1,
+    prefer_native: bool = True,
+) -> dict[str, Any]:
+    """Select in-process ONNX C-ABI execution when available, with graceful SHM fallback.
+
+    Returns a dictionary containing:
+      - ``backend``: ``"onnx_cabi"`` or ``"shm_fallback"``
+      - ``spec_kwargs``: keyword arguments for ``ExternalForceSpec(...)``
+      - ``ort_lib``: resolved ORT shared library path (if ``onnx_cabi``)
+      - ``callback``: Python SHM callback (when falling back to SHM v2/v3)
+      - ``reason``: human-readable diagnostic explaining backend choice
+    """
+    import json as _json
+
+    detected = detect_ort_capi_library(ort_lib_path) if prefer_native else None
+    cfg_payload: dict[str, Any] = {
+        "length_unit": length_unit,
+        "energy_unit": energy_unit,
+        "pme_enabled": bool(pme),
+        "intra_op_threads": int(intra_op_threads),
+    }
+    if atomic_numbers is not None:
+        cfg_payload["atomic_numbers"] = [int(z) for z in atomic_numbers]
+    if env_cutoff_nm is not None:
+        cfg_payload["env_cutoff_nm"] = float(env_cutoff_nm)
+    if detected is not None:
+        cfg_payload["ort_lib"] = str(detected)
+        return {
+            "backend": "onnx_cabi",
+            "ort_lib": str(detected),
+            "callback": None,
+            "reason": f"Using native in-process ORT C-ABI library: {detected}",
+            "spec_kwargs": {
+                "kind": None,
+                "atoms": list(atoms),
+                "onnx_path": str(model_path),
+                "lib_path": str(detected),
+                "config": _json.dumps(cfg_payload),
+                "pme": bool(pme),
+                "mlmm_zero_subset_charges": bool(mlmm_zero_subset_charges),
+                "mlmm_strict_charges": bool(mlmm_strict_charges),
+                "spme_zero_net_force": bool(spme_zero_net_force),
+            },
+        }
+
+    if pme and subset_charges is None:
+        raise ValueError(
+            "SHM fallback with pme=True requires explicit subset_charges for PmeElectrostaticWrapper (SHM ABI v3)."
+        )
+
+    # Graceful fallback to SHM v2/v3 via OnnxMLIPAdapter
+    adapter: Any = OnnxMLIPAdapter(
+        model_path,
+        atomic_numbers=[int(z) for z in (atomic_numbers or [1] * len(atoms))],
+        model_length_unit=length_unit,
+        model_energy_unit=energy_unit,
+        subset_charges=subset_charges,
+        env_cutoff_nm=env_cutoff_nm if env_cutoff_nm is not None else 1.2,
+    )
+    if pme:
+        adapter = PmeElectrostaticWrapper(
+            subset_charges=subset_charges,
+            base_callback=adapter,
+            env_cutoff_nm=env_cutoff_nm,
+            bidirectional=True,
+        )
+        abi_ver = EXTERNAL_FORCE_SHM_ABI_V3
+    elif env_cutoff_nm is not None:
+        abi_ver = EXTERNAL_FORCE_SHM_ABI_V2
+    else:
+        abi_ver = EXTERNAL_FORCE_ABI_VERSION
+    return {
+        "backend": "shm_fallback",
+        "ort_lib": None,
+        "callback": adapter,
+        "reason": "Native ORT C-ABI library unavailable or disabled; degrading gracefully to SHM bridge",
+        "spec_kwargs": {
+            "kind": None,
+            "atoms": list(atoms),
+            "shm_path": str(shm_fallback_path or "mlmm_onnx_fallback.shm"),
+            "abi_version": abi_ver,
+            "pme": bool(pme),
+            "mlmm_zero_subset_charges": bool(mlmm_zero_subset_charges),
+            "mlmm_strict_charges": bool(mlmm_strict_charges),
+            "spme_zero_net_force": bool(spme_zero_net_force),
+        },
+    }
