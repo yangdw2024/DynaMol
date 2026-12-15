@@ -6,6 +6,8 @@ use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, MoleculeI
 use dynamol_core::external_force::{
     DynamicLibExternalForce, ExternalForceHook, Morse3BodyRefPotential, ShmExternalForce,
 };
+#[cfg(feature = "cuda")]
+use dynamol_core::external_force::select_env_atoms;
 use dynamol_core::nonbonded::{AtomType, Pair as NbPair};
 use dynamol_cpu::alchemical::AlchemicalConfig;
 use dynamol_cpu::bonded::Potential as BondedPot;
@@ -1506,6 +1508,14 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         .iter()
         .map(|a| a.velocity.unwrap_or([0.0; 3]))
         .collect();
+    let mut p_init = [0.0f64; 3];
+    for (v, &m) in velocities.iter().zip(&topo.masses) {
+        if m > 0.0 {
+            p_init[0] += m * v[0];
+            p_init[1] += m * v[1];
+            p_init[2] += m * v[2];
+        }
+    }
 
     let use_lincs = p.constraint_mode != ConstraintMode::None;
     let lincs_order = if p.lincs_order_explicit {
@@ -2208,6 +2218,23 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "box_diag": t.box_diag,
         })).collect::<Vec<_>>(),
     });
+    let mut p_final = [0.0f64; 3];
+    for (v, &m) in summary.final_velocities.iter().zip(&topo.masses) {
+        if m > 0.0 {
+            p_final[0] += m * v[0];
+            p_final[1] += m * v[1];
+            p_final[2] += m * v[2];
+        }
+    }
+    let dp = [
+        p_final[0] - p_init[0],
+        p_final[1] - p_init[1],
+        p_final[2] - p_init[2],
+    ];
+    let momentum_drift_norm = (dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).sqrt();
+    out["initial_momentum_amu_nm_ps"] = json!(p_init);
+    out["final_momentum_amu_nm_ps"] = json!(p_final);
+    out["momentum_drift_norm"] = json!(momentum_drift_norm);
     if print_forces {
         out["initial_forces_kj_mol_nm"] = json!(summary.initial_eval.forces);
     }
@@ -3076,11 +3103,41 @@ fn run_md_cuda(
             if !active_topo.external_forces.is_empty() {
                 for hook in &active_topo.external_forces {
                     let subset = hook.0.subset_atoms();
-                    let (sub_cell, sub_pos) = eng.gather_subset_pos(subset)?;
                     let mut sub_f = vec![[0.0; 3]; subset.len()];
                     let mut sub_v = [[0.0; 3]; 3];
-                    let _ = hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)?;
-                    eng.add_subset_forces(subset, &sub_f, sub_v)?;
+                    if let Some(rc_env) = hook.0.env_cutoff_nm() {
+                        let (all_pos, _, cur_cell) = eng.get_state()?;
+                        let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| all_pos[idx]).collect();
+                        let (env_idx, env_pos, env_q) = select_env_atoms(
+                            cur_cell,
+                            &all_pos,
+                            subset,
+                            &active_topo.charges,
+                            rc_env,
+                        );
+                        let mut env_f = vec![[0.0; 3]; env_idx.len()];
+                        let _ = hook.0.evaluate_with_env(
+                            cur_cell,
+                            &sub_pos,
+                            &env_idx,
+                            &env_pos,
+                            &env_q,
+                            &mut sub_f,
+                            &mut env_f,
+                            &mut sub_v,
+                        )?;
+                        let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
+                        all_idx.extend_from_slice(subset);
+                        all_idx.extend_from_slice(&env_idx);
+                        let mut all_f = Vec::with_capacity(sub_f.len() + env_f.len());
+                        all_f.extend_from_slice(&sub_f);
+                        all_f.extend_from_slice(&env_f);
+                        eng.add_subset_forces(&all_idx, &all_f, sub_v)?;
+                    } else {
+                        let (sub_cell, sub_pos) = eng.gather_subset_pos(subset)?;
+                        let _ = hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+                        eng.add_subset_forces(subset, &sub_f, sub_v)?;
+                    }
                 }
             }
             eng.minimize_step(minimize_step_nm, minimize_step_nm)?;
@@ -3137,7 +3194,37 @@ fn run_md_cuda(
             let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| positions[idx]).collect();
             let mut sub_f = vec![[0.0; 3]; subset.len()];
             let mut sub_v = [[0.0; 3]; 3];
-            ext_e0 += hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+            if let Some(rc_env) = hook.0.env_cutoff_nm() {
+                let (env_idx, env_pos, env_q) = select_env_atoms(
+                    cell,
+                    &positions,
+                    subset,
+                    &active_topo.charges,
+                    rc_env,
+                );
+                let mut env_f = vec![[0.0; 3]; env_idx.len()];
+                ext_e0 += hook.0.evaluate_with_env(
+                    cell,
+                    &sub_pos,
+                    &env_idx,
+                    &env_pos,
+                    &env_q,
+                    &mut sub_f,
+                    &mut env_f,
+                    &mut sub_v,
+                )?;
+                if read_initial_forces {
+                    for (&gidx, ef) in env_idx.iter().zip(&env_f) {
+                        if let Some(dst) = initial_forces.get_mut(gidx) {
+                            for a in 0..3 {
+                                dst[a] += ef[a];
+                            }
+                        }
+                    }
+                }
+            } else {
+                ext_e0 += hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+            }
             for a in 0..3 {
                 for b in 0..3 {
                     vir0[a][b] += sub_v[a][b];
@@ -3328,18 +3415,58 @@ fn run_md_cuda(
                     break;
                 }
             };
-            // 2. Gather subset coordinates D2H, evaluate external ML/MM hook(s), add subset forces H2D
+            // 2. Gather subset (and optional dynamic MM env) coordinates D2H, evaluate external ML/MM hook(s), add forces H2D
             let mut ext_err: Option<String> = None;
-            for hook in &active_topo.external_forces {
-                let subset = hook.0.subset_atoms();
-                match eng.gather_subset_pos(subset) {
-                    Ok((sub_cell, sub_pos)) => {
-                        let mut sub_f = vec![[0.0; 3]; subset.len()];
-                        let mut sub_v = [[0.0; 3]; 3];
-                        match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
+            let needs_env = active_topo
+                .external_forces
+                .iter()
+                .any(|h| h.0.env_cutoff_nm().is_some());
+            let cached_full_state = if needs_env {
+                match eng.get_state() {
+                    Ok((all_p, _, cur_c)) => Some((all_p, cur_c)),
+                    Err(e) => {
+                        ext_err = Some(e);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if ext_err.is_none() {
+                for hook in &active_topo.external_forces {
+                    let subset = hook.0.subset_atoms();
+                    let mut sub_f = vec![[0.0; 3]; subset.len()];
+                    let mut sub_v = [[0.0; 3]; 3];
+                    if let Some(rc_env) = hook.0.env_cutoff_nm() {
+                        let (ref all_pos, cur_cell) = *cached_full_state.as_ref().unwrap();
+                        let sub_pos: Vec<[f64; 3]> = subset.iter().map(|&idx| all_pos[idx]).collect();
+                        let (env_idx, env_pos, env_q) = select_env_atoms(
+                            cur_cell,
+                            all_pos,
+                            subset,
+                            &active_topo.charges,
+                            rc_env,
+                        );
+                        let mut env_f = vec![[0.0; 3]; env_idx.len()];
+                        match hook.0.evaluate_with_env(
+                            cur_cell,
+                            &sub_pos,
+                            &env_idx,
+                            &env_pos,
+                            &env_q,
+                            &mut sub_f,
+                            &mut env_f,
+                            &mut sub_v,
+                        ) {
                             Ok(e_ext) => {
                                 ext_energy_step += e_ext;
-                                if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
+                                let mut all_idx = Vec::with_capacity(subset.len() + env_idx.len());
+                                all_idx.extend_from_slice(subset);
+                                all_idx.extend_from_slice(&env_idx);
+                                let mut all_f = Vec::with_capacity(sub_f.len() + env_f.len());
+                                all_f.extend_from_slice(&sub_f);
+                                all_f.extend_from_slice(&env_f);
+                                if let Err(e) = eng.add_subset_forces(&all_idx, &all_f, sub_v) {
                                     ext_err = Some(e);
                                     break;
                                 }
@@ -3349,10 +3476,28 @@ fn run_md_cuda(
                                 break;
                             }
                         }
-                    }
-                    Err(e) => {
-                        ext_err = Some(e);
-                        break;
+                    } else {
+                        match eng.gather_subset_pos(subset) {
+                            Ok((sub_cell, sub_pos)) => {
+                                match hook.0.evaluate(sub_cell, &sub_pos, &mut sub_f, &mut sub_v) {
+                                    Ok(e_ext) => {
+                                        ext_energy_step += e_ext;
+                                        if let Err(e) = eng.add_subset_forces(subset, &sub_f, sub_v) {
+                                            ext_err = Some(e);
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        ext_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                ext_err = Some(e);
+                                break;
+                            }
+                        }
                     }
                 }
             }

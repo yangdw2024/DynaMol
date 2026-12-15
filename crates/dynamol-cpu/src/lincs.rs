@@ -369,6 +369,7 @@ pub fn leapfrog_step_with_settle(
             }
         }
     }
+    let has_constraints = !lincs.constraints.is_empty() || !settle.is_empty();
     let inv_dt = 1.0 / dt;
     let mut e_kin = 0.0;
     for i in 0..n {
@@ -377,7 +378,9 @@ pub fn leapfrog_step_with_settle(
             continue;
         }
         for a in 0..3 {
-            vel_half[i][a] = (positions[i][a] - old_pos[i][a]) * inv_dt;
+            if has_constraints {
+                vel_half[i][a] = (positions[i][a] - old_pos[i][a]) * inv_dt;
+            }
             let v_full = 0.5 * (old_vel[i][a] + vel_half[i][a]);
             e_kin += 0.5 * masses[i] * v_full * v_full;
         }

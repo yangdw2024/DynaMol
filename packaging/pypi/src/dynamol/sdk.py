@@ -313,9 +313,13 @@ class DynaMolEngine:
         beta: float = 5.0,
         kmc_mode: str = "all",
         eps_r: float = 3.0,
+        e_field_v_cm: float | None = None,
         use_disorder: bool = True,
+        polarizable: bool = False,
+        dynamic_coulomb: bool = False,
         coupling_json: str | Path | None = None,
         csv_dir: str | Path | None = None,
+        extra_args: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         extra = [
             "--lambda-hole",
@@ -331,10 +335,18 @@ class DynaMolEngine:
             "--eps-r",
             str(eps_r),
         ]
+        if e_field_v_cm is not None:
+            extra.extend(["--efield", str(e_field_v_cm)])
         if not use_disorder:
             extra.append("--no-disorder")
+        if polarizable:
+            extra.append("--polarizable")
+        if dynamic_coulomb:
+            extra.append("--dynamic-coulomb")
         if coupling_json is not None:
             extra.extend(["--coupling-json", str(coupling_json)])
+        if extra_args:
+            extra.extend(extra_args)
         return self.analyze(
             traj,
             top,
@@ -769,6 +781,11 @@ class DynaMolEngine:
         unk_out: str | Path | None = None,
         csv_out: str | Path | None = None,
         json_out: str | Path | None = None,
+        threads: int | None = None,
+        checkpoint_in: str | Path | None = None,
+        checkpoint_out: str | Path | None = None,
+        demux_out: str | Path | None = None,
+        demux_format: str = "both",
         extra_args: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Run native Replica Exchange MD (`dynamol remd`: T-REMD or alchemical lambda-HREX)."""
@@ -836,6 +853,14 @@ class DynaMolEngine:
             args += ["--unk-out", str(Path(unk_out).resolve())]
         if csv_out is not None:
             args += ["--csv-out", str(Path(csv_out).resolve())]
+        if threads is not None:
+            args += ["--threads", str(int(threads))]
+        if checkpoint_in is not None:
+            args += ["--checkpoint-in", str(Path(checkpoint_in).resolve())]
+        if checkpoint_out is not None:
+            args += ["--checkpoint-out", str(Path(checkpoint_out).resolve())]
+        if demux_out is not None:
+            args += ["--demux-out", str(Path(demux_out).resolve()), "--demux-format", demux_format]
         if extra_args:
             args.extend(extra_args)
 

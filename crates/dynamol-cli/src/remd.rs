@@ -22,10 +22,13 @@ use dynamol_cpu::ensemble::{KB, RngState};
 use dynamol_cpu::spme::SpmeParams;
 #[cfg(feature = "cuda")]
 use dynamol_cuda::resident::ResidentGpuEngine;
+use dynamol_io::traj::{TrajFrame, TrajWriter};
+use dynamol_io::xtc::XtcWriter;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +137,222 @@ impl RoundTripTracker {
 
     pub fn total_round_trips(&self) -> u64 {
         self.round_trips.iter().sum()
+    }
+}
+
+const REMD_CKPT_MAGIC: &str = "DYNAMOL_REMD_CKPT_V1";
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ReplicaCkpt {
+    cell_bits: [u64; 6],
+    pos_bits: Vec<[u64; 3]>,
+    vel_bits: Vec<[u64; 3]>,
+    rng_seed: u64,
+    cuda_rng_state: [u64; 4],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RemdCheckpointPayload {
+    mode: String,
+    k_states: usize,
+    exchange_every: u64,
+    completed_rounds: u64,
+    state_of_replica: Vec<usize>,
+    replica_of_state: Vec<usize>,
+    attempts: Vec<Vec<u64>>,
+    accepts: Vec<Vec<u64>>,
+    tracker_phase: Vec<u8>,
+    tracker_round_trips: Vec<u64>,
+    exchange_rng_state: [u64; 4],
+    state_u_sum_bits: Vec<u64>,
+    state_u_cnt: Vec<u64>,
+    state_u_nk_bits: Vec<Vec<Vec<u64>>>,
+    replicas: Vec<ReplicaCkpt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RemdCheckpointEnvelope {
+    magic: String,
+    checksum_fnv64: u64,
+    payload_json: String,
+}
+
+fn write_remd_checkpoint(path: &Path, payload: &RemdCheckpointPayload) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("create ckpt dir: {e}"))?;
+    }
+    let payload_json =
+        serde_json::to_string(payload).map_err(|e| format!("serialize remd ckpt: {e}"))?;
+    let checksum = fnv1a_64(payload_json.as_bytes());
+    let env = RemdCheckpointEnvelope {
+        magic: REMD_CKPT_MAGIC.to_string(),
+        checksum_fnv64: checksum,
+        payload_json,
+    };
+    let body = serde_json::to_string_pretty(&env)
+        .map_err(|e| format!("serialize remd ckpt envelope: {e}"))?;
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&tmp_path, body)
+        .map_err(|e| format!("write temp ckpt '{}': {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path)
+        .map_err(|e| format!("atomic rename ckpt '{}': {e}", path.display()))?;
+    Ok(())
+}
+
+fn read_remd_checkpoint(path: &Path) -> Result<RemdCheckpointPayload, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("read remd ckpt '{}': {e}", path.display()))?;
+    let env: RemdCheckpointEnvelope = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse remd ckpt '{}': {e}", path.display()))?;
+    if env.magic != REMD_CKPT_MAGIC {
+        return Err(format!("remd ckpt magic mismatch: '{}'", env.magic));
+    }
+    let actual = fnv1a_64(env.payload_json.as_bytes());
+    if actual != env.checksum_fnv64 {
+        return Err(format!(
+            "remd ckpt checksum mismatch: expected 0x{:016x}, got 0x{:016x}",
+            env.checksum_fnv64, actual
+        ));
+    }
+    serde_json::from_str(&env.payload_json)
+        .map_err(|e| format!("decode remd ckpt payload: {e}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DemuxFormat {
+    Xtc,
+    Dmtj,
+    Both,
+}
+
+struct DemuxWriters {
+    rep_xtc: Vec<Option<XtcWriter>>,
+    rep_dmtj: Vec<Option<TrajWriter>>,
+    state_xtc: Vec<Option<XtcWriter>>,
+    state_dmtj: Vec<Option<TrajWriter>>,
+    index_csv: BufWriter<File>,
+}
+
+impl DemuxWriters {
+    fn create(dir: &Path, k_states: usize, fmt: DemuxFormat) -> Result<Self, String> {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("create demux dir '{}': {e}", dir.display()))?;
+        let want_xtc = matches!(fmt, DemuxFormat::Xtc | DemuxFormat::Both);
+        let want_dmtj = matches!(fmt, DemuxFormat::Dmtj | DemuxFormat::Both);
+        let mut rep_xtc = Vec::with_capacity(k_states);
+        let mut rep_dmtj = Vec::with_capacity(k_states);
+        let mut state_xtc = Vec::with_capacity(k_states);
+        let mut state_dmtj = Vec::with_capacity(k_states);
+        for k in 0..k_states {
+            rep_xtc.push(if want_xtc {
+                Some(XtcWriter::create(&dir.join(format!("replica_{k}.xtc")))?)
+            } else {
+                None
+            });
+            rep_dmtj.push(if want_dmtj {
+                Some(TrajWriter::create(&dir.join(format!("replica_{k}.dmtj")))?)
+            } else {
+                None
+            });
+            state_xtc.push(if want_xtc {
+                Some(XtcWriter::create(&dir.join(format!("state_{k}.xtc")))?)
+            } else {
+                None
+            });
+            state_dmtj.push(if want_dmtj {
+                Some(TrajWriter::create(&dir.join(format!("state_{k}.dmtj")))?)
+            } else {
+                None
+            });
+        }
+        let csv_file = File::create(dir.join("replica_index.csv"))
+            .map_err(|e| format!("create replica_index.csv: {e}"))?;
+        let mut index_csv = BufWriter::new(csv_file);
+        write!(index_csv, "round,step,time_ps").map_err(|e| e.to_string())?;
+        for r in 0..k_states {
+            write!(index_csv, ",rep_{r}_state").map_err(|e| e.to_string())?;
+        }
+        for s in 0..k_states {
+            write!(index_csv, ",state_{s}_rep").map_err(|e| e.to_string())?;
+        }
+        writeln!(index_csv).map_err(|e| e.to_string())?;
+        Ok(Self {
+            rep_xtc,
+            rep_dmtj,
+            state_xtc,
+            state_dmtj,
+            index_csv,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_round(
+        &mut self,
+        round_num: u64,
+        step: u64,
+        time_ps: f64,
+        pre_state_of_replica: &[usize],
+        pre_replica_of_state: &[usize],
+        frames: &[(Cell, Vec<Vec3>)],
+    ) -> Result<(), String> {
+        for (r, (cell, pos)) in frames.iter().enumerate() {
+            let s = pre_state_of_replica[r];
+            let frame = TrajFrame {
+                topology_version: 0,
+                step,
+                time_ps,
+                cell: *cell,
+                positions: pos.clone(),
+            };
+            if let Some(ref mut w) = self.rep_xtc[r] {
+                w.write_frame(&frame)?;
+            }
+            if let Some(ref mut w) = self.rep_dmtj[r] {
+                w.write_frame(&frame)?;
+            }
+            if let Some(ref mut w) = self.state_xtc[s] {
+                w.write_frame(&frame)?;
+            }
+            if let Some(ref mut w) = self.state_dmtj[s] {
+                w.write_frame(&frame)?;
+            }
+        }
+        write!(self.index_csv, "{round_num},{step},{time_ps:.6}").map_err(|e| e.to_string())?;
+        for &st in pre_state_of_replica {
+            write!(self.index_csv, ",{st}").map_err(|e| e.to_string())?;
+        }
+        for &rep in pre_replica_of_state {
+            write!(self.index_csv, ",{rep}").map_err(|e| e.to_string())?;
+        }
+        writeln!(self.index_csv).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        for w in self.rep_xtc.iter_mut().flatten() {
+            w.flush()?;
+        }
+        for w in self.rep_dmtj.iter_mut().flatten() {
+            w.flush()?;
+        }
+        for w in self.state_xtc.iter_mut().flatten() {
+            w.flush()?;
+        }
+        for w in self.state_dmtj.iter_mut().flatten() {
+            w.flush()?;
+        }
+        self.index_csv.flush().map_err(|e| e.to_string())
     }
 }
 
@@ -291,7 +510,12 @@ COMMON OPTIONS:
   --out-dir <dir>                      Output directory for u_nk.json, u_nk.csv, remd_summary.json
   --unk-out <file.json>                Explicit output path for MBAR-compatible u_nk.json
   --csv-out <file.csv>                 Explicit output path for u_nk.csv
-  --json-out <file.json>               Explicit output path for REMD summary JSON"
+  --json-out <file.json>               Explicit output path for REMD summary JSON
+  --threads <N>                        Worker threads for concurrent replica propagation (0=auto, 1=serial)
+  --checkpoint-out <file>              Write atomic checksummed REMD checkpoint for bit-exact resume
+  --checkpoint-in <file>               Resume REMD bit-for-bit from a previous checkpoint
+  --demux-out <dir>                    Export replica-continuous & state-continuous trajectories + replica_index.csv
+  --demux-format xtc|dmtj|both         Demux trajectory format (default: both)"
     );
 }
 
@@ -349,6 +573,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut unk_out: Option<PathBuf> = None;
     let mut csv_out: Option<PathBuf> = None;
     let mut json_out: Option<PathBuf> = None;
+    let mut threads_opt: usize = 0;
+    let mut checkpoint_out: Option<PathBuf> = None;
+    let mut checkpoint_in: Option<PathBuf> = None;
+    let mut demux_out: Option<PathBuf> = None;
+    let mut demux_format = DemuxFormat::Both;
 
     let mut i = 0usize;
     let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
@@ -461,6 +690,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--unk-out" => unk_out = Some(PathBuf::from(next_val(&mut i, "--unk-out")?)),
             "--csv-out" => csv_out = Some(PathBuf::from(next_val(&mut i, "--csv-out")?)),
             "--json-out" => json_out = Some(PathBuf::from(next_val(&mut i, "--json-out")?)),
+            "--threads" => {
+                threads_opt = next_val(&mut i, "--threads")?
+                    .parse()
+                    .map_err(|_| "bad --threads")?;
+            }
+            "--checkpoint-out" => {
+                checkpoint_out = Some(PathBuf::from(next_val(&mut i, "--checkpoint-out")?))
+            }
+            "--checkpoint-in" => {
+                checkpoint_in = Some(PathBuf::from(next_val(&mut i, "--checkpoint-in")?))
+            }
+            "--demux-out" => demux_out = Some(PathBuf::from(next_val(&mut i, "--demux-out")?)),
+            "--demux-format" => {
+                let f = next_val(&mut i, "--demux-format")?;
+                demux_format = match f.as_str() {
+                    "xtc" => DemuxFormat::Xtc,
+                    "dmtj" => DemuxFormat::Dmtj,
+                    "both" => DemuxFormat::Both,
+                    _ => return Err(format!("unknown --demux-format '{f}' (expected xtc|dmtj|both)")),
+                };
+            }
             other => return Err(format!("unknown flag for `dynamol remd`: {other}")),
         }
         i += 1;
@@ -689,98 +939,358 @@ pub fn run(args: &[String]) -> Result<(), String> {
         });
     }
 
-    // State <-> Replica bijections
-    let mut state_of_replica: Vec<usize> = (0..k_states).collect();
-    let mut replica_of_state: Vec<usize> = (0..k_states).collect();
+    let n_threads = if threads_opt == 0 {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .min(k_states)
+            .max(1)
+    } else {
+        threads_opt.min(k_states).max(1)
+    };
 
-    let mut attempts = vec![vec![0u64; k_states]; k_states];
-    let mut accepts = vec![vec![0u64; k_states]; k_states];
-    let mut tracker = RoundTripTracker::new(k_states);
-    let mut exchange_rng = RngState::from_seed(seed ^ 0x5245_4D44_1120_0001);
+    // Load optional checkpoint for bit-exact resume
+    let loaded_ckpt: Option<RemdCheckpointPayload> = if let Some(ref cp) = checkpoint_in {
+        let ckpt = read_remd_checkpoint(cp)?;
+        if ckpt.mode != mode.as_str() {
+            return Err(format!(
+                "remd checkpoint mode mismatch: ckpt='{}', CLI='{}'",
+                ckpt.mode,
+                mode.as_str()
+            ));
+        }
+        if ckpt.k_states != k_states {
+            return Err(format!(
+                "remd checkpoint k_states mismatch: ckpt={}, CLI={k_states}",
+                ckpt.k_states
+            ));
+        }
+        if ckpt.exchange_every != exchange_every {
+            return Err(format!(
+                "remd checkpoint exchange_every mismatch: ckpt={}, CLI={exchange_every}",
+                ckpt.exchange_every
+            ));
+        }
+        if ckpt.replicas.len() != k_states {
+            return Err("remd checkpoint replica count mismatch".into());
+        }
+        if ckpt.state_of_replica.len() != k_states
+            || ckpt.replica_of_state.len() != k_states
+            || ckpt.state_of_replica.iter().any(|&s| s >= k_states)
+            || ckpt.replica_of_state.iter().any(|&r| r >= k_states)
+        {
+            return Err("remd checkpoint state/replica bijection out of bounds".into());
+        }
+        let n_atoms_expected = pos0.len();
+        if ckpt
+            .replicas
+            .iter()
+            .any(|rc| rc.pos_bits.len() != n_atoms_expected || rc.vel_bits.len() != n_atoms_expected)
+        {
+            return Err(format!(
+                "remd checkpoint atom count mismatch (expected {n_atoms_expected})"
+            ));
+        }
+        Some(ckpt)
+    } else {
+        None
+    };
+
+    // State <-> Replica bijections & statistics (restored from checkpoint when resuming)
+    let start_round: u64 = loaded_ckpt.as_ref().map_or(0, |c| c.completed_rounds);
+    let mut state_of_replica: Vec<usize> = loaded_ckpt
+        .as_ref()
+        .map_or_else(|| (0..k_states).collect(), |c| c.state_of_replica.clone());
+    let mut replica_of_state: Vec<usize> = loaded_ckpt
+        .as_ref()
+        .map_or_else(|| (0..k_states).collect(), |c| c.replica_of_state.clone());
+
+    let mut attempts = loaded_ckpt
+        .as_ref()
+        .map_or_else(|| vec![vec![0u64; k_states]; k_states], |c| c.attempts.clone());
+    let mut accepts = loaded_ckpt
+        .as_ref()
+        .map_or_else(|| vec![vec![0u64; k_states]; k_states], |c| c.accepts.clone());
+    let mut tracker = if let Some(ref c) = loaded_ckpt {
+        RoundTripTracker {
+            k_states,
+            phase: c.tracker_phase.clone(),
+            round_trips: c.tracker_round_trips.clone(),
+        }
+    } else {
+        RoundTripTracker::new(k_states)
+    };
+    let mut exchange_rng = if let Some(ref c) = loaded_ckpt {
+        RngState {
+            s: c.exchange_rng_state,
+        }
+    } else {
+        RngState::from_seed(seed ^ 0x5245_4D44_1120_0001)
+    };
 
     // Per-state energy accumulators & HREX u_nk sample buffers (ordered by originating state)
-    let mut state_u_sum = vec![0.0f64; k_states];
-    let mut state_u_cnt = vec![0u64; k_states];
-    let mut state_u_nk_samples: Vec<Vec<Vec<f64>>> = vec![Vec::new(); k_states];
+    let mut state_u_sum: Vec<f64> = loaded_ckpt.as_ref().map_or_else(
+        || vec![0.0f64; k_states],
+        |c| c.state_u_sum_bits.iter().map(|&b| f64::from_bits(b)).collect(),
+    );
+    let mut state_u_cnt: Vec<u64> = loaded_ckpt
+        .as_ref()
+        .map_or_else(|| vec![0u64; k_states], |c| c.state_u_cnt.clone());
+    let mut state_u_nk_samples: Vec<Vec<Vec<f64>>> = loaded_ckpt.as_ref().map_or_else(
+        || vec![Vec::new(); k_states],
+        |c| {
+            c.state_u_nk_bits
+                .iter()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.iter().map(|&b| f64::from_bits(b)).collect())
+                        .collect()
+                })
+                .collect()
+        },
+    );
 
+    let mut demux_writers = if let Some(ref ddir) = demux_out {
+        Some(DemuxWriters::create(ddir, k_states, demux_format)?)
+    } else {
+        None
+    };
+
+    let mut final_replica_ckpts: Vec<ReplicaCkpt> = Vec::with_capacity(k_states);
     let t0_wall = Instant::now();
 
     match device {
         DeviceKind::Cpu => {
             let mut replicas: Vec<CpuReplica> = (0..k_states)
                 .map(|r| {
-                    let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
-                    let mut init_rng = RngState::from_seed(r_seed ^ 0xA5A5_5A5A);
-                    let vel = if has_vel {
-                        let scale = (temps[r] / temps[0]).sqrt();
-                        vel0.iter()
-                            .map(|v| [v[0] * scale, v[1] * scale, v[2] * scale])
-                            .collect()
+                    if let Some(ref ck) = loaded_ckpt {
+                        let rc = &ck.replicas[r];
+                        let cell = Cell {
+                            diagonal: [
+                                f64::from_bits(rc.cell_bits[0]),
+                                f64::from_bits(rc.cell_bits[1]),
+                                f64::from_bits(rc.cell_bits[2]),
+                            ],
+                            tilt: [
+                                f64::from_bits(rc.cell_bits[3]),
+                                f64::from_bits(rc.cell_bits[4]),
+                                f64::from_bits(rc.cell_bits[5]),
+                            ],
+                        };
+                        let positions = rc
+                            .pos_bits
+                            .iter()
+                            .map(|b| [f64::from_bits(b[0]), f64::from_bits(b[1]), f64::from_bits(b[2])])
+                            .collect();
+                        let velocities = rc
+                            .vel_bits
+                            .iter()
+                            .map(|b| [f64::from_bits(b[0]), f64::from_bits(b[1]), f64::from_bits(b[2])])
+                            .collect();
+                        CpuReplica {
+                            cell,
+                            positions,
+                            velocities,
+                            rng_seed: rc.rng_seed,
+                        }
                     } else {
-                        generate_mb_velocities(&base_topo.masses, temps[r], &mut init_rng)
-                    };
-                    CpuReplica {
-                        cell: cell0,
-                        positions: pos0.clone(),
-                        velocities: vel,
-                        rng_seed: r_seed,
+                        let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
+                        let mut init_rng = RngState::from_seed(r_seed ^ 0xA5A5_5A5A);
+                        let vel = if has_vel {
+                            let scale = (temps[r] / temps[0]).sqrt();
+                            vel0.iter()
+                                .map(|v| [v[0] * scale, v[1] * scale, v[2] * scale])
+                                .collect()
+                        } else {
+                            generate_mb_velocities(&base_topo.masses, temps[r], &mut init_rng)
+                        };
+                        CpuReplica {
+                            cell: cell0,
+                            positions: pos0.clone(),
+                            velocities: vel,
+                            rng_seed: r_seed,
+                        }
                     }
                 })
                 .collect();
 
-            for round in 0..n_rounds {
+            for round in start_round..(start_round + n_rounds) {
                 // 1. Propagate every replica for `exchange_every` steps under its current state
                 let mut cur_u = vec![0.0f64; k_states]; // indexed by replica
+                if n_threads <= 1 || k_states <= 1 {
+                    for r in 0..k_states {
+                        let s = state_of_replica[r];
+                        let mut cfg = state_cfgs[s].clone();
+                        cfg.rng_seed = replicas[r].rng_seed.wrapping_add(round * 104_729 + 17);
+                        let summary = run_md(
+                            replicas[r].cell,
+                            replicas[r].positions.clone(),
+                            replicas[r].velocities.clone(),
+                            &state_topos[s],
+                            &cfg,
+                            None,
+                            None,
+                            None,
+                        )?;
+                        replicas[r].cell = summary.final_cell;
+                        replicas[r].positions = summary.final_positions;
+                        replicas[r].velocities = summary.final_velocities;
+                        replicas[r].rng_seed = cfg.rng_seed;
+                        cur_u[r] = eval_cpu_total_potential(
+                            replicas[r].cell,
+                            &replicas[r].positions,
+                            &state_topos[s],
+                            &state_cfgs[s],
+                        )?;
+                    }
+                } else {
+                    let chunk_size = k_states.div_ceil(n_threads);
+                    let state_of_rep_ref = &state_of_replica;
+                    let topos_ref = &state_topos;
+                    let cfgs_ref = &state_cfgs;
+                    let mut thread_errs: Vec<Option<String>> = vec![None; k_states.div_ceil(chunk_size)];
+                    std::thread::scope(|scope| {
+                        for (c_idx, ((rep_chunk, u_chunk), err_slot)) in replicas
+                            .chunks_mut(chunk_size)
+                            .zip(cur_u.chunks_mut(chunk_size))
+                            .zip(thread_errs.iter_mut())
+                            .enumerate()
+                        {
+                            let base_r = c_idx * chunk_size;
+                            scope.spawn(move || {
+                                for (loc, rep) in rep_chunk.iter_mut().enumerate() {
+                                    let r = base_r + loc;
+                                    let s = state_of_rep_ref[r];
+                                    let mut cfg = cfgs_ref[s].clone();
+                                    cfg.rng_seed = rep.rng_seed.wrapping_add(round * 104_729 + 17);
+                                    match run_md(
+                                        rep.cell,
+                                        rep.positions.clone(),
+                                        rep.velocities.clone(),
+                                        &topos_ref[s],
+                                        &cfg,
+                                        None,
+                                        None,
+                                        None,
+                                    ) {
+                                        Ok(summary) => {
+                                            rep.cell = summary.final_cell;
+                                            rep.positions = summary.final_positions;
+                                            rep.velocities = summary.final_velocities;
+                                            rep.rng_seed = cfg.rng_seed;
+                                            match eval_cpu_total_potential(
+                                                rep.cell,
+                                                &rep.positions,
+                                                &topos_ref[s],
+                                                &cfgs_ref[s],
+                                            ) {
+                                                Ok(u) => u_chunk[loc] = u,
+                                                Err(e) => {
+                                                    *err_slot = Some(e);
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            *err_slot = Some(e);
+                                            return;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    if let Some(e) = thread_errs.into_iter().flatten().next() {
+                        return Err(e);
+                    }
+                }
                 for r in 0..k_states {
                     let s = state_of_replica[r];
-                    let mut cfg = state_cfgs[s].clone();
-                    cfg.rng_seed = replicas[r].rng_seed.wrapping_add(round * 104_729 + 17);
-                    let summary = run_md(
-                        replicas[r].cell,
-                        replicas[r].positions.clone(),
-                        replicas[r].velocities.clone(),
-                        &state_topos[s],
-                        &cfg,
-                        None,
-                        None,
-                        None,
-                    )?;
-                    replicas[r].cell = summary.final_cell;
-                    replicas[r].positions = summary.final_positions;
-                    replicas[r].velocities = summary.final_velocities;
-                    replicas[r].rng_seed = cfg.rng_seed;
-                    cur_u[r] = eval_cpu_total_potential(
-                        replicas[r].cell,
-                        &replicas[r].positions,
-                        &state_topos[s],
-                        &state_cfgs[s],
-                    )?;
                     state_u_sum[s] += cur_u[r];
                     state_u_cnt[s] += 1;
                 }
 
                 // 2. For HREX, record full K-column reduced potential row u_nk for every state
+                //    and cache raw U_k(x_s) so step 3 reuses them without redundant force evaluations.
+                let mut round_u_mat: Vec<Vec<f64>> = Vec::new();
                 if mode == RemdMode::Hrex {
                     let beta = 1.0 / (KB * temps[0]);
-                    for s in 0..k_states {
-                        let r = replica_of_state[s];
-                        let mut row = Vec::with_capacity(k_states);
-                        for k in 0..k_states {
-                            let u_k = if k == s {
-                                cur_u[r]
-                            } else {
-                                eval_cpu_total_potential(
-                                    replicas[r].cell,
-                                    &replicas[r].positions,
-                                    &state_topos[k],
-                                    &state_cfgs[k],
-                                )?
-                            };
-                            row.push(beta * u_k);
+                    round_u_mat.resize_with(k_states, || vec![0.0; k_states]);
+                    if n_threads <= 1 || k_states <= 1 {
+                        for s in 0..k_states {
+                            let r = replica_of_state[s];
+                            let mut row = Vec::with_capacity(k_states);
+                            for k in 0..k_states {
+                                let u_k = if k == s {
+                                    cur_u[r]
+                                } else {
+                                    eval_cpu_total_potential(
+                                        replicas[r].cell,
+                                        &replicas[r].positions,
+                                        &state_topos[k],
+                                        &state_cfgs[k],
+                                    )?
+                                };
+                                round_u_mat[s][k] = u_k;
+                                row.push(beta * u_k);
+                            }
+                            state_u_nk_samples[s].push(row);
                         }
-                        state_u_nk_samples[s].push(row);
+                    } else {
+                        let chunk_size = k_states.div_ceil(n_threads);
+                        let rep_of_state_ref = &replica_of_state;
+                        let reps_ref = &replicas;
+                        let cur_u_ref = &cur_u;
+                        let topos_ref = &state_topos;
+                        let cfgs_ref = &state_cfgs;
+                        let mut thread_errs: Vec<Option<String>> =
+                            vec![None; k_states.div_ceil(chunk_size)];
+                        std::thread::scope(|scope| {
+                            for (c_idx, (u_rows_chunk, err_slot)) in round_u_mat
+                                .chunks_mut(chunk_size)
+                                .zip(thread_errs.iter_mut())
+                                .enumerate()
+                            {
+                                let base_s = c_idx * chunk_size;
+                                scope.spawn(move || {
+                                    for (loc, u_row) in u_rows_chunk.iter_mut().enumerate() {
+                                        let s = base_s + loc;
+                                        let r = rep_of_state_ref[s];
+                                        for k in 0..k_states {
+                                            let u_k = if k == s {
+                                                cur_u_ref[r]
+                                            } else {
+                                                match eval_cpu_total_potential(
+                                                    reps_ref[r].cell,
+                                                    &reps_ref[r].positions,
+                                                    &topos_ref[k],
+                                                    &cfgs_ref[k],
+                                                ) {
+                                                    Ok(v) => v,
+                                                    Err(e) => {
+                                                        *err_slot = Some(e);
+                                                        return;
+                                                    }
+                                                }
+                                            };
+                                            u_row[k] = u_k;
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        if let Some(e) = thread_errs.into_iter().flatten().next() {
+                            return Err(e);
+                        }
+                        for s in 0..k_states {
+                            let row: Vec<f64> = round_u_mat[s].iter().map(|&u| beta * u).collect();
+                            state_u_nk_samples[s].push(row);
+                        }
                     }
                 }
+
+                let pre_state_of_replica = state_of_replica.clone();
+                let pre_replica_of_state = replica_of_state.clone();
 
                 // 3. Odd/even alternating adjacent-pair Metropolis swaps
                 let parity = (round as usize) % 2;
@@ -796,23 +1306,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         RemdMode::Tremd => {
                             metropolis_tremd_delta(temps[st_i], temps[st_j], cur_u[rep_a], cur_u[rep_b])
                         }
-                        RemdMode::Hrex => {
-                            let u_i_a = cur_u[rep_a];
-                            let u_j_b = cur_u[rep_b];
-                            let u_j_a = eval_cpu_total_potential(
-                                replicas[rep_a].cell,
-                                &replicas[rep_a].positions,
-                                &state_topos[st_j],
-                                &state_cfgs[st_j],
-                            )?;
-                            let u_i_b = eval_cpu_total_potential(
-                                replicas[rep_b].cell,
-                                &replicas[rep_b].positions,
-                                &state_topos[st_i],
-                                &state_cfgs[st_i],
-                            )?;
-                            metropolis_hrex_delta(temps[0], u_i_a, u_j_a, u_i_b, u_j_b)
-                        }
+                        RemdMode::Hrex => metropolis_hrex_delta(
+                            temps[0],
+                            round_u_mat[st_i][st_i],
+                            round_u_mat[st_i][st_j],
+                            round_u_mat[st_j][st_i],
+                            round_u_mat[st_j][st_j],
+                        ),
                     };
 
                     let accept = delta <= 0.0 || exchange_rng.uniform_open0() < (-delta).exp();
@@ -841,6 +1341,50 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     st_i += 2;
                 }
                 tracker.update(&state_of_replica);
+
+                if let Some(ref mut dw) = demux_writers {
+                    let frames: Vec<(Cell, Vec<Vec3>)> = replicas
+                        .iter()
+                        .map(|rep| (rep.cell, rep.positions.clone()))
+                        .collect();
+                    let step_now = (round + 1) * exchange_every;
+                    let time_now = (step_now as f64) * p.dt_ps;
+                    dw.write_round(
+                        round + 1,
+                        step_now,
+                        time_now,
+                        &pre_state_of_replica,
+                        &pre_replica_of_state,
+                        &frames,
+                    )?;
+                }
+            }
+
+            if checkpoint_out.is_some() {
+                for rep in &replicas {
+                    final_replica_ckpts.push(ReplicaCkpt {
+                        cell_bits: [
+                            rep.cell.diagonal[0].to_bits(),
+                            rep.cell.diagonal[1].to_bits(),
+                            rep.cell.diagonal[2].to_bits(),
+                            rep.cell.tilt[0].to_bits(),
+                            rep.cell.tilt[1].to_bits(),
+                            rep.cell.tilt[2].to_bits(),
+                        ],
+                        pos_bits: rep
+                            .positions
+                            .iter()
+                            .map(|p| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+                            .collect(),
+                        vel_bits: rep
+                            .velocities
+                            .iter()
+                            .map(|v| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()])
+                            .collect(),
+                        rng_seed: rep.rng_seed,
+                        cuda_rng_state: [0; 4],
+                    });
+                }
             }
         }
         DeviceKind::Cuda => {
@@ -860,80 +1404,215 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 };
                 let mut replicas: Vec<CudaReplica> = (0..k_states)
                     .map(|r| {
-                        let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
-                        let mut init_rng = RngState::from_seed(r_seed ^ 0xA5A5_5A5A);
-                        let vel = if has_vel {
-                            let scale = (temps[r] / temps[0]).sqrt();
-                            vel0.iter()
-                                .map(|v| [v[0] * scale, v[1] * scale, v[2] * scale])
-                                .collect()
+                        let s_init = state_of_replica[r];
+                        if let Some(ref ck) = loaded_ckpt {
+                            let rc = &ck.replicas[r];
+                            let cell = Cell {
+                                diagonal: [
+                                    f64::from_bits(rc.cell_bits[0]),
+                                    f64::from_bits(rc.cell_bits[1]),
+                                    f64::from_bits(rc.cell_bits[2]),
+                                ],
+                                tilt: [
+                                    f64::from_bits(rc.cell_bits[3]),
+                                    f64::from_bits(rc.cell_bits[4]),
+                                    f64::from_bits(rc.cell_bits[5]),
+                                ],
+                            };
+                            let positions: Vec<Vec3> = rc
+                                .pos_bits
+                                .iter()
+                                .map(|b| [f64::from_bits(b[0]), f64::from_bits(b[1]), f64::from_bits(b[2])])
+                                .collect();
+                            let velocities: Vec<Vec3> = rc
+                                .vel_bits
+                                .iter()
+                                .map(|b| [f64::from_bits(b[0]), f64::from_bits(b[1]), f64::from_bits(b[2])])
+                                .collect();
+                            let eng = build_resident_gpu_engine(
+                                cell,
+                                &positions,
+                                &velocities,
+                                &state_topos[s_init],
+                                &state_cfgs[s_init],
+                                false,
+                                p.nstlist,
+                            )?;
+                            Ok(CudaReplica {
+                                eng,
+                                cell,
+                                rng: RngState {
+                                    s: rc.cuda_rng_state,
+                                },
+                            })
                         } else {
-                            generate_mb_velocities(&base_topo.masses, temps[r], &mut init_rng)
-                        };
-                        let eng = build_resident_gpu_engine(
-                            cell0,
-                            &pos0,
-                            &vel,
-                            &state_topos[r],
-                            &state_cfgs[r],
-                            false,
-                            p.nstlist,
-                        )?;
-                        Ok(CudaReplica {
-                            eng,
-                            cell: cell0,
-                            rng: RngState::from_seed(r_seed),
-                        })
+                            let r_seed = seed.wrapping_add((r as u64 + 1) * 7919);
+                            let mut init_rng = RngState::from_seed(r_seed ^ 0xA5A5_5A5A);
+                            let vel = if has_vel {
+                                let scale = (temps[r] / temps[0]).sqrt();
+                                vel0.iter()
+                                    .map(|v| [v[0] * scale, v[1] * scale, v[2] * scale])
+                                    .collect()
+                            } else {
+                                generate_mb_velocities(&base_topo.masses, temps[r], &mut init_rng)
+                            };
+                            let eng = build_resident_gpu_engine(
+                                cell0,
+                                &pos0,
+                                &vel,
+                                &state_topos[s_init],
+                                &state_cfgs[s_init],
+                                false,
+                                p.nstlist,
+                            )?;
+                            Ok(CudaReplica {
+                                eng,
+                                cell: cell0,
+                                rng: RngState::from_seed(r_seed),
+                            })
+                        }
                     })
                     .collect::<Result<Vec<_>, String>>()?;
 
-                for round in 0..n_rounds {
+                for round in start_round..(start_round + n_rounds) {
                     let mut cur_u = vec![0.0f64; k_states];
+                    if n_threads <= 1 || k_states <= 1 {
+                        for r in 0..k_states {
+                            let s = state_of_replica[r];
+                            let t_ref = temps[s];
+                            for _ in 0..exchange_every {
+                                let (es, _) = replicas[r].eng.eval_and_step(
+                                    true,
+                                    p.dt_ps,
+                                    1.0,
+                                    1.0,
+                                    1.0,
+                                )?;
+                                let ke_last = es.kinetic_kj;
+                                if ke_last > 0.0 && p.tau_t_ps > 0.0 {
+                                    let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
+                                    let c = (-p.dt_ps / p.tau_t_ps).exp();
+                                    let r1 = replicas[r].rng.normal();
+                                    let s_nm1 = if ndof > 1 {
+                                        2.0 * replicas[r].rng.gamma(0.5 * ((ndof - 1) as f64))
+                                    } else {
+                                        0.0
+                                    };
+                                    let ke_new = ke_last
+                                        + (1.0 - c)
+                                            * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1) - ke_last)
+                                        + 2.0
+                                            * (ke_last * k_ref / (ndof as f64) * (1.0 - c) * c).sqrt()
+                                            * r1;
+                                    let alpha = (ke_new.max(1e-12) / ke_last).sqrt();
+                                    replicas[r].eng.apply_thermo_baro(alpha, 1.0, 1.0, false)?;
+                                }
+                            }
+                            let cell_r = replicas[r].cell;
+                            cur_u[r] = eval_cuda_total_potential(
+                                &mut replicas[r].eng,
+                                &state_topos[s],
+                                &state_cfgs[s],
+                                p.dt_ps,
+                                cell_r,
+                            )?;
+                        }
+                    } else {
+                        // Concurrent multi-stream GPU propagation across independent ResidentGpuEngines
+                        let chunk_size = k_states.div_ceil(n_threads);
+                        let state_of_rep_ref = &state_of_replica;
+                        let temps_ref = &temps;
+                        let topos_ref = &state_topos;
+                        let cfgs_ref = &state_cfgs;
+                        let dt_ps = p.dt_ps;
+                        let tau_t_ps = p.tau_t_ps;
+                        let mut thread_errs: Vec<Option<String>> =
+                            vec![None; k_states.div_ceil(chunk_size)];
+                        std::thread::scope(|scope| {
+                            for (c_idx, ((rep_chunk, u_chunk), err_slot)) in replicas
+                                .chunks_mut(chunk_size)
+                                .zip(cur_u.chunks_mut(chunk_size))
+                                .zip(thread_errs.iter_mut())
+                                .enumerate()
+                            {
+                                let base_r = c_idx * chunk_size;
+                                scope.spawn(move || {
+                                    for (loc, rep) in rep_chunk.iter_mut().enumerate() {
+                                        let r = base_r + loc;
+                                        let s = state_of_rep_ref[r];
+                                        let t_ref = temps_ref[s];
+                                        for _ in 0..exchange_every {
+                                            let (es, _) = match rep.eng.eval_and_step(
+                                                true, dt_ps, 1.0, 1.0, 1.0,
+                                            ) {
+                                                Ok(v) => v,
+                                                Err(e) => {
+                                                    *err_slot = Some(e);
+                                                    return;
+                                                }
+                                            };
+                                            let ke_last = es.kinetic_kj;
+                                            if ke_last > 0.0 && tau_t_ps > 0.0 {
+                                                let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
+                                                let c = (-dt_ps / tau_t_ps).exp();
+                                                let r1 = rep.rng.normal();
+                                                let s_nm1 = if ndof > 1 {
+                                                    2.0 * rep.rng.gamma(0.5 * ((ndof - 1) as f64))
+                                                } else {
+                                                    0.0
+                                                };
+                                                let ke_new = ke_last
+                                                    + (1.0 - c)
+                                                        * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1)
+                                                            - ke_last)
+                                                    + 2.0
+                                                        * (ke_last * k_ref / (ndof as f64)
+                                                            * (1.0 - c)
+                                                            * c)
+                                                            .sqrt()
+                                                        * r1;
+                                                let alpha = (ke_new.max(1e-12) / ke_last).sqrt();
+                                                if let Err(e) =
+                                                    rep.eng.apply_thermo_baro(alpha, 1.0, 1.0, false)
+                                                {
+                                                    *err_slot = Some(e);
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        let cell_r = rep.cell;
+                                        match eval_cuda_total_potential(
+                                            &mut rep.eng,
+                                            &topos_ref[s],
+                                            &cfgs_ref[s],
+                                            dt_ps,
+                                            cell_r,
+                                        ) {
+                                            Ok(u) => u_chunk[loc] = u,
+                                            Err(e) => {
+                                                *err_slot = Some(e);
+                                                return;
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        if let Some(e) = thread_errs.into_iter().flatten().next() {
+                            return Err(e);
+                        }
+                    }
                     for r in 0..k_states {
                         let s = state_of_replica[r];
-                        let t_ref = temps[s];
-                        for _ in 0..exchange_every {
-                            let (es, _) = replicas[r].eng.eval_and_step(
-                                true,
-                                p.dt_ps,
-                                1.0,
-                                1.0,
-                                1.0,
-                            )?;
-                            let ke_last = es.kinetic_kj;
-                            if ke_last > 0.0 && p.tau_t_ps > 0.0 {
-                                let k_ref = 0.5 * (ndof as f64) * KB * t_ref;
-                                let c = (-p.dt_ps / p.tau_t_ps).exp();
-                                let r1 = replicas[r].rng.normal();
-                                let s_nm1 = if ndof > 1 {
-                                    2.0 * replicas[r].rng.gamma(0.5 * ((ndof - 1) as f64))
-                                } else {
-                                    0.0
-                                };
-                                let ke_new = ke_last
-                                    + (1.0 - c)
-                                        * ((k_ref / (ndof as f64)) * (s_nm1 + r1 * r1) - ke_last)
-                                    + 2.0
-                                        * (ke_last * k_ref / (ndof as f64) * (1.0 - c) * c).sqrt()
-                                        * r1;
-                                let alpha = (ke_new.max(1e-12) / ke_last).sqrt();
-                                replicas[r].eng.apply_thermo_baro(alpha, 1.0, 1.0, false)?;
-                            }
-                        }
-                        let cell_r = replicas[r].cell;
-                        cur_u[r] = eval_cuda_total_potential(
-                            &mut replicas[r].eng,
-                            &state_topos[s],
-                            &state_cfgs[s],
-                            p.dt_ps,
-                            cell_r,
-                        )?;
                         state_u_sum[s] += cur_u[r];
                         state_u_cnt[s] += 1;
                     }
 
+                    let mut round_u_mat: Vec<Vec<f64>> = Vec::new();
+                    let mut last_cuda_state: Vec<usize> = state_of_replica.clone();
                     if mode == RemdMode::Hrex {
                         let beta = 1.0 / (KB * temps[0]);
+                        round_u_mat.resize_with(k_states, || vec![0.0; k_states]);
                         for s in 0..k_states {
                             let r = replica_of_state[s];
                             let mut row = Vec::with_capacity(k_states);
@@ -953,6 +1632,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                         alc.sc_coul,
                                         alc.couple_intramol,
                                     )?;
+                                    last_cuda_state[r] = k;
                                     let cell_r = replicas[r].cell;
                                     eval_cuda_total_potential(
                                         &mut replicas[r].eng,
@@ -962,24 +1642,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                         cell_r,
                                     )?
                                 };
+                                round_u_mat[s][k] = u_k;
                                 row.push(beta * u_k);
                             }
-                            // Restore replica r to its current state s
-                            let alc_s = state_topos[s].alchemical.as_ref().unwrap();
-                            replicas[r].eng.set_alchemical(
-                                &alc_s.perturbed_atoms,
-                                &base_topo.charges,
-                                alc_s.lambda_vdw,
-                                alc_s.lambda_coul,
-                                alc_s.sc_alpha,
-                                alc_s.sc_power,
-                                alc_s.sc_sigma,
-                                alc_s.sc_coul,
-                                alc_s.couple_intramol,
-                            )?;
                             state_u_nk_samples[s].push(row);
                         }
                     }
+
+                    let pre_state_of_replica = state_of_replica.clone();
+                let pre_replica_of_state = replica_of_state.clone();
 
                     let parity = (round as usize) % 2;
                     let mut st_i = parity;
@@ -997,51 +1668,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 cur_u[rep_a],
                                 cur_u[rep_b],
                             ),
-                            RemdMode::Hrex => {
-                                let u_i_a = cur_u[rep_a];
-                                let u_j_b = cur_u[rep_b];
-                                let alc_j = state_topos[st_j].alchemical.as_ref().unwrap();
-                                replicas[rep_a].eng.set_alchemical(
-                                    &alc_j.perturbed_atoms,
-                                    &base_topo.charges,
-                                    alc_j.lambda_vdw,
-                                    alc_j.lambda_coul,
-                                    alc_j.sc_alpha,
-                                    alc_j.sc_power,
-                                    alc_j.sc_sigma,
-                                    alc_j.sc_coul,
-                                    alc_j.couple_intramol,
-                                )?;
-                                let cell_a = replicas[rep_a].cell;
-                                let u_j_a = eval_cuda_total_potential(
-                                    &mut replicas[rep_a].eng,
-                                    &state_topos[st_j],
-                                    &state_cfgs[st_j],
-                                    p.dt_ps,
-                                    cell_a,
-                                )?;
-                                let alc_i = state_topos[st_i].alchemical.as_ref().unwrap();
-                                replicas[rep_b].eng.set_alchemical(
-                                    &alc_i.perturbed_atoms,
-                                    &base_topo.charges,
-                                    alc_i.lambda_vdw,
-                                    alc_i.lambda_coul,
-                                    alc_i.sc_alpha,
-                                    alc_i.sc_power,
-                                    alc_i.sc_sigma,
-                                    alc_i.sc_coul,
-                                    alc_i.couple_intramol,
-                                )?;
-                                let cell_b = replicas[rep_b].cell;
-                                let u_i_b = eval_cuda_total_potential(
-                                    &mut replicas[rep_b].eng,
-                                    &state_topos[st_i],
-                                    &state_cfgs[st_i],
-                                    p.dt_ps,
-                                    cell_b,
-                                )?;
-                                metropolis_hrex_delta(temps[0], u_i_a, u_j_a, u_i_b, u_j_b)
-                            }
+                            RemdMode::Hrex => metropolis_hrex_delta(
+                                temps[0],
+                                round_u_mat[st_i][st_i],
+                                round_u_mat[st_i][st_j],
+                                round_u_mat[st_j][st_i],
+                                round_u_mat[st_j][st_j],
+                            ),
                         };
 
                         let accept = delta <= 0.0 || exchange_rng.uniform_open0() < (-delta).exp();
@@ -1058,40 +1691,111 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 replicas[rep_a].eng.apply_thermo_baro(s_a, 1.0, 1.0, false)?;
                                 replicas[rep_b].eng.apply_thermo_baro(s_b, 1.0, 1.0, false)?;
                             }
-                            // For HREX, rep_a already has alc_j and rep_b already has alc_i!
-                        } else if mode == RemdMode::Hrex {
-                            // Restore original states on rejection
-                            let alc_i = state_topos[st_i].alchemical.as_ref().unwrap();
-                            replicas[rep_a].eng.set_alchemical(
-                                &alc_i.perturbed_atoms,
-                                &base_topo.charges,
-                                alc_i.lambda_vdw,
-                                alc_i.lambda_coul,
-                                alc_i.sc_alpha,
-                                alc_i.sc_power,
-                                alc_i.sc_sigma,
-                                alc_i.sc_coul,
-                                alc_i.couple_intramol,
-                            )?;
-                            let alc_j = state_topos[st_j].alchemical.as_ref().unwrap();
-                            replicas[rep_b].eng.set_alchemical(
-                                &alc_j.perturbed_atoms,
-                                &base_topo.charges,
-                                alc_j.lambda_vdw,
-                                alc_j.lambda_coul,
-                                alc_j.sc_alpha,
-                                alc_j.sc_power,
-                                alc_j.sc_sigma,
-                                alc_j.sc_coul,
-                                alc_j.couple_intramol,
-                            )?;
                         }
                         st_i += 2;
                     }
+                    // Synchronize each GPU replica to its post-exchange alchemical state once
+                    if mode == RemdMode::Hrex {
+                        for r in 0..k_states {
+                            let target_s = state_of_replica[r];
+                            if last_cuda_state[r] != target_s {
+                                let alc = state_topos[target_s].alchemical.as_ref().unwrap();
+                                replicas[r].eng.set_alchemical(
+                                    &alc.perturbed_atoms,
+                                    &base_topo.charges,
+                                    alc.lambda_vdw,
+                                    alc.lambda_coul,
+                                    alc.sc_alpha,
+                                    alc.sc_power,
+                                    alc.sc_sigma,
+                                    alc.sc_coul,
+                                    alc.couple_intramol,
+                                )?;
+                            }
+                        }
+                    }
                     tracker.update(&state_of_replica);
+
+                    if let Some(ref mut dw) = demux_writers {
+                        let mut frames = Vec::with_capacity(k_states);
+                        for rep in &replicas {
+                            let (pos, _, cell_r) = rep.eng.get_state()?;
+                            frames.push((cell_r, pos));
+                        }
+                        let step_now = (round + 1) * exchange_every;
+                        let time_now = (step_now as f64) * p.dt_ps;
+                        dw.write_round(
+                            round + 1,
+                            step_now,
+                            time_now,
+                            &pre_state_of_replica,
+                            &pre_replica_of_state,
+                            &frames,
+                        )?;
+                    }
+                }
+
+                if checkpoint_out.is_some() {
+                    for rep in &replicas {
+                        let (pos, vel, cell_r) = rep.eng.get_state()?;
+                        final_replica_ckpts.push(ReplicaCkpt {
+                            cell_bits: [
+                                cell_r.diagonal[0].to_bits(),
+                                cell_r.diagonal[1].to_bits(),
+                                cell_r.diagonal[2].to_bits(),
+                                cell_r.tilt[0].to_bits(),
+                                cell_r.tilt[1].to_bits(),
+                                cell_r.tilt[2].to_bits(),
+                            ],
+                            pos_bits: pos
+                                .iter()
+                                .map(|p| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+                                .collect(),
+                            vel_bits: vel
+                                .iter()
+                                .map(|v| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()])
+                                .collect(),
+                            rng_seed: 0,
+                            cuda_rng_state: rep.rng.s,
+                        });
+                    }
                 }
             }
         }
+    }
+
+    if let Some(ref mut dw) = demux_writers {
+        dw.flush()?;
+    }
+
+    let completed_rounds = start_round + n_rounds;
+    let cumulative_steps = completed_rounds * exchange_every;
+    if let Some(ref cp_out) = checkpoint_out {
+        let payload = RemdCheckpointPayload {
+            mode: mode.as_str().to_string(),
+            k_states,
+            exchange_every,
+            completed_rounds,
+            state_of_replica: state_of_replica.clone(),
+            replica_of_state: replica_of_state.clone(),
+            attempts: attempts.clone(),
+            accepts: accepts.clone(),
+            tracker_phase: tracker.phase.clone(),
+            tracker_round_trips: tracker.round_trips.clone(),
+            exchange_rng_state: exchange_rng.s,
+            state_u_sum_bits: state_u_sum.iter().map(|&v| v.to_bits()).collect(),
+            state_u_cnt: state_u_cnt.clone(),
+            state_u_nk_bits: state_u_nk_samples
+                .iter()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.iter().map(|&v| v.to_bits()).collect())
+                        .collect()
+                })
+                .collect(),
+            replicas: final_replica_ckpts,
+        };
+        write_remd_checkpoint(cp_out, &payload)?;
     }
 
     let elapsed_s = t0_wall.elapsed().as_secs_f64();
@@ -1203,10 +1907,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let summary_json = json!({
         "mode": mode.as_str(),
         "device": match device { DeviceKind::Cpu => "cpu", DeviceKind::Cuda => "cuda" },
+        "threads": n_threads,
         "n_replicas": k_states,
         "total_steps_per_replica": total_steps,
+        "cumulative_steps_per_replica": cumulative_steps,
         "exchange_every": exchange_every,
         "n_rounds": n_rounds,
+        "completed_rounds": completed_rounds,
         "temps_k": temps,
         "lambdas_vdw": lambdas_vdw,
         "lambdas_coul": lambdas_coul,
@@ -1217,6 +1924,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "mean_potential_kj_mol": mean_u_per_state,
         "final_state_of_replica": state_of_replica,
         "wall_seconds": elapsed_s,
+        "throughput_steps_per_sec": if elapsed_s > 0.0 { (total_steps * k_states as u64) as f64 / elapsed_s } else { 0.0 },
     });
 
     if let Some(ref jp) = effective_json_out {

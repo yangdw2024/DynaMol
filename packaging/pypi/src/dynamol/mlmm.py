@@ -30,6 +30,7 @@ COULOMB_KJ_NM_MOL_E2 = 138.93545764438198
 
 SHM_MLMM_MAGIC = 0x44594E414D4C4D4D  # "DYNAMLMM"
 EXTERNAL_FORCE_ABI_VERSION = 1
+EXTERNAL_FORCE_SHM_ABI_V2 = 2
 
 SHM_STATE_IDLE = 0
 SHM_STATE_REQ_READY = 1
@@ -103,21 +104,47 @@ def shm_layout_offsets(n_subset: int) -> tuple[int, int, int]:
     return pos_off, frc_off, total
 
 
+def shm_layout_offsets_v2(
+    n_subset: int,
+    max_env: int,
+) -> tuple[int, int, int, int, int, int, int, int]:
+    """Return `(pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, total_v2)`
+    matching `ShmExternalForce::layout_offsets_v2` byte-for-byte.
+    """
+    pos_off, frc_off, v2_off = shm_layout_offsets(n_subset)
+    env_idx_off = v2_off + 16
+    env_idx_bytes = (max_env * 4 + 7) & ~7
+    env_pos_off = env_idx_off + env_idx_bytes
+    env_q_off = env_pos_off + 24 * max_env
+    env_frc_off = env_q_off + 8 * max_env
+    total_v2 = env_frc_off + 24 * max_env
+    return pos_off, frc_off, v2_off, env_idx_off, env_pos_off, env_q_off, env_frc_off, total_v2
+
+
 class MLMMForceServer:
     """Background shared-memory inference server for DynaMol `--external-force-shm`.
 
-    Example:
+    Supports both SHM ABI v1 (mechanical embedding) and SHM ABI v2 (dynamic electrostatic
+    embedding with per-step MM environment coordinates/charges and reaction force writeback).
+
+    Example (v1):
         with MLMMForceServer(shm_path, n_subset=6, callback=my_mlip_fn) as srv:
             res = eng.run(..., device="cuda", external_force=ExternalForceSpec(shm_path=shm_path, atoms=[1,2,3,4,5,6]))
+
+    Example (v2 dynamic electrostatic embedding):
+        with MLMMForceServer(shm_path, n_subset=6, callback=adapter, max_env=1024, env_cutoff_nm=1.2) as srv:
+            ...
     """
 
     def __init__(
         self,
         shm_path: str | Path,
         n_subset: int,
-        callback: MLMMCallback,
+        callback: Any,
         *,
         poll_sleep_s: float = 0.0,
+        max_env: int = 0,
+        env_cutoff_nm: float | None = None,
     ) -> None:
         if n_subset <= 0:
             raise ValueError("n_subset must be > 0")
@@ -125,9 +152,37 @@ class MLMMForceServer:
         self.n_subset = int(n_subset)
         self.callback = callback
         self.poll_sleep_s = float(poll_sleep_s)
-        self.pos_off, self.frc_off, self.total_bytes = shm_layout_offsets(self.n_subset)
+        if env_cutoff_nm is not None and max_env <= 0:
+            max_env = 4096
+        if max_env > 0:
+            self.abi_version = EXTERNAL_FORCE_SHM_ABI_V2
+            self.max_env = int(max_env)
+            self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else 0.0
+            if self.env_cutoff_nm > 0.0 and hasattr(callback, "env_cutoff_nm") and getattr(callback, "env_cutoff_nm", None) is None:
+                callback.env_cutoff_nm = self.env_cutoff_nm
+            (
+                self.pos_off,
+                self.frc_off,
+                self.v2_off,
+                self.env_idx_off,
+                self.env_pos_off,
+                self.env_q_off,
+                self.env_frc_off,
+                self.total_bytes,
+            ) = shm_layout_offsets_v2(self.n_subset, self.max_env)
+        else:
+            self.abi_version = EXTERNAL_FORCE_ABI_VERSION
+            self.max_env = 0
+            self.env_cutoff_nm = 0.0
+            self.pos_off, self.frc_off, self.total_bytes = shm_layout_offsets(self.n_subset)
+            self.v2_off = self.total_bytes
+            self.env_idx_off = 0
+            self.env_pos_off = 0
+            self.env_q_off = 0
+            self.env_frc_off = 0
         self.eval_count = 0
         self.last_req_seq = 0
+        self.last_n_env = 0
         self.last_error: Exception | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -146,11 +201,20 @@ class MLMMForceServer:
             self._mm,
             0,
             SHM_MLMM_MAGIC,
-            EXTERNAL_FORCE_ABI_VERSION,
+            self.abi_version,
             self.n_subset,
             SHM_STATE_IDLE,
             0,
         )
+        if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2:
+            struct.pack_into(
+                "<IId",
+                self._mm,
+                self.v2_off,
+                self.max_env,
+                0,
+                self.env_cutoff_nm,
+            )
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._serve_loop, daemon=True)
         self._thread.start()
@@ -185,7 +249,36 @@ class MLMMForceServer:
                     (flat_pos[3 * i], flat_pos[3 * i + 1], flat_pos[3 * i + 2])
                     for i in range(n)
                 ]
-                energy, forces, vir9 = self.callback(indices, pos_list, cell6)
+                env_forces_out = None
+                n_env = 0
+                if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2:
+                    n_env = struct.unpack_from("<I", mm, self.v2_off + 4)[0]
+                    if n_env > self.max_env:
+                        raise ValueError(f"n_env ({n_env}) > max_env ({self.max_env})")
+                    self.last_n_env = n_env
+                    if n_env > 0:
+                        env_indices = list(struct.unpack_from(f"<{n_env}I", mm, self.env_idx_off))
+                        flat_ep = struct.unpack_from(f"<{3 * n_env}d", mm, self.env_pos_off)
+                        env_pos_list = [
+                            (flat_ep[3 * j], flat_ep[3 * j + 1], flat_ep[3 * j + 2])
+                            for j in range(n_env)
+                        ]
+                        env_charges = list(struct.unpack_from(f"<{n_env}d", mm, self.env_q_off))
+                    else:
+                        env_indices = []
+                        env_pos_list = []
+                        env_charges = []
+                    res = self.callback(
+                        indices, pos_list, cell6, env_indices, env_pos_list, env_charges
+                    )
+                    if len(res) == 4:
+                        energy, forces, vir9, env_forces_out = res
+                    else:
+                        energy, forces, vir9 = res
+                        env_forces_out = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+                else:
+                    energy, forces, vir9 = self.callback(indices, pos_list, cell6)
+
                 flat_f: list[float] = []
                 for fvec in forces:
                     flat_f.extend((float(fvec[0]), float(fvec[1]), float(fvec[2])))
@@ -198,6 +291,18 @@ class MLMMForceServer:
                 struct.pack_into("<d", mm, 72, float(energy))
                 struct.pack_into(vir_fmt, mm, 80, *v9)
                 struct.pack_into(frc_fmt, mm, self.frc_off, *flat_f)
+                if self.abi_version == EXTERNAL_FORCE_SHM_ABI_V2 and n_env > 0:
+                    flat_ef: list[float] = []
+                    if env_forces_out is None:
+                        flat_ef = [0.0] * (3 * n_env)
+                    else:
+                        for fvec in env_forces_out:
+                            flat_ef.extend((float(fvec[0]), float(fvec[1]), float(fvec[2])))
+                    if len(flat_ef) != 3 * n_env:
+                        raise ValueError(
+                            f"callback returned {len(flat_ef)} env force components, expected {3 * n_env}"
+                        )
+                    struct.pack_into(f"<{3 * n_env}d", mm, self.env_frc_off, *flat_ef)
                 # Echo req_seq (offset 20) and publish RESP_READY with release fence
                 atomic_store_u32(mm, 20, req_seq)
                 self.last_req_seq = req_seq
@@ -407,13 +512,16 @@ class TopologyElementMapper:
         return all_m, all_q
 
     def subset_atomic_numbers(self, indices: Sequence[int]) -> list[int]:
-        return [self.atomic_numbers[i] for i in indices]
+        return [self.atomic_numbers[i] if i >= 0 else abs(int(i)) for i in indices]
 
     def subset_symbols(self, indices: Sequence[int]) -> list[str]:
-        return [self.symbols[i] for i in indices]
+        return [
+            self.symbols[i] if i >= 0 else _Z_TO_SYMBOL.get(abs(int(i)), "H")
+            for i in indices
+        ]
 
     def subset_charges(self, indices: Sequence[int]) -> list[float]:
-        return [self.charges[i] for i in indices]
+        return [self.charges[i] if i >= 0 else 0.0 for i in indices]
 
     @staticmethod
     def positions_nm_to_angstrom(positions_nm: Sequence[Sequence[float]]) -> list[list[float]]:
@@ -480,31 +588,43 @@ def _mic_triclinic(dx: float, dy: float, dz: float, cell6_nm: Sequence[float]) -
     return rx, ry, rz
 
 
-def _electrostatic_embedding_correction(
+def _electrostatic_embedding_with_reaction(
     positions_nm: Sequence[Sequence[float]],
     subset_charges: Sequence[float],
     env_positions_nm: Sequence[Sequence[float]],
     env_charges: Sequence[float],
     cell6_nm: Sequence[float],
-) -> tuple[float, list[list[float]], list[float]]:
-    """Compute exact minimum-image Coulomb electrostatic embedding energy, forces, and virial
-    acting on the ML subset due to fixed external point charges (orthogonal or triclinic PBC).
+    *,
+    cutoff_nm: float | None = None,
+) -> tuple[float, list[list[float]], list[list[float]], list[float]]:
+    """Compute exact minimum-image Coulomb electrostatic embedding energy, subset forces,
+    MM environment reaction forces (strict Newton's 3rd law: F_env = -F_sub, sum F = 0),
+    and affine-strain virial (orthogonal or triclinic PBC).
 
-    Note: Intended for static/rigid external point-charge fields; to avoid double-counting
-    with classical MM electrostatics, zero the ML subset charges in `.top` and pass
-    `subset_charges` explicitly to `TorchMLIPAdapter` / `OnnxMLIPAdapter`.
+    When `cutoff_nm` is positive, applies C^1-smooth shifted-force Coulomb:
+      `V(r) = f * q_i * q_j * (1/r - 1/rc + (r - rc) / rc^2)` for `r < rc`, `0` for `r >= rc`,
+      `F_i  = f * q_i * q_j * (1/r^2 - 1/rc^2) * (r_ij / r)`,  `F_j = -F_i`,
+    ensuring exact NVE energy conservation even as MM solvent atoms cross `cutoff_nm`.
     """
     n_sub = len(positions_nm)
+    n_env = len(env_positions_nm)
     forces = [[0.0, 0.0, 0.0] for _ in range(n_sub)]
+    env_forces = [[0.0, 0.0, 0.0] for _ in range(n_env)]
     vir = [0.0] * 9
     energy = 0.0
+    use_sf = cutoff_nm is not None and cutoff_nm > 0.0
+    rc = float(cutoff_nm) if use_sf else 0.0
+    rc2 = rc * rc
+    inv_rc = (1.0 / rc) if use_sf else 0.0
+    inv_rc2 = (1.0 / rc2) if use_sf else 0.0
+
     for i in range(n_sub):
         qi = float(subset_charges[i])
         if qi == 0.0:
             continue
         xi, yi, zi = float(positions_nm[i][0]), float(positions_nm[i][1]), float(positions_nm[i][2])
-        for j, qj in enumerate(env_charges):
-            qj_f = float(qj)
+        for j in range(n_env):
+            qj_f = float(env_charges[j])
             if qj_f == 0.0:
                 continue
             dx, dy, dz = _mic_triclinic(
@@ -516,21 +636,47 @@ def _electrostatic_embedding_correction(
             r2 = dx * dx + dy * dy + dz * dz
             if r2 <= 1e-18:
                 continue
+            if use_sf and r2 >= rc2:
+                continue
             r = math.sqrt(r2)
             pref = COULOMB_KJ_NM_MOL_E2 * qi * qj_f
-            energy += pref / r
-            f_over_r = pref / (r2 * r)
+            if use_sf:
+                energy += pref * (1.0 / r - inv_rc + (r - rc) * inv_rc2)
+                f_over_r = pref * (1.0 / r2 - inv_rc2) / r
+            else:
+                energy += pref / r
+                f_over_r = pref / (r2 * r)
             fx, fy, fz = f_over_r * dx, f_over_r * dy, f_over_r * dz
             forces[i][0] += fx
             forces[i][1] += fy
             forces[i][2] += fz
+            # Exact Newton's 3rd law reaction force on MM environment atom j
+            env_forces[j][0] -= fx
+            env_forces[j][1] -= fy
+            env_forces[j][2] -= fz
             # Affine strain virial W_ab = -0.5 * r_a * F_b
             dvec = (dx, dy, dz)
             fvec = (fx, fy, fz)
             for a in range(3):
                 for b in range(3):
                     vir[3 * a + b] -= 0.5 * dvec[a] * fvec[b]
-    return energy, forces, vir
+    return energy, forces, env_forces, vir
+
+
+def _electrostatic_embedding_correction(
+    positions_nm: Sequence[Sequence[float]],
+    subset_charges: Sequence[float],
+    env_positions_nm: Sequence[Sequence[float]],
+    env_charges: Sequence[float],
+    cell6_nm: Sequence[float],
+    *,
+    cutoff_nm: float | None = None,
+) -> tuple[float, list[list[float]], list[float]]:
+    """Backward-compatible helper returning `(energy, subset_forces, virial9)`."""
+    e, f, _ef, v = _electrostatic_embedding_with_reaction(
+        positions_nm, subset_charges, env_positions_nm, env_charges, cell6_nm, cutoff_nm=cutoff_nm
+    )
+    return e, f, v
 
 
 class TorchMLIPAdapter:
@@ -557,6 +703,7 @@ class TorchMLIPAdapter:
         subset_charges: Sequence[float] | None = None,
         env_positions_nm: Sequence[Sequence[float]] | None = None,
         env_charges: Sequence[float] | None = None,
+        env_cutoff_nm: float | None = None,
     ) -> None:
         import torch
 
@@ -585,13 +732,17 @@ class TorchMLIPAdapter:
         )
         self.env_positions_nm = list(env_positions_nm) if env_positions_nm is not None else []
         self.env_charges = list(env_charges) if env_charges is not None else []
+        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
 
     def __call__(
         self,
         subset_indices: list[int],
         positions_nm: list[tuple[float, float, float]],
         cell6_nm: tuple[float, ...],
-    ) -> tuple[float, list[list[float]], tuple[float, ...]]:
+        env_indices: list[int] | None = None,
+        env_positions_nm: list[tuple[float, float, float]] | None = None,
+        env_charges: list[float] | None = None,
+    ) -> Any:
         torch = self._torch
         if self._explicit_z is not None:
             z_list = self._explicit_z
@@ -640,7 +791,12 @@ class TorchMLIPAdapter:
             v_arr = (0.5 * grad_strain.detach().cpu() * self.energy_scale).reshape(9).tolist()
             vir_kj = [float(x) for x in v_arr]
 
-        if self.embedding == "electrostatic" and self.env_positions_nm and self.env_charges:
+        dyn_env = env_positions_nm is not None and env_charges is not None
+        active_env_pos = env_positions_nm if dyn_env else self.env_positions_nm
+        active_env_q = env_charges if dyn_env else self.env_charges
+        env_forces_kj = [[0.0, 0.0, 0.0] for _ in range(len(active_env_pos))] if dyn_env else None
+
+        if self.embedding == "electrostatic" and active_env_pos and active_env_q:
             sub_q = (
                 self._explicit_subset_charges
                 if self._explicit_subset_charges is not None
@@ -650,8 +806,13 @@ class TorchMLIPAdapter:
                     else [0.0] * len(subset_indices)
                 )
             )
-            e_el, f_el, v_el = _electrostatic_embedding_correction(
-                positions_nm, sub_q, self.env_positions_nm, self.env_charges, cell6_nm
+            e_el, f_el, ef_el, v_el = _electrostatic_embedding_with_reaction(
+                positions_nm,
+                sub_q,
+                active_env_pos,
+                active_env_q,
+                cell6_nm,
+                cutoff_nm=self.env_cutoff_nm,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -660,7 +821,11 @@ class TorchMLIPAdapter:
                 forces_kj[i][2] += f_el[i][2]
             for k in range(9):
                 vir_kj[k] += v_el[k]
+            if dyn_env:
+                env_forces_kj = ef_el
 
+        if dyn_env:
+            return energy_kj, forces_kj, tuple(vir_kj), env_forces_kj
         return energy_kj, forces_kj, tuple(vir_kj)
 
 
@@ -685,6 +850,7 @@ class OnnxMLIPAdapter:
         subset_charges: Sequence[float] | None = None,
         env_positions_nm: Sequence[Sequence[float]] | None = None,
         env_charges: Sequence[float] | None = None,
+        env_cutoff_nm: float | None = None,
     ) -> None:
         import numpy as np
         import onnxruntime as ort
@@ -712,13 +878,17 @@ class OnnxMLIPAdapter:
         )
         self.env_positions_nm = list(env_positions_nm) if env_positions_nm is not None else []
         self.env_charges = list(env_charges) if env_charges is not None else []
+        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
 
     def __call__(
         self,
         subset_indices: list[int],
         positions_nm: list[tuple[float, float, float]],
         cell6_nm: tuple[float, ...],
-    ) -> tuple[float, list[list[float]], tuple[float, ...]]:
+        env_indices: list[int] | None = None,
+        env_positions_nm: list[tuple[float, float, float]] | None = None,
+        env_charges: list[float] | None = None,
+    ) -> Any:
         np = self._np
         if self._explicit_z is not None:
             z_list = self._explicit_z
@@ -757,7 +927,12 @@ class OnnxMLIPAdapter:
         else:
             vir_kj = [0.0] * 9
 
-        if self.embedding == "electrostatic" and self.env_positions_nm and self.env_charges:
+        dyn_env = env_positions_nm is not None and env_charges is not None
+        active_env_pos = env_positions_nm if dyn_env else self.env_positions_nm
+        active_env_q = env_charges if dyn_env else self.env_charges
+        env_forces_kj = [[0.0, 0.0, 0.0] for _ in range(len(active_env_pos))] if dyn_env else None
+
+        if self.embedding == "electrostatic" and active_env_pos and active_env_q:
             sub_q = (
                 self._explicit_subset_charges
                 if self._explicit_subset_charges is not None
@@ -767,8 +942,13 @@ class OnnxMLIPAdapter:
                     else [0.0] * len(subset_indices)
                 )
             )
-            e_el, f_el, v_el = _electrostatic_embedding_correction(
-                positions_nm, sub_q, self.env_positions_nm, self.env_charges, cell6_nm
+            e_el, f_el, ef_el, v_el = _electrostatic_embedding_with_reaction(
+                positions_nm,
+                sub_q,
+                active_env_pos,
+                active_env_q,
+                cell6_nm,
+                cutoff_nm=self.env_cutoff_nm,
             )
             energy_kj += e_el
             for i in range(len(forces_kj)):
@@ -777,5 +957,335 @@ class OnnxMLIPAdapter:
                 forces_kj[i][2] += f_el[i][2]
             for k in range(9):
                 vir_kj[k] += v_el[k]
+            if dyn_env:
+                env_forces_kj = ef_el
 
+        if dyn_env:
+            return energy_kj, forces_kj, tuple(vir_kj), env_forces_kj
+        return energy_kj, forces_kj, tuple(vir_kj)
+
+
+# ============================================================================
+# Link-Atom Scheme, Subtractive ONIOM & ASE Calculator Bridge (v1.13.0)
+# ============================================================================
+
+
+class LinkAtomScheme:
+    """Standard hydrogen-capped covalent bond cleavage projection & chain-rule force distribution.
+
+    Each bond in `cut_bonds` is a tuple `(qm_local_idx, mm_global_idx, g_factor)` (or 4-tuple
+    with `cap_z`, default `1` for Hydrogen).
+    - Fixed-ratio mode (default):
+        `r_L = r_Q + g * MIC(r_M - r_Q)`
+        Chain-rule force projection (exact total force & total torque conservation):
+          `F_Q += (1 - g) * F_L`,  `F_M += g * F_L`
+    - Fixed-distance mode (`fixed_distance_nm` set):
+        `r_L = r_Q + d0 * u_hat`, where `u_hat = MIC(r_M - r_Q) / r`
+        Chain-rule Jacobian projection:
+          `F_M += (d0 / r) * (F_L - (u_hat . F_L) * u_hat)`
+          `F_Q += F_L - F_M_contrib`
+        (Also strictly conserves total force `F_Q + F_M = F_L` and total torque!)
+    """
+
+    def __init__(
+        self,
+        cut_bonds: Sequence[tuple[int, int, float] | tuple[int, int, float, int]],
+        *,
+        fixed_distance_nm: float | None = None,
+    ) -> None:
+        self.cut_bonds: list[tuple[int, int, float, int]] = []
+        for b in cut_bonds:
+            if len(b) == 3:
+                self.cut_bonds.append((int(b[0]), int(b[1]), float(b[2]), 1))
+            elif len(b) == 4:
+                self.cut_bonds.append((int(b[0]), int(b[1]), float(b[2]), int(b[3])))
+            else:
+                raise ValueError(f"cut_bond must be 3- or 4-tuple, got {b}")
+        self.fixed_distance_nm = float(fixed_distance_nm) if fixed_distance_nm is not None else None
+
+    @property
+    def link_atomic_numbers(self) -> list[int]:
+        return [b[3] for b in self.cut_bonds]
+
+    def build_capped_positions(
+        self,
+        qm_positions_nm: Sequence[Sequence[float]],
+        env_indices: Sequence[int],
+        env_positions_nm: Sequence[Sequence[float]],
+        cell6_nm: Sequence[float],
+    ) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, float, tuple[float, float, float], float]]]:
+        """Return `(capped_positions_nm, metadata)` where `capped_positions_nm` appends one
+        link atom per cut bond after `qm_positions_nm`.
+        """
+        env_map = {int(gidx): j for j, gidx in enumerate(env_indices)}
+        capped = [(float(p[0]), float(p[1]), float(p[2])) for p in qm_positions_nm]
+        meta: list[tuple[int, int, float, tuple[float, float, float], float]] = []
+        for q_loc, mm_gidx, g_fac, _cap_z in self.cut_bonds:
+            if mm_gidx not in env_map:
+                raise KeyError(
+                    f"LinkAtomScheme boundary MM atom global index {mm_gidx} not found in env_indices"
+                )
+            m_loc = env_map[mm_gidx]
+            rq = capped[q_loc]
+            rm = env_positions_nm[m_loc]
+            dx, dy, dz = _mic_triclinic(
+                float(rm[0]) - rq[0],
+                float(rm[1]) - rq[1],
+                float(rm[2]) - rq[2],
+                cell6_nm,
+            )
+            r = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if r <= 1e-12:
+                raise ValueError(f"Zero Q-M bond length for cut bond ({q_loc}, {mm_gidx})")
+            if self.fixed_distance_nm is not None:
+                scale = self.fixed_distance_nm / r
+            else:
+                scale = g_fac
+            rl = (rq[0] + scale * dx, rq[1] + scale * dy, rq[2] + scale * dz)
+            capped.append(rl)
+            meta.append((q_loc, m_loc, g_fac, (dx / r, dy / r, dz / r), r))
+        return capped, meta
+
+    def distribute_forces(
+        self,
+        capped_forces: Sequence[Sequence[float]],
+        n_qm: int,
+        n_env: int,
+        meta: Sequence[tuple[int, int, float, tuple[float, float, float], float]],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        """Project link-atom forces back onto QM host atoms and MM boundary atoms via exact chain rule."""
+        qm_f = [[float(capped_forces[i][0]), float(capped_forces[i][1]), float(capped_forces[i][2])] for i in range(n_qm)]
+        env_f = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+        for la_idx, (q_loc, m_loc, g_fac, u_hat, r) in enumerate(meta):
+            fl = capped_forces[n_qm + la_idx]
+            flx, fly, flz = float(fl[0]), float(fl[1]), float(fl[2])
+            if self.fixed_distance_nm is not None:
+                c = self.fixed_distance_nm / r
+                dot = u_hat[0] * flx + u_hat[1] * fly + u_hat[2] * flz
+                fmx = c * (flx - dot * u_hat[0])
+                fmy = c * (fly - dot * u_hat[1])
+                fmz = c * (flz - dot * u_hat[2])
+                fqx = flx - fmx
+                fqy = fly - fmy
+                fqz = flz - fmz
+            else:
+                fmx = g_fac * flx
+                fmy = g_fac * fly
+                fmz = g_fac * flz
+                fqx = (1.0 - g_fac) * flx
+                fqy = (1.0 - g_fac) * fly
+                fqz = (1.0 - g_fac) * flz
+            qm_f[q_loc][0] += fqx
+            qm_f[q_loc][1] += fqy
+            qm_f[q_loc][2] += fqz
+            env_f[m_loc][0] += fmx
+            env_f[m_loc][1] += fmy
+            env_f[m_loc][2] += fmz
+        return qm_f, env_f
+
+
+class SubtractiveONIOMAdapter:
+    """Production Subtractive ONIOM ML/MM Adapter:
+        `E_total = E_MM(full) + E_ML(sub + LA) - E_MM(sub + LA)`.
+
+    When attached to DynaMol's `MLMMForceServer` (where DynaMol already evaluates `E_MM(full)`
+    on CPU/GPU), `__call__` returns the exact ONIOM correction:
+        `Delta E = E_ML(sub + LA) - E_MM(sub + LA)`
+    with exact `LinkAtomScheme` chain-rule force projection onto QM host & MM boundary atoms
+    and optional dynamic electrostatic embedding reaction forces.
+    """
+
+    def __init__(
+        self,
+        ml_sub_fn: Any,
+        mm_sub_fn: Any,
+        *,
+        link_scheme: LinkAtomScheme | None = None,
+        embedding: str = "mechanical",
+        subset_charges: Sequence[float] | None = None,
+        env_cutoff_nm: float | None = None,
+    ) -> None:
+        self.ml_sub_fn = ml_sub_fn
+        self.mm_sub_fn = mm_sub_fn
+        self.link_scheme = link_scheme
+        self.embedding = embedding
+        self.subset_charges = [float(q) for q in subset_charges] if subset_charges is not None else None
+        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+
+    def __call__(
+        self,
+        subset_indices: list[int],
+        positions_nm: list[tuple[float, float, float]],
+        cell6_nm: tuple[float, ...],
+        env_indices: list[int] | None = None,
+        env_positions_nm: list[tuple[float, float, float]] | None = None,
+        env_charges: list[float] | None = None,
+    ) -> Any:
+        n_qm = len(positions_nm)
+        dyn_env = env_indices is not None and env_positions_nm is not None and env_charges is not None
+        n_env = len(env_positions_nm) if dyn_env else 0
+
+        if self.link_scheme is not None and self.link_scheme.cut_bonds:
+            if not dyn_env:
+                raise ValueError("SubtractiveONIOMAdapter with LinkAtomScheme requires SHM v2 dynamic env")
+            capped_pos, meta = self.link_scheme.build_capped_positions(
+                positions_nm, env_indices, env_positions_nm, cell6_nm
+            )
+            capped_indices = list(subset_indices) + [
+                -int(b[3]) for b in self.link_scheme.cut_bonds
+            ]
+        else:
+            capped_pos = positions_nm
+            meta = []
+            capped_indices = subset_indices
+
+        e_ml, f_ml, v_ml = self.ml_sub_fn(capped_indices, capped_pos, cell6_nm)
+        e_mm, f_mm, v_mm = self.mm_sub_fn(capped_indices, capped_pos, cell6_nm)
+
+        de = float(e_ml) - float(e_mm)
+        df_capped = [
+            [
+                float(f_ml[i][0]) - float(f_mm[i][0]),
+                float(f_ml[i][1]) - float(f_mm[i][1]),
+                float(f_ml[i][2]) - float(f_mm[i][2]),
+            ]
+            for i in range(len(capped_pos))
+        ]
+        v_ml_9 = tuple(float(x) for x in v_ml) if v_ml is not None else (0.0,) * 9
+        v_mm_9 = tuple(float(x) for x in v_mm) if v_mm is not None else (0.0,) * 9
+        dv = [v_ml_9[k] - v_mm_9[k] for k in range(9)]
+
+        if self.link_scheme is not None and meta:
+            qm_f, env_f = self.link_scheme.distribute_forces(df_capped, n_qm, n_env, meta)
+        else:
+            qm_f = df_capped
+            env_f = [[0.0, 0.0, 0.0] for _ in range(n_env)]
+
+        if self.embedding == "electrostatic" and dyn_env and env_positions_nm and env_charges and self.subset_charges:
+            e_el, f_el, ef_el, v_el = _electrostatic_embedding_with_reaction(
+                positions_nm,
+                self.subset_charges,
+                env_positions_nm,
+                env_charges,
+                cell6_nm,
+                cutoff_nm=self.env_cutoff_nm,
+            )
+            de += e_el
+            for i in range(n_qm):
+                qm_f[i][0] += f_el[i][0]
+                qm_f[i][1] += f_el[i][1]
+                qm_f[i][2] += f_el[i][2]
+            for j in range(n_env):
+                env_f[j][0] += ef_el[j][0]
+                env_f[j][1] += ef_el[j][1]
+                env_f[j][2] += ef_el[j][2]
+            for k in range(9):
+                dv[k] += v_el[k]
+
+        if dyn_env:
+            return de, qm_f, tuple(dv), env_f
+        return de, qm_f, tuple(dv)
+
+
+class AseCalculatorAdapter:
+    """Universal ASE Calculator bridge (MACE / Orb / ANI / EMT / any `ase.calculators.calculator.Calculator`)
+    for `MLMMForceServer` (SHM v1 & v2).
+
+    Handles exact unit conversion (`nm`/`kJ/mol` <-> `Å`/`eV`), triclinic cell construction,
+    optional Voigt stress -> affine virial conversion, and optional dynamic electrostatic embedding.
+    """
+
+    def __init__(
+        self,
+        calculator: Any,
+        mapper: TopologyElementMapper | None = None,
+        *,
+        atomic_numbers: Sequence[int] | None = None,
+        pbc: bool | tuple[bool, bool, bool] = True,
+        compute_stress: bool = False,
+        embedding: str = "mechanical",
+        subset_charges: Sequence[float] | None = None,
+        env_cutoff_nm: float | None = None,
+    ) -> None:
+        self.calculator = calculator
+        self.mapper = mapper
+        self._explicit_z = [int(z) for z in atomic_numbers] if atomic_numbers is not None else None
+        self.pbc = pbc
+        self.compute_stress = bool(compute_stress)
+        if embedding not in ("mechanical", "electrostatic"):
+            raise ValueError(f"Unsupported embedding mode: {embedding}")
+        self.embedding = embedding
+        self._explicit_subset_charges = (
+            [float(q) for q in subset_charges] if subset_charges is not None else None
+        )
+        self.env_cutoff_nm = float(env_cutoff_nm) if env_cutoff_nm is not None else None
+
+    def __call__(
+        self,
+        subset_indices: list[int],
+        positions_nm: list[tuple[float, float, float]],
+        cell6_nm: tuple[float, ...],
+        env_indices: list[int] | None = None,
+        env_positions_nm: list[tuple[float, float, float]] | None = None,
+        env_charges: list[float] | None = None,
+    ) -> Any:
+        from ase import Atoms
+
+        if self._explicit_z is not None:
+            z_list = list(self._explicit_z)
+        elif self.mapper is not None:
+            z_list = self.mapper.subset_atomic_numbers(subset_indices)
+        else:
+            z_list = [6 if i >= 0 else abs(int(i)) for i in subset_indices]
+
+        pos_ang = TopologyElementMapper.positions_nm_to_angstrom(positions_nm)
+        cell_ang = TopologyElementMapper.cell6_nm_to_matrix3_angstrom(cell6_nm)
+        atoms = Atoms(numbers=z_list, positions=pos_ang, cell=cell_ang, pbc=self.pbc)
+        atoms.calc = self.calculator
+
+        energy_kj = float(atoms.get_potential_energy()) * EV_TO_KJ_MOL
+        forces_ev_ang = atoms.get_forces()
+        forces_kj = TopologyElementMapper.forces_ev_ang_to_kj_mol_nm(forces_ev_ang)
+        vir_kj = [0.0] * 9
+        if self.compute_stress:
+            try:
+                stress_voigt = atoms.get_stress(voigt=True)
+                vol_ang3 = float(atoms.get_volume())
+                # Voigt [xx, yy, zz, yz, xz, xy] in eV/A^3 -> W_ab = 0.5 * V * sigma_ab
+                s = [float(x) * 0.5 * vol_ang3 * EV_TO_KJ_MOL for x in stress_voigt]
+                vir_kj = [s[0], s[5], s[4], s[5], s[1], s[3], s[4], s[3], s[2]]
+            except Exception:
+                vir_kj = [0.0] * 9
+
+        dyn_env = env_positions_nm is not None and env_charges is not None
+        env_forces_kj = [[0.0, 0.0, 0.0] for _ in range(len(env_positions_nm))] if dyn_env else None
+        if self.embedding == "electrostatic" and dyn_env and env_positions_nm and env_charges:
+            sub_q = (
+                self._explicit_subset_charges
+                if self._explicit_subset_charges is not None
+                else (
+                    self.mapper.subset_charges(subset_indices)
+                    if self.mapper is not None
+                    else [0.0] * len(subset_indices)
+                )
+            )
+            e_el, f_el, ef_el, v_el = _electrostatic_embedding_with_reaction(
+                positions_nm,
+                sub_q,
+                env_positions_nm,
+                env_charges,
+                cell6_nm,
+                cutoff_nm=self.env_cutoff_nm,
+            )
+            energy_kj += e_el
+            for i in range(len(forces_kj)):
+                forces_kj[i][0] += f_el[i][0]
+                forces_kj[i][1] += f_el[i][1]
+                forces_kj[i][2] += f_el[i][2]
+            for k in range(9):
+                vir_kj[k] += v_el[k]
+            env_forces_kj = ef_el
+
+        if dyn_env:
+            return energy_kj, forces_kj, tuple(vir_kj), env_forces_kj
         return energy_kj, forces_kj, tuple(vir_kj)

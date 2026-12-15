@@ -441,6 +441,10 @@ pub struct ResidentGpuEngine {
     io_slot_in_flight: [bool; 2],
 }
 
+// Each ResidentGpuEngine owns exclusive device allocations, non-blocking CUDA streams,
+// and cuFFT plans; transferring exclusive ownership across host threads is safe.
+unsafe impl Send for ResidentGpuEngine {}
+
 impl ResidentGpuEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn new(

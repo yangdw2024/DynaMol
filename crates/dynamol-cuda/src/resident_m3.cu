@@ -3050,10 +3050,17 @@ __global__ void k_res_finalize_vel_ke_t(const double* __restrict__ pos, const do
         if (im <= 0.0) {
             vel[3*i] = 0.0; vel[3*i+1] = 0.0; vel[3*i+2] = 0.0;
         } else {
-            double inv_dt = 1.0 / dt;
-            double vx = ((pos[3*i]   - old_pos[3*i])   * inv_dt) * v_scale;
-            double vy = ((pos[3*i+1] - old_pos[3*i+1]) * inv_dt) * v_scale;
-            double vz = ((pos[3*i+2] - old_pos[3*i+2]) * inv_dt) * v_scale;
+            double vx, vy, vz;
+            if (old_pos != nullptr) {
+                double inv_dt = 1.0 / dt;
+                vx = ((pos[3*i]   - old_pos[3*i])   * inv_dt) * v_scale;
+                vy = ((pos[3*i+1] - old_pos[3*i+1]) * inv_dt) * v_scale;
+                vz = ((pos[3*i+2] - old_pos[3*i+2]) * inv_dt) * v_scale;
+            } else {
+                vx = vel[3*i]   * v_scale;
+                vy = vel[3*i+1] * v_scale;
+                vz = vel[3*i+2] * v_scale;
+            }
             vel[3*i] = vx; vel[3*i+1] = vy; vel[3*i+2] = vz;
             if constexpr (CalcKe) {
                 double m = 1.0 / im;
@@ -3106,11 +3113,18 @@ __global__ void k_res_finalize_vel_ke(const double* pos, const double* old_pos, 
         if (im <= 0.0) {
             vel[3*i] = 0.0; vel[3*i+1] = 0.0; vel[3*i+2] = 0.0;
         } else {
-            double inv_dt = 1.0 / dt;
             double m = 1.0 / im;
-            double vx = ((pos[3*i]   - old_pos[3*i])   * inv_dt) * v_scale;
-            double vy = ((pos[3*i+1] - old_pos[3*i+1]) * inv_dt) * v_scale;
-            double vz = ((pos[3*i+2] - old_pos[3*i+2]) * inv_dt) * v_scale;
+            double vx, vy, vz;
+            if (old_pos != nullptr) {
+                double inv_dt = 1.0 / dt;
+                vx = ((pos[3*i]   - old_pos[3*i])   * inv_dt) * v_scale;
+                vy = ((pos[3*i+1] - old_pos[3*i+1]) * inv_dt) * v_scale;
+                vz = ((pos[3*i+2] - old_pos[3*i+2]) * inv_dt) * v_scale;
+            } else {
+                vx = vel[3*i]   * v_scale;
+                vy = vel[3*i+1] * v_scale;
+                vz = vel[3*i+2] * v_scale;
+            }
             vel[3*i] = vx; vel[3*i+1] = vy; vel[3*i+2] = vz;
             kx  = 0.5 * m * vx * vx;
             ky  = 0.5 * m * vy * vy;
@@ -6144,13 +6158,14 @@ int dynamol_cuda_resident_integrate_f64(
     if (h->n_vsites > 0) {
         k_res_construct_vsites<<<(h->n_vsites + 255) / 256, 256>>>(h->d_pos, h->d_vsites, h->n_vsites, h->cell, h->d_err);
     }
+    const double* vel_old_pos = (h->lincs_csr_f64.nc > 0 || h->n_settles > 0) ? h->d_old_pos : nullptr;
     if (h->remove_com_mode > 0) {
-        k_res_finalize_vel_ke_t<false><<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
+        k_res_finalize_vel_ke_t<false><<<ab, 256>>>(h->d_pos, vel_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
         cudaMemset(h->d_com_p, 0, sizeof(double) * 4);
         k_res_com_accum<<<ab, 256>>>(h->d_vel, h->d_inv_m, n, h->d_com_p);
         k_res_com_sub_ke<<<ab, 256>>>(h->d_vel, h->d_inv_m, n, h->d_com_p, h->remove_com_mode, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
     } else {
-        k_res_finalize_vel_ke<<<ab, 256>>>(h->d_pos, h->d_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
+        k_res_finalize_vel_ke<<<ab, 256>>>(h->d_pos, vel_old_pos, h->d_vel, h->d_inv_m, n, dt, v_scale, &h->d_energies[11], &h->d_energies[kKeDiagOff]);
     }
     if (mu_xy != 1.0 || mu_z != 1.0) {
         k_res_scale_box<<<ab, 256>>>(h->d_pos, n, mu_xy, mu_z);

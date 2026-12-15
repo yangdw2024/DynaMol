@@ -1326,7 +1326,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.beta_nm_inv = next(i)?.parse().map_err(|_| "bad --beta")?;
                 i += 2;
             }
-            "--efield" => {
+            "--efield" | "--e-field" => {
                 morph_cfg.e_field_v_cm = next(i)?.parse().map_err(|_| "bad --efield")?;
                 i += 2;
             }
@@ -1363,6 +1363,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--no-disorder" => {
                 morph_cfg.use_disorder = false;
+                i += 1;
+            }
+            "--polarizable" => {
+                morph_cfg.polarizable = true;
+                i += 1;
+            }
+            "--pol-alpha-heavy" => {
+                morph_cfg.pol_alpha_heavy_nm3 =
+                    next(i)?.parse().map_err(|_| "bad --pol-alpha-heavy")?;
+                i += 2;
+            }
+            "--thole-a" => {
+                morph_cfg.thole_a = next(i)?.parse().map_err(|_| "bad --thole-a")?;
+                i += 2;
+            }
+            "--dynamic-coulomb" => {
+                morph_cfg.dynamic_coulomb = true;
                 i += 1;
             }
             "--forster-r0" => {

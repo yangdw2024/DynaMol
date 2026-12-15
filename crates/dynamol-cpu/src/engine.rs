@@ -22,7 +22,7 @@ use crate::spme::{SpmeParams, evaluate_spme};
 use crate::vsite::{VSiteSystem, VirtualSite, mic_vec};
 use dynamol_core::cmap::CmapGrid;
 use dynamol_core::evaporation::{DynamicSystemState, EvaporationConfig, EvaporationEvent};
-use dynamol_core::external_force::ExternalForceHook;
+use dynamol_core::external_force::{ExternalForceHook, select_env_atoms};
 use dynamol_core::nonbonded::{AtomType, Input as NbInput, Pair as NbPair};
 use dynamol_core::{Cell, Modifier, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -976,7 +976,7 @@ pub fn evaluate_full(
             evaluate_metadynamics_2d(cell, eval_pos, metad2d, &mut forces, &mut virial)?;
         energies.metad += u_metad2d;
     }
-    // 5a'''. Custom External Force / ML-MM Plugin Hooks
+    // 5a'''. Custom External Force / ML-MM Plugin Hooks (v1 mechanical + v2 dynamic electrostatic)
     if !topo.external_forces.is_empty() {
         for hook in &topo.external_forces {
             let subset = hook.0.subset_atoms();
@@ -992,7 +992,29 @@ pub fn evaluate_full(
             }
             let mut sub_f = vec![[0.0; 3]; subset.len()];
             let mut sub_v = [[0.0; 3]; 3];
-            let u_ext = hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?;
+            let u_ext = if let Some(rc_env) = hook.0.env_cutoff_nm() {
+                let (env_idx, env_pos, env_q) =
+                    select_env_atoms(cell, eval_pos, subset, &topo.charges, rc_env);
+                let mut env_f = vec![[0.0; 3]; env_idx.len()];
+                let e = hook.0.evaluate_with_env(
+                    cell,
+                    &sub_pos,
+                    &env_idx,
+                    &env_pos,
+                    &env_q,
+                    &mut sub_f,
+                    &mut env_f,
+                    &mut sub_v,
+                )?;
+                for (&gidx, ef) in env_idx.iter().zip(&env_f) {
+                    for a in 0..3 {
+                        forces[gidx][a] += ef[a];
+                    }
+                }
+                e
+            } else {
+                hook.0.evaluate(cell, &sub_pos, &mut sub_f, &mut sub_v)?
+            };
             energies.external += u_ext;
             for (&idx, f) in subset.iter().zip(&sub_f) {
                 for a in 0..3 {
