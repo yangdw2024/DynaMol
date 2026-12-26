@@ -76,3 +76,23 @@ AI 在编写分子动力学与 CUDA 核函数时，极易陷入“打补丁掩�
 3. **微分自洽校验**：解析力与中心有限差分、解析维里与仿射盒微扰有限差分全部通过。
 4. **跨引擎基准校验**：涉及已覆盖物理项时，与独立 `GROMACS 2026` 单点能量、逐原子力、维里张量对齐。
 5. **账本状态清零**：`docs/FAILURE_LEDGER.md` 中不存在与当前模块相关的未关闭（`OPEN`）阻塞条目。
+
+---
+
+<!-- OPV-ECOSYSTEM-GOVERNANCE-V1 -->
+## OPV 全链路生态协同与顶刊出图执行规范
+
+> 本仓库属于 **yangdw2024 有机光电（OPV/OSC）8 仓库一体化计算生态**（`osc-papers-daily` → `MolForge` → `CalChem`/外部量化 → `WaveCraft` → `DynaMol`/`GROMACS-GUI`/`GROMACS-Studio`/`LAMMPS` → `MolNova`）。完整架构图、3 份跨仓库 JSON 契约与跨仓执行提示词请务必先阅读 **[`docs/OPV_ECOSYSTEM_BLUEPRINT.md`](docs/OPV_ECOSYSTEM_BLUEPRINT.md)**。
+
+- **本仓库唯一核心定位（`DynaMol`）**：无头 Rust + CUDA 经典分子动力学核心引擎（对标 GROMACS `gmx` 全功能 + 有机光电薄膜原位蒸发、增强采样、混合 ML/MM 与 KPM-TLT/ToF 输运垂类优化）
+- **本仓库必须承担的职责**：
+  - 通用 GROMACS 兼容力场与高性能 CPU (`f64` 双核) / CUDA Graph 驻留积分核
+  - OPV 垂类专精：事务级动态溶剂蒸发、Yeh–Berkowitz `3dc`、9-3 Z-墙、Thole 极化、KPM-TLT、3D 双极性 ToF kMC 与 Onsager–Braun 器件效率闭环
+  - 无头生态标准输出：`--telemetry-jsonl`、`--xvg-out`、`--molnova-scene`（`molnova.scene.v1`）与 `verification/pub_plot_style.py`（`ecofig.style.v1`）
+- **本仓库严禁越界的红线**：
+  - 严禁为 DynaMol 单独新建独立 GUI 仓库（桌面控制台复用 `GROMACS-GUI`、`GROMACS-Studio` 与 `MolForge`）
+  - 严禁在 DynaMol 内重写 3D 交互渲染器（大体系 3D 渲染与 VMD 级出版出图移交 `MolNova`）
+- **跨仓库数据与出图契约**：消费 `dynamol.run_bundle.v1`、`opv.qc_couplings.v1`；产出 `telemetry.jsonl`、`.xtc`/`.dmtj`、`.xvg`/CSV、`molnova.scene.v1`；2D 图表严格遵循 `ecofig.style.v1`。
+- **顶刊出版级出图强制标准（对齐 WaveCraft `ecofig.style.v1` & MolNova `molnova.scene.v1`）**：
+  - 2D 图表一律与深色 UI 壳层解耦，默认纯白底 `#FFFFFF`（或 Alpha 透明底 `transparent-pub`），采用 Bold Arial/Helvetica（中文配宋体/微软雅黑）+ 真数学/LaTeX 符号排版（禁代码下划线与 `uppercase` 破坏符号），默认采用 `okabe-ito` / `classic-br` 顶刊色盲友好调色板（禁用 Matplotlib 默认 `tab10`），同步支持 600 DPI PNG/TIFF + 真矢量 SVG + Origin CSV / 三线表导出；
+  - 3D 顶刊渲染统一遵循线性色彩空间与 `molnova.scene.v1` 场景移交契约，交由 `MolNova` 输出超越 VMD + Tachyon 质感的 600 DPI 透明/白底高光 AO 大图。
