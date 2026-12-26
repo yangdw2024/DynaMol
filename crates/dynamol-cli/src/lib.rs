@@ -16,7 +16,7 @@ pub fn load(path: &Path) -> Result<(Cell, Vec<Vec3>, Lj), String> {
     let input = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut lines = input
         .lines()
-        .map(|s| s.split('#').next().unwrap().trim())
+        .map(|s| s.split('#').next().unwrap_or("").trim())
         .filter(|s| !s.is_empty());
     let [ax, by, cz, bx, cx, cy] = row(lines.next().ok_or("missing box")?)?;
     let [sigma, epsilon, cutoff] = row(lines.next().ok_or("missing LJ parameters")?)?;

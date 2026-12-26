@@ -1736,7 +1736,9 @@ fn run_marcus_kmc(
                 total_t0_s += -u1.ln() / ktot;
                 let u2 = rng.next_f64() * ktot;
                 let mut acc = 0.0;
-                let mut chosen = k0_adj[cur].last().unwrap();
+                let Some(mut chosen) = k0_adj[cur].last() else {
+                    break;
+                };
                 for item in &k0_adj[cur] {
                     acc += item.2;
                     if acc >= u2 {
@@ -1763,7 +1765,9 @@ fn run_marcus_kmc(
                 total_te_s += -u1.ln() / ktot;
                 let u2 = rng.next_f64() * ktot;
                 let mut acc = 0.0;
-                let mut chosen = ke_adj[cur_e].last().unwrap();
+                let Some(mut chosen) = ke_adj[cur_e].last() else {
+                    break;
+                };
                 for item in &ke_adj[cur_e] {
                     acc += item.2;
                     if acc >= u2 {
@@ -2069,7 +2073,9 @@ fn run_exciton_kmc(
                 break;
             } else {
                 let mut acc = k_decay + k_if;
-                let mut chosen = fret_adj[cur].last().unwrap();
+                let Some(mut chosen) = fret_adj[cur].last() else {
+                    break;
+                };
                 for item in &fret_adj[cur] {
                     acc += item.2;
                     if acc >= u2 {

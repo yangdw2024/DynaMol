@@ -2419,7 +2419,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     if print_forces {
         out["initial_forces_kj_mol_nm"] = json!(summary.initial_eval.forces);
     }
-    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 

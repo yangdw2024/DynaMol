@@ -7,25 +7,61 @@ on:
     branches: [main]
 
 jobs:
-  rust-cpu:
+  rust-matrix:
+    name: Rust Core, Clippy & Verification (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure isolated .cache directories exist
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path .cache/tmp, .cache/cargo_target, .cache/nv_compute | Out-Null
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          target-path: .cache/cargo_target
+      - name: Clippy (-D warnings)
+        run: cargo clippy --release --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings
+      - name: Test CPU workspace & scientific verification crates
+        run: cargo test --release --workspace --exclude dynamol-cuda --locked
+      - name: Build release CLI & run quickstart smoke check
+        shell: pwsh
+        run: |
+          cargo build --release -p dynamol-cli --locked
+          $bin = if ($IsWindows) { ".cache/cargo_target/release/dynamol.exe" } else { ".cache/cargo_target/release/dynamol" }
+          & $bin --version
+          & $bin point cpu examples/dimer.lj
+          & $bin run --device cpu --gro examples/quickstart/frame.gro --top examples/quickstart/system.top --cutoff 0.9 --lj-modifier force-switch --lj-rswitch 0.7 --steps 5 --dt 0.001
+
+  governance-and-packaging:
+    name: Scientific L1, Packaging & Governance Gate (ubuntu-latest)
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          components: clippy, rustfmt
+          target-path: .cache/cargo_target
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - name: Build & test CPU workspace
-        run: cargo test --release --workspace --exclude dynamol-cuda --locked
-      - name: Build release CLI binary
-        run: cargo build --release -p dynamol-cli --locked
-      - name: Clippy (strict)
-        run: cargo clippy --release --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings
-      - name: Python L1, Ewald, PyPI & syntax verification
+          node-version: "22"
+      - name: Build release CLI for Python L1 & CLI contract checks
+        run: |
+          mkdir -p .cache/tmp .cache/cargo_target .cache/nv_compute
+          cargo build --release -p dynamol-cli --locked
+      - name: Python L1 calculus, Ewald, SDK exports & version sync verification
         run: |
           python3 -B verification/verify_l1.py
           python3 -B verification/check_lj_reference.py
@@ -38,24 +74,40 @@ jobs:
           cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
           pyproj_txt = pathlib.Path("packaging/pypi/pyproject.toml").read_text(encoding="utf-8")
           npm_pkg = json.loads(pathlib.Path("npm/package.json").read_text(encoding="utf-8"))
+          npm_idx = pathlib.Path("npm/index.js").read_text(encoding="utf-8")
+          cit_txt = pathlib.Path("CITATION.cff").read_text(encoding="utf-8")
+          pages_txt = pathlib.Path("docs/index.html").read_text(encoding="utf-8")
 
-          m_cargo = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt)
-          m_pyproj = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproj_txt)
-          assert m_cargo and m_pyproj, "Failed to parse version from Cargo.toml or pyproject.toml"
-          cargo_ver = m_cargo.group(1)
-          pyproj_ver = m_pyproj.group(1)
+          cargo_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt).group(1)
+          pyproj_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproj_txt).group(1)
           npm_ver = npm_pkg["version"]
+          npm_idx_ver = re.search(r"VERSION\s*=\s*'([^']+)'", npm_idx).group(1)
+          cit_ver = re.search(r'(?m)^version:\s*"([^"]+)"', cit_txt).group(1)
+          pages_ver = re.search(r'"ver":\s*"v([^"]+)"', pages_txt).group(1)
 
           cli_out = subprocess.check_output(
-              ["cargo", "run", "--release", "--bin", "dynamol", "--locked", "--", "--version"],
+              [".cache/cargo_target/release/dynamol", "--version"],
               text=True,
           ).strip()
           cli_ver = cli_out.split()[-1]
 
-          assert dynamol.__version__ == cargo_ver == pyproj_ver == npm_ver == cli_ver, (
-              f"Version mismatch: __version__={dynamol.__version__}, Cargo={cargo_ver}, "
-              f"pyproject={pyproj_ver}, npm={npm_ver}, cli={cli_ver}"
-          )
+          versions = {
+              "Cargo.toml": cargo_ver,
+              "pyproject.toml": pyproj_ver,
+              "npm/package.json": npm_ver,
+              "npm/index.js": npm_idx_ver,
+              "CITATION.cff": cit_ver,
+              "docs/index.html": pages_ver,
+              "dynamol.__version__": dynamol.__version__,
+              "dynamol --version": cli_ver,
+          }
+          assert len(set(versions.values())) == 1, f"Version drift detected: {versions}"
+
+          for crate_toml in pathlib.Path("crates").glob("*/Cargo.toml"):
+              txt = crate_toml.read_text(encoding="utf-8")
+              for m in re.finditer(r'dynamol-[a-z]+\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"', txt):
+                  assert m.group(1) == cargo_ver, f"Stale internal dep version in {crate_toml}: {m.group(0)}"
+
           for attr in (
               "DynaMolEngine",
               "ExternalForceSpec",
@@ -72,38 +124,59 @@ jobs:
               assert hasattr(dynamol, attr), f"Missing export dynamol.{attr}"
           assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2
           assert dynamol.EXTERNAL_FORCE_SHM_ABI_V3 == 3
-          print(f"Version & exports verified: v{cargo_ver}")
+          print(f"All 8 version manifests & crate deps synced at v{cargo_ver}")
           EOF
-          cargo run --release --bin dynamol --locked -- wham --help
-          cargo run --release --bin dynamol --locked -- mbar --help
-          cargo run --release --bin dynamol --locked -- remd --help
-          cargo run --release --bin dynamol --locked -- transport --help
-      - name: Verify npm wrapper package manifest & tarball
+          .cache/cargo_target/release/dynamol wham --help
+          .cache/cargo_target/release/dynamol mbar --help
+          .cache/cargo_target/release/dynamol remd --help
+          .cache/cargo_target/release/dynamol transport --help
+      - name: Verify npm & PyPI packages (dry-run & twine check)
         run: |
           cd npm
           npm pkg fix
           npm pack --dry-run
-      - name: Repository hygiene & zero-hardcoding guard
+          node bin/dynamol.js --version
+          cd ..
+          python3 -m pip install --quiet build twine
+          python3 -m build --outdir .cache/tmp/pypi_dist packaging/pypi
+          python3 -m twine check .cache/tmp/pypi_dist/*
+          rm -rf .cache/tmp/pypi_dist
+      - name: Repository hygiene, zero-unwrap & zero-hardcoding guard
         run: |
           python3 - <<'EOF'
           import pathlib, re, subprocess, sys
-          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-          drive_pat = re.compile(
-              r"(?<![A-Za-z])[CDE]:[\\/]|/mnt/[cde]/",
-              re.IGNORECASE,
-          )
-          bad = []
+
+          files = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files"], text=True).splitlines()
+          drive_pat = re.compile(r"(?<![A-Za-z])[CDE]:[\\/][A-Za-z0-9_.]|/mnt/[cde]/[A-Za-z0-9_.]", re.IGNORECASE)
+          forbidden_names = re.compile(r"(^|/)(plan0\d+\.md|.*PROMPT.*|HANDOFF.*|_chatgpt.*|调研|规划)(/|$)", re.IGNORECASE)
+
+          bad_paths = []
+          bad_junk = []
           for rel in files:
-              if rel.startswith(("crates/", ".github/", "npm/", "packaging/")) or (
-                  rel.startswith("verification/") and rel.endswith(".py")
-              ):
-                  p = pathlib.Path(rel)
-                  if p.suffix in {".rs", ".cu", ".py", ".toml", ".yml", ".yaml", ".js", ".ts", ".json"}:
-                      txt = p.read_text(encoding="utf-8", errors="replace")
-                      if drive_pat.search(txt):
-                          bad.append(rel)
-          if bad:
-              print("ERROR: hardcoded local drive paths found in:", bad, file=sys.stderr)
+              if forbidden_names.search(rel):
+                  bad_junk.append(rel)
+              if rel.startswith("verification/fixtures/"):
+                  continue
+              p = pathlib.Path(rel)
+              if p.suffix.lower() in {".rs", ".cu", ".cuh", ".py", ".toml", ".yml", ".yaml", ".js", ".ts", ".json", ".md", ".html", ".cff"}:
+                  txt = p.read_text(encoding="utf-8", errors="replace")
+                  if drive_pat.search(txt):
+                      bad_paths.append(rel)
+
+          bad_unwraps = []
+          for rs in pathlib.Path("crates").glob("*/src/**/*.rs"):
+              prod = rs.read_text(encoding="utf-8", errors="replace").split("#[cfg(test)]")[0]
+              cnt = prod.count(".unwrap()")
+              if cnt > 0:
+                  bad_unwraps.append(f"{rs}: {cnt}")
+
+          if bad_junk or bad_paths or bad_unwraps:
+              if bad_junk:
+                  print("ERROR: process junk tracked in git:", bad_junk, file=sys.stderr)
+              if bad_paths:
+                  print("ERROR: hardcoded local drive paths found in:", bad_paths, file=sys.stderr)
+              if bad_unwraps:
+                  print("ERROR: production .unwrap() found in crates/*/src:", bad_unwraps, file=sys.stderr)
               sys.exit(1)
-          print(f"Hygiene OK across {len(files)} tracked files")
+          print(f"Hygiene & zero-unwrap gate passed across {len(files)} tracked files")
           EOF

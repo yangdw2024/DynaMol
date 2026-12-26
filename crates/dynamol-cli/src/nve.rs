@@ -161,7 +161,7 @@ pub fn run(mut args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut masses = Vec::new();
     let mut velocities = Vec::new();
     for (i, line) in fs::read_to_string(vel)?.lines().enumerate() {
-        let line = line.split('#').next().unwrap().trim();
+        let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }

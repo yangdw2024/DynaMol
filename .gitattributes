@@ -2,4 +2,11 @@
 # Preserve the bytes bound by the GROMACS reference manifest on all platforms.
 verification/fixtures/molecular-nve/** -text
 verification/fixtures/molecular-nve/**/energies.xvg whitespace=-blank-at-eol
+
+# GitHub Linguist classification to reflect DynaMol's core Rust + CUDA engine stack
 docs/** linguist-vendored
+npm/** linguist-vendored
+packaging/** linguist-vendored
+scripts/** linguist-generated
+verification/** linguist-vendored
+examples/*.json linguist-generated

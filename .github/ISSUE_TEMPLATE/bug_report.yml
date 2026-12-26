@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a crash, CLI/SDK regression, build failure, or packaging issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Symptom & Exact Error Message
+      description: What happened vs. what you expected? Paste the exact stderr/JSON output.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (OS, DynaMol version, CPU / GPU & CUDA Toolkit)
+      placeholder: "e.g., Ubuntu 24.04, dynamol 1.16.0, RTX 4090 (CUDA 12.6)"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproducible Command
+      description: Exact CLI or Python SDK snippet to reproduce the issue (please avoid machine-specific paths or sensitive data).
+      render: bash
+    validations:
+      required: true

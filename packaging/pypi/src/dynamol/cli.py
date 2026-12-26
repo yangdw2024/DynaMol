@@ -21,12 +21,14 @@ REPO = "yangdw2024/DynaMol"
 def _release_asset() -> str:
     sys_name = platform.system().lower()
     machine = platform.machine().lower()
-    if sys_name == "windows":
+    if sys_name == "windows" and machine in {"x86_64", "amd64"}:
         return "dynamol-windows-x86_64-cpu.zip"
     if sys_name == "linux" and machine in {"x86_64", "amd64"}:
         return "dynamol-linux-x86_64-cpu.tar.gz"
     if sys_name == "darwin" and machine in {"arm64", "aarch64"}:
         return "dynamol-macos-arm64-cpu.tar.gz"
+    if sys_name == "darwin" and machine in {"x86_64", "amd64"}:
+        return "dynamol-macos-x86_64-cpu.tar.gz"
     raise RuntimeError(
         f"No prebuilt CPU archive for {platform.system()} {platform.machine()}. "
         f"Set DYNAMOL_BIN or install from source via https://github.com/{REPO}"

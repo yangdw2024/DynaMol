@@ -1733,7 +1733,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if chunk.is_empty() {
             return Ok(());
         }
-        last_lz = chunk.last().unwrap().cell.diagonal[2];
+        if let Some(last) = chunk.last() {
+            last_lz = last.cell.diagonal[2];
+        }
         if let Some(ref top) = top_opt {
             for f in chunk {
                 let n = f.positions.len();
@@ -1946,16 +1948,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             for (tname, &h_tot) in &ft.heavy_counts_by_tmpl {
-                let ti = ft.tmpl_names.binary_search(tname).unwrap();
-                let frac = (heavy_hit_by_tmpl[ti] as f64) / (h_tot.max(1) as f64);
-                frame_atom_iface.insert(tname.clone(), json!(frac));
-                frame_atom_bulk.insert(tname.clone(), json!(1.0 - frac));
+                if let Ok(ti) = ft.tmpl_names.binary_search(tname) {
+                    let frac = (heavy_hit_by_tmpl[ti] as f64) / (h_tot.max(1) as f64);
+                    frame_atom_iface.insert(tname.clone(), json!(frac));
+                    frame_atom_bulk.insert(tname.clone(), json!(1.0 - frac));
+                }
             }
             for (tname, &m_tot) in &ft.mol_counts_by_tmpl {
-                let ti = ft.tmpl_names.binary_search(tname).unwrap();
-                let frac = (mol_hit_by_tmpl[ti] as f64) / (m_tot.max(1) as f64);
-                frame_mol_iface.insert(tname.clone(), json!(frac));
-                frame_mol_bulk.insert(tname.clone(), json!(1.0 - frac));
+                if let Ok(ti) = ft.tmpl_names.binary_search(tname) {
+                    let frac = (mol_hit_by_tmpl[ti] as f64) / (m_tot.max(1) as f64);
+                    frame_mol_iface.insert(tname.clone(), json!(frac));
+                    frame_mol_bulk.insert(tname.clone(), json!(1.0 - frac));
+                }
             }
             for tname in ft.mol_counts_by_tmpl.keys() {
                 let mut total_c = 0.0f64;
@@ -2872,7 +2876,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "rdf": rdf,
         "time_series": time_series,
     });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 

@@ -289,6 +289,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "topology_versions": by_ver.len(),
         "exported_files": exported,
     });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+    );
     Ok(())
 }

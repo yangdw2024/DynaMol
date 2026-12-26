@@ -868,7 +868,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "pmf_csv": out_csv.as_ref().map(|p| p.display().to_string()),
         "bins": bins_json,
     });
-    println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 

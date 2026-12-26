@@ -29,15 +29,15 @@ DynaMol 按大型科学计算基础设施开发，严格执行**“开发、审�
    * 严禁将 `target/`、临时轨迹、测试缓存或 NVIDIA 编译缓存写入 `C:\`。
    * 运行 `cargo`、`nvcc`、`pytest` 或基准脚本前，**必须确认以下环境变量已显式指向 D 盘或 E 盘**（并在 `.cargo/config.toml` 中固化）：
      ```powershell
-     $env:CARGO_TARGET_DIR = "E:\YDW\DynaMol\.cache\cargo_target"
-     $env:TEMP             = "E:\YDW\DynaMol\.cache\tmp"
-     $env:TMP              = "E:\YDW\DynaMol\.cache\tmp"
-     $env:CUDA_CACHE_PATH  = "E:\YDW\DynaMol\.cache\nv_compute"
+     $env:CARGO_TARGET_DIR = "<WORKSPACE_ON_D_OR_E>\.cache\cargo_target"
+     $env:TEMP             = "<WORKSPACE_ON_D_OR_E>\.cache\tmp"
+     $env:TMP              = "<WORKSPACE_ON_D_OR_E>\.cache\tmp"
+     $env:CUDA_CACHE_PATH  = "<WORKSPACE_ON_D_OR_E>\.cache\nv_compute"
      ```
    * 每次执行完大型测试或基准后，及时清理 `.cache\tmp` 中的临时大体积轨迹文件。
 2. **既有科研目录只读红线**：
-   * 外部参考目录（如 `E:/YDW/Trae_gromacs_data`、`E:/YDW/Trae_Gaussian`、`E:/YDW/Trae_Chemdraw`、`D:/YDW/Trae_Gromacs`、`D:/YDW/GROMACS-Studio`）**一律视为只读数据源**。
-   * 严禁在原目录内写入测试产物、修改历史日志或覆盖任何 `.gro` / `.top` / `.itp` / `.tpr` / `.xtc` 文件；所有基准测试必须将输入拷贝至 `E:/YDW/DynaMol/.cache/runs/` 隔离执行。
+   * 仓库外的本地既有科研数据目录**一律视为只读数据源**。
+   * 严禁在原目录内写入测试产物、修改历史日志或覆盖任何 `.gro` / `.top` / `.itp` / `.tpr` / `.xtc` 文件；所有基准测试必须将输入拷贝至工作区 `.cache/runs/` 隔离执行。
 
 ---
 
@@ -71,7 +71,7 @@ AI 在编写分子动力学与 CUDA 核函数时，极易陷入“打补丁掩�
 
 在向用户汇报“某项功能已完成”之前，Agent 必须在终端实际运行并核对以下 5 项，缺一不可：
 
-1. **构建隔离检查**：确认 `C:\` 盘未新增目标文件，所有产物均在 `E:\YDW\DynaMol\.cache\` 下。
+1. **构建隔离检查**：确认系统盘未新增目标文件，所有产物均在工作区 `.cache/` 下。
 2. **双层参考对齐**：`dynamol-cpu`（邻居表）与 `dynamol-oracle`（纯 $O(N^2)$ 暴力核）在正交盒与高倾斜三斜盒上的能量/力差异满足 M0-G1 标准。
 3. **微分自洽校验**：解析力与中心有限差分、解析维里与仿射盒微扰有限差分全部通过。
 4. **跨引擎基准校验**：涉及已覆盖物理项时，与独立 `GROMACS 2026` 单点能量、逐原子力、维里张量对齐。

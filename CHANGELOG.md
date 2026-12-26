@@ -2,9 +2,9 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
-## [1.16.0] - 2026-12-15
+## [1.16.0] - 2026-12-25
 
-Backward-compatible minor feature release delivering **CI & Python Export Alignment**, **PME-ML/MM Zero-Double-Counting Guardrails & Bidirectional Polarization (`--mlmm-zero-subset-charges`, `--mlmm-strict-charges`, CPU/CUDA SPME backreaction)**, **GPU Polystate CUDA Graph Slots (`REST2` / `HREX --fast`) & Zero-Dependency In-Process ONNX C-ABI ML/MM (`--external-force-onnx`)**, and **Closed-Loop OPV KPM-TLT Optical Conductivity $\sigma(\omega)$, $\mu_{\text{TLT}}(T)$ & Onsager–Braun Device Efficiency Prediction**.
+Backward-compatible minor feature release delivering **WaveCraft-Aligned Governance & 4-OS Zero-Friction Packaging (`macos-x86_64`, SHA-256 auto-fetching `npx @yangdw2024/dynamol`, multi-arch `sm_80..sm_120` CUDA auto-detection, 3-OS CI matrix, bilingual `README_ZH.md` / `VALIDATION.md` / `TUTORIAL.md`)**, **PME-ML/MM Zero-Double-Counting Guardrails & Bidirectional Polarization (`--mlmm-zero-subset-charges`, `--mlmm-strict-charges`, CPU/CUDA SPME backreaction)**, **GPU Polystate CUDA Graph Slots (`REST2` / `HREX --fast`) & Zero-Dependency In-Process ONNX C-ABI ML/MM (`--external-force-onnx`)**, and **Closed-Loop OPV KPM-TLT Optical Conductivity $\sigma(\omega)$, $\mu_{\text{TLT}}(T)$ & Onsager–Braun Device Efficiency Prediction**.
 
 ### Added
 - **P0 CI Alignment & PyPI Exports (`.github/workflows/ci.yml`, `packaging/pypi/src/dynamol/__init__.py`)**:

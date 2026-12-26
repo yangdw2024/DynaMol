@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Scientific Validation & Method Boundaries
+    url: https://github.com/yangdw2024/DynaMol/blob/main/docs/VALIDATION.md
+    about: Review verified tolerances against GROMACS 2026.3 and known scope boundaries before filing a discrepancy.
+  - name: Q&A and Research Workflow Discussions
+    url: https://github.com/yangdw2024/DynaMol/discussions
+    about: Ask questions about OPV thin-film evaporation, REMD/REST2/MBAR, or ML/MM setup in GitHub Discussions.

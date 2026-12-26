@@ -529,8 +529,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             gro_out: gro_out.display().to_string(),
             top_out: top_out.display().to_string(),
         };
-        fs::write(&done_path, serde_json::to_string_pretty(&rep).unwrap())
-            .map_err(|e| e.to_string())?;
+        let rep_str = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+        fs::write(&done_path, rep_str).map_err(|e| e.to_string())?;
 
         // Update active GRO/TOP for subsequent stages (essential after M4 evaporation changes N!)
         cur_gro = gro_out;
@@ -552,7 +552,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "stages": reports,
     });
     let report_json_path = work_dir.join("workflow_report.json");
-    fs::write(&report_json_path, serde_json::to_string_pretty(&summary_json).unwrap())
+    let summary_str = serde_json::to_string_pretty(&summary_json).map_err(|e| e.to_string())?;
+    fs::write(&report_json_path, &summary_str)
         .map_err(|e| e.to_string())?;
 
     let mut md = format!(
@@ -579,6 +580,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let report_md_path = work_dir.join("workflow_report.md");
     fs::write(&report_md_path, md).map_err(|e| e.to_string())?;
 
-    println!("{}", serde_json::to_string_pretty(&summary_json).unwrap());
+    println!("{summary_str}");
     Ok(())
 }

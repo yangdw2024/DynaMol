@@ -1,0 +1,26 @@
+name: Physics / Numerical Discrepancy
+description: Report an energy, force, virial, or ensemble discrepancy against GROMACS or analytical ground truth
+title: "[Physics]: "
+labels: ["physics-audit"]
+body:
+  - type: textarea
+    id: observable
+    attributes:
+      label: Discrepant Observable & Measured Error
+      description: Specify the term (e.g., SPME reciprocal virial, 1-4 pair energy, LINCS constraint, REST2 swap acceptance, MBAR ΔG) and exact numerical difference.
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Reference Baseline
+      placeholder: "e.g., GROMACS 2026.3 double precision (gmx_d), central finite difference (h = 1e-6 nm), or analytical formula"
+    validations:
+      required: true
+  - type: textarea
+    id: minimal_fixture
+    attributes:
+      label: Minimal Topology / Coordinate Reproduction
+      description: Smallest `.gro` + `.top` + `.mdp` (or CLI flags + random `--seed`) reproducing the discrepancy on `--device cpu` vs `--device cuda`.
+    validations:
+      required: true

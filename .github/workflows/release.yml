@@ -4,27 +4,43 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   build-release:
-    name: Build ${{ matrix.asset }}
+    name: Build & Smoke Test (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
+            target: x86_64-pc-windows-msvc
             asset: dynamol-windows-x86_64-cpu.zip
-            archive: zip
+            ext: .zip
+            bin: dynamol.exe
+            cross: "false"
           - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             asset: dynamol-linux-x86_64-cpu.tar.gz
-            archive: tar
+            ext: .tar.gz
+            bin: dynamol
+            cross: "false"
           - os: macos-latest
+            target: aarch64-apple-darwin
             asset: dynamol-macos-arm64-cpu.tar.gz
-            archive: tar
+            ext: .tar.gz
+            bin: dynamol
+            cross: "false"
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: dynamol-macos-x86_64-cpu.tar.gz
+            ext: .tar.gz
+            bin: dynamol
+            cross: "true"
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       RAYON_NUM_THREADS: 4
@@ -35,26 +51,108 @@ jobs:
         run: New-Item -ItemType Directory -Force -Path .cache/tmp, .cache/cargo_target, .cache/nv_compute | Out-Null
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Build Release CLI Binary
-        run: cargo build --release -p dynamol-cli --locked
-      - name: Package Windows Archive
-        if: matrix.archive == 'zip'
-        shell: pwsh
+        run: cargo build --release -p dynamol-cli --locked --target ${{ matrix.target }}
+      - name: Package & Clean-Room Smoke Test Archive
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          EXT: ${{ matrix.ext }}
+          BIN: ${{ matrix.bin }}
+          IS_CROSS: ${{ matrix.cross }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path .cache/cargo_target/release/dynamol.exe, LICENSE, README.md -DestinationPath "dist/${{ matrix.asset }}" -Force
-      - name: Package Unix Archive
-        if: matrix.archive == 'tar'
-        run: |
-          mkdir -p dist/stage
-          cp .cache/cargo_target/release/dynamol dist/stage/dynamol
-          cp LICENSE README.md dist/stage/
-          tar -czf "dist/${{ matrix.asset }}" -C dist/stage dynamol LICENSE README.md
+          import json, os, pathlib, shutil, struct, subprocess, tarfile, tempfile, zipfile
+
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          version = ref_name[1:] if ref_name.startswith("v") else ""
+          if not version:
+              for line in pathlib.Path("Cargo.toml").read_text(encoding="utf-8").splitlines():
+                  if line.strip().startswith("version ="):
+                      version = line.split('"')[1]
+                      break
+
+          dist_dir = pathlib.Path("dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          stage_dir = pathlib.Path(".cache") / "release_stage"
+          if stage_dir.exists():
+              shutil.rmtree(stage_dir)
+          stage_dir.mkdir(parents=True, exist_ok=True)
+
+          bin_src = pathlib.Path(".cache") / "cargo_target" / os.environ["TARGET"] / "release" / os.environ["BIN"]
+          bin_dst = stage_dir / os.environ["BIN"]
+          shutil.copy2(bin_src, bin_dst)
+          if os.name != "nt":
+              os.chmod(bin_dst, 0o755)
+
+          for doc in ("LICENSE", "README.md", "README_ZH.md"):
+              p = pathlib.Path(doc)
+              if p.is_file():
+                  shutil.copy2(p, stage_dir / doc)
+          if pathlib.Path("examples").is_dir():
+              shutil.copytree("examples", stage_dir / "examples")
+
+          archive_path = dist_dir / os.environ["ASSET"]
+          if os.environ["EXT"] == ".zip":
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for f in sorted(stage_dir.rglob("*")):
+                      if f.is_file():
+                          zf.write(f, f.relative_to(stage_dir))
+          else:
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  for item in sorted(stage_dir.iterdir()):
+                      tf.add(item, arcname=item.name)
+
+          # Clean-room extraction & verification outside workspace
+          with tempfile.TemporaryDirectory() as td:
+              td_path = pathlib.Path(td)
+              if os.environ["EXT"] == ".zip":
+                  with zipfile.ZipFile(archive_path, "r") as zf:
+                      zf.extractall(td_path)
+              else:
+                  with tarfile.open(archive_path, "r:gz") as tf:
+                      tf.extractall(td_path)
+              exe = td_path / os.environ["BIN"]
+              assert exe.is_file(), f"Missing binary {exe}"
+              assert (td_path / "LICENSE").is_file(), "Missing LICENSE in bundle"
+              assert (td_path / "examples" / "dimer.lj").is_file(), "Missing examples/dimer.lj in bundle"
+
+              if os.environ.get("IS_CROSS") == "true":
+                  hdr = exe.read_bytes()[:8]
+                  magic, cputype = struct.unpack("<II", hdr)
+                  assert magic == 0xFEEDFACF and cputype == 0x01000007, (
+                      f"Unexpected Mach-O x86_64 header: magic={hex(magic)} cputype={hex(cputype)}"
+                  )
+                  print(f"[PASS] Cross-compiled Mach-O x86_64 verified for {archive_path.name}")
+              else:
+                  if os.name != "nt":
+                      os.chmod(exe, 0o755)
+                  ver_out = subprocess.check_output([str(exe), "--version"], cwd=str(td_path), text=True).strip()
+                  assert ver_out == f"dynamol {version}", f"Unexpected --version output: {ver_out}"
+                  pt_out = subprocess.check_output(
+                      [str(exe), "point", "cpu", "examples/dimer.lj"],
+                      cwd=str(td_path),
+                      text=True,
+                  )
+                  pt_json = json.loads(pt_out)
+                  assert "potential_kj_mol" in pt_json, f"Unexpected point output: {pt_out}"
+                  print(f"[PASS] Clean-room smoke test succeeded for {archive_path.name} ({ver_out})")
+
+          shutil.rmtree(stage_dir)
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
+          retention-days: 3
 
   publish-release:
     needs: build-release
@@ -66,8 +164,11 @@ jobs:
           merge-multiple: true
       - name: Generate SHA256SUMS.txt
         working-directory: dist
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          sha256sum dynamol-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*

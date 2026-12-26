@@ -1615,7 +1615,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut state_cfgs: Vec<RunConfig> = Vec::with_capacity(k_states);
     for s in 0..k_states {
         let mut t = if mode == RemdMode::Rest2 {
-            scale_topology_rest2(&base_topo, solute_mask.as_ref().unwrap(), lambdas_vdw[s])
+            let mask = solute_mask
+                .as_ref()
+                .ok_or("REST2 requires resolved solute_mask")?;
+            scale_topology_rest2(&base_topo, mask, lambdas_vdw[s])
         } else {
             base_topo.clone()
         };
@@ -1897,7 +1900,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             &state_cfgs[s],
                         )?;
                         if mode == RemdMode::Reus {
-                            let umb = state_topos[s].umbrella.as_ref().unwrap();
+                            let umb = state_topos[s]
+                                .umbrella
+                                .as_ref()
+                                .ok_or("REUS state missing umbrella restraint")?;
                             let mut df = vec![[0.0; 3]; replicas[r].positions.len()];
                             let mut dv = [[0.0; 3]; 3];
                             let (_u_umb, rz_vir) = evaluate_umbrella_restraint(
@@ -1960,7 +1966,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                                 }
                                             }
                                             if is_reus {
-                                                let umb = topos_ref[s].umbrella.as_ref().unwrap();
+                                                let Some(umb) = topos_ref[s].umbrella.as_ref() else {
+                                                    *err_slot = Some("REUS state missing umbrella restraint".into());
+                                                    return;
+                                                };
                                                 let mut df = vec![[0.0; 3]; rep.positions.len()];
                                                 let mut dv = [[0.0; 3]; 3];
                                                 match evaluate_umbrella_restraint(
@@ -2320,7 +2329,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             }
                             eng.select_rest2_state(s_init)?;
                         } else if mode == RemdMode::Hrex {
-                            let alc0 = state_topos[0].alchemical.as_ref().unwrap();
+                            let alc0 = state_topos[0]
+                                .alchemical
+                                .as_ref()
+                                .ok_or("HREX state 0 missing alchemical config")?;
                             eng.register_alchemical_states(
                                 &alc0.perturbed_atoms,
                                 &base_topo.charges,

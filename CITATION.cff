@@ -1,9 +1,9 @@
 cff-version: 1.2.0
 message: "If you use this software in your research, please cite it as below."
 type: software
-title: "DynaMol"
-version: "1.14.0"
-date-released: "2026-12-15"
+title: "DynaMol: Clean-Room Rust + CUDA Classical Molecular Dynamics Engine"
+version: "1.16.0"
+date-released: "2026-12-25"
 license: "MIT"
 repository-code: "https://github.com/yangdw2024/DynaMol"
 url: "https://github.com/yangdw2024/DynaMol"

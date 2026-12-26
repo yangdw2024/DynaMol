@@ -560,6 +560,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if include_thermo && thermo_out.is_none() {
         out["trajectory"] = json!(thermo_records);
     }
-    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
