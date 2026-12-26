@@ -120,7 +120,7 @@ cargo build --release -p dynamol-cli --features cuda --locked
 Every command below runs out-of-the-box from a fresh clone or extracted release archive:
 
 ```bash
-# 1. Single-point triclinic force-switched Lennard-Jones evaluation (JSON output)
+# 1. Single-point triclinic force-switched Lennard-Jones evaluation (energy, forces & virial)
 dynamol point cpu examples/dimer.lj
 
 # 2. Full-force-field charged molecular MD (SPME +DispCorr + V-rescale + .xtc trajectory)

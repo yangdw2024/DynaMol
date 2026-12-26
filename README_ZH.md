@@ -106,7 +106,7 @@ cargo build --release -p dynamol-cli --features cuda --locked
 ## 60 秒开箱实测（均基于仓库自带 `examples/`，直接复制可跑）
 
 ```bash
-# 1. 高倾斜三斜盒单点力场求值（JSON 输出势能、逐原子力与维里）
+# 1. 高倾斜三斜盒单点力场求值（输出势能、逐原子力与维里张量）
 dynamol point cpu examples/dimer.lj
 
 # 2. 带电荷柔性分子混合体系全力场 MD（SPME + 色散修正 + V-rescale 控温 + 导出 .xtc 轨迹与检查点）

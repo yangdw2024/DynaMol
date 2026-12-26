@@ -119,7 +119,7 @@ jobs:
                       zf.extractall(td_path)
               else:
                   with tarfile.open(archive_path, "r:gz") as tf:
-                      tf.extractall(td_path)
+                      tf.extractall(td_path, filter="data")
               exe = td_path / os.environ["BIN"]
               assert exe.is_file(), f"Missing binary {exe}"
               assert (td_path / "LICENSE").is_file(), "Missing LICENSE in bundle"
@@ -141,9 +141,30 @@ jobs:
                       [str(exe), "point", "cpu", "examples/dimer.lj"],
                       cwd=str(td_path),
                       text=True,
+                  ).strip()
+                  assert pt_out.startswith("energy "), f"Unexpected point output: {pt_out}"
+                  run_out = subprocess.check_output(
+                      [
+                          str(exe),
+                          "run",
+                          "--device",
+                          "cpu",
+                          "--gro",
+                          "examples/quickstart/frame.gro",
+                          "--top",
+                          "examples/quickstart/system.top",
+                          "--cutoff",
+                          "0.9",
+                          "--steps",
+                          "5",
+                          "--dt",
+                          "0.001",
+                      ],
+                      cwd=str(td_path),
+                      text=True,
                   )
-                  pt_json = json.loads(pt_out)
-                  assert "potential_kj_mol" in pt_json, f"Unexpected point output: {pt_out}"
+                  run_json = json.loads(run_out)
+                  assert "final_potential_kj_mol" in run_json, f"Unexpected run JSON: {run_out}"
                   print(f"[PASS] Clean-room smoke test succeeded for {archive_path.name} ({ver_out})")
 
           shutil.rmtree(stage_dir)
