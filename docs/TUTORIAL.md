@@ -165,7 +165,7 @@ with MLMMForceServer(adapter, subset_indices=[0, 1, 2, 3], env_cutoff_nm=1.0, us
         external_force_shm=server.shm_spec,
         mlmm_zero_subset_charges=True,
     )
-    print("Final potential (kJ/mol):", res["final_potential_kj_mol"])
+    print("Final step potential (kJ/mol):", res["trajectory"][-1]["potential_kj"])
 ```
 
 ---

@@ -164,7 +164,9 @@ jobs:
                       text=True,
                   )
                   run_json = json.loads(run_out)
-                  assert "final_potential_kj_mol" in run_json, f"Unexpected run JSON: {run_out}"
+                  assert run_json.get("final_step") == 5 and "initial_energies_kj_mol" in run_json, (
+                      f"Unexpected run JSON: {run_out}"
+                  )
                   print(f"[PASS] Clean-room smoke test succeeded for {archive_path.name} ({ver_out})")
 
           shutil.rmtree(stage_dir)
