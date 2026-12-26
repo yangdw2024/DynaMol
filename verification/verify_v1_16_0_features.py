@@ -944,43 +944,44 @@ def test_opv_kpm_onsager_braun_blends(bin_path: Path, run_root: Path) -> dict:
 
 
 def generate_summary_figure(part1: dict, part2: dict, part3: dict) -> Path:
-    import matplotlib
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from pub_plot_style import (
+        add_callout,
+        apply_publication_style,
+        polish_axis,
+        save_publication_figure,
+    )
 
-    plt.rcParams.update({
-        "font.family": "sans-serif",
-        "font.size": 9,
-        "axes.titlesize": 10,
-        "axes.titleweight": "bold",
-        "axes.labelsize": 9,
-        "xtick.labelsize": 8,
-        "ytick.labelsize": 8,
-        "legend.fontsize": 7.5,
-        "figure.dpi": 300,
-    })
-
-    fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.6), constrained_layout=True)
+    _, C = apply_publication_style(preset="acs-bold", palette="okabe-ito", dpi=300)
+    fig, axes = plt.subplots(2, 2, figsize=(11.2, 8.2), constrained_layout=True)
 
     # Panel (a): Moving PME-ML/MM NVE dt-convergence + momentum conservation
     ax = axes[0, 0]
-    colors = ["#D55E00", "#0072B2", "#009E73"]
+    line_colors = [C[1], C[0], C[2]]
     for idx, dt_val in enumerate(part1["dts"]):
         t_h, de_h = part1["traj_curves"][dt_val]
-        ax.plot(t_h, de_h, color=colors[idx], lw=1.8, label=f"dt={dt_val:.4f} ps (max|dE|={part1['drifts'][idx]:.2e})")
-    ax.axhline(0.0, color="#666666", lw=0.8, ls="--")
-    ax.set_title("(a) Bidirectional Moving PME-ML/MM NVE Convergence")
+        ax.plot(
+            t_h,
+            de_h,
+            color=line_colors[idx],
+            lw=2.1,
+            label=f"$\\Delta t$ = {dt_val:.4f} ps (max $|\\Delta E|$ = {part1['drifts'][idx]:.2e})",
+        )
+    ax.axhline(0.0, color="#64748B", lw=0.9, ls="--", zorder=1)
+    ax.set_ylim(-0.62, 1.98)
     ax.set_xlabel("Time (ps)")
-    ax.set_ylabel("Delta E_tot (kJ/mol)")
-    ax.legend(loc="best", frameon=True, framealpha=0.9)
-    ax.text(
-        0.03, 0.05,
-        f"2nd-order ratios: {part1['conv_ratios'][0]:.2f}x, {part1['conv_ratios'][1]:.2f}x\n"
-        f"|dP| CPU={part1['max_dp_cpu']:.1e}, CUDA={part1['dp_cuda']:.1e}",
-        transform=ax.transAxes, fontsize=7.5,
-        bbox=dict(boxstyle="round,pad=0.3", fc="#F5F7FA", ec="#B0BEC5"),
+    ax.set_ylabel(r"$\Delta E_{\mathrm{tot}}$ (kJ/mol)")
+    polish_axis(ax, "(a)", "Bidirectional Moving PME-ML/MM NVE Convergence")
+    ax.legend(loc="upper right", frameon=False, fontsize=7.8)
+    add_callout(
+        ax,
+        0.03,
+        0.05,
+        f"2nd-order ratios: {part1['conv_ratios'][0]:.2f}$\\times$, {part1['conv_ratios'][1]:.2f}$\\times$\n"
+        f"$|\\Delta\\mathbf{{P}}|$ CPU = {part1['max_dp_cpu']:.1e}, CUDA = {part1['dp_cuda']:.1e}",
+        ha="left",
+        va="bottom",
     )
-    ax.grid(alpha=0.25)
 
     # Panel (b): Polystate REST2/HREX & 4k Water ONNX C-ABI vs Python SHM v3 Throughput
     ax = axes[0, 1]
@@ -991,22 +992,23 @@ def generate_summary_figure(part1: dict, part2: dict, part3: dict) -> Path:
         part2["water4k_shm_sps"],
         part2["water4k_onnx_sps"],
     ]
-    bar_cols = ["#90A4AE", "#1976D2", "#F57C00", "#2E7D32"]
-    bars = ax.bar(cats, vals, color=bar_cols, width=0.58, edgecolor="#263238", linewidth=0.7)
+    bar_cols = ["#94A3B8", C[0], C[1], C[2]]
+    bars = ax.bar(cats, vals, color=bar_cols, width=0.54, edgecolor="#0F172A", linewidth=1.0, zorder=3)
     ax.set_yscale("log")
-    ax.set_title("(b) Polystate CUDA Graph & In-Process ONNX C-ABI")
-    ax.set_ylabel("Throughput (steps / s, log)")
+    ax.set_ylabel(r"Throughput ($\mathrm{steps\;s^{-1}}$, log)")
     for b, v in zip(bars, vals):
-        ax.text(b.get_x() + b.get_width() / 2, v * 1.15, f"{v:.0f}", ha="center", va="bottom", fontsize=8, fontweight="bold")
-    ax.set_ylim(min(vals) * 0.5, max(vals) * 3.0)
-    ax.text(
-        0.97, 0.94,
-        f"REST2 captures={part2['rest2_captures']}, launches={part2['rest2_launches']}\n"
-        f"4k ML/MM speedup={part2['water4k_speedup']:.2f}x",
-        transform=ax.transAxes, ha="right", va="top", fontsize=7.5,
-        bbox=dict(boxstyle="round,pad=0.3", fc="#F5F7FA", ec="#B0BEC5"),
+        ax.text(b.get_x() + b.get_width() / 2, v * 1.15, f"{v:.0f}", ha="center", va="bottom", fontsize=8.8, fontweight="bold")
+    ax.set_ylim(min(vals) * 0.5, max(vals) * 3.4)
+    polish_axis(ax, "(b)", "Polystate CUDA Graph & ONNX C-ABI", minor_x=False, minor_y=False, grid_axis="y")
+    add_callout(
+        ax,
+        0.96,
+        0.94,
+        f"REST2: {part2['rest2_captures']} captures / {part2['rest2_launches']} launches\n"
+        f"4k ML/MM ONNX speedup: {part2['water4k_speedup']:.2f}$\\times$",
+        ha="right",
+        va="top",
     )
-    ax.grid(axis="y", alpha=0.25)
 
     # Panel (c): KPM-TLT Optical Conductivity sigma1(omega) & Multi-T mu_TLT(T)
     ax = axes[1, 0]
@@ -1016,52 +1018,56 @@ def generate_summary_figure(part1: dict, part2: dict, part3: dict) -> Path:
     sig_o = [float(r["sigma1_iso_s_cm"]) for r in ord_cond]
     hw_d = [float(r["hbar_omega_ev"]) for r in dis_cond]
     sig_d = [float(r["sigma1_iso_s_cm"]) for r in dis_cond]
-    ax.plot(hw_o, sig_o, "-o", ms=3.2, lw=1.8, color="#1565C0", label="Ordered NFA-BHJ (M_c>=2500 KPM)")
-    ax.plot(hw_d, sig_d, "-s", ms=3.2, lw=1.6, color="#C62828", label="Disordered/Mixed BHJ")
-    ax.set_title("(c) KPM-TLT Kubo-Greenwood sigma1(hw) & mu(T)")
-    ax.set_xlabel("Photon Energy hw (eV)")
-    ax.set_ylabel("AC Conductivity sigma1 (S/cm)")
-    ax.legend(loc="upper right", frameon=True)
-    ax.grid(alpha=0.25)
+    ax.plot(hw_o, sig_o, "-o", ms=4.0, lw=2.1, color=C[0], markeredgecolor="#FFFFFF", markeredgewidth=0.5, label=r"Ordered NFA-BHJ ($M_c \geq 2500$ KPM)")
+    ax.plot(hw_d, sig_d, "-s", ms=4.0, lw=1.9, color=C[1], markeredgecolor="#FFFFFF", markeredgewidth=0.5, label="Disordered / Mixed BHJ")
+    ax.set_xlabel(r"Photon Energy $\hbar\omega$ (eV)")
+    ax.set_ylabel(r"AC Conductivity $\sigma_1$ ($\mathrm{S\;cm^{-1}}$)")
+    polish_axis(ax, "(c)", r"KPM-TLT $\sigma_1(\hbar\omega)$ & $\mu_{\mathrm{TLT}}(T)$")
+    ax.legend(loc="upper right", frameon=False, fontsize=8.0)
 
     # Inset for mu_TLT(T)
-    ax_in = ax.inset_axes([0.42, 0.34, 0.54, 0.44])
+    ax_in = ax.inset_axes([0.42, 0.34, 0.53, 0.43])
     ord_t = [r for r in part3["ordered_nfa"]["temp_rows"] if r["carrier"] == "hole"]
     dis_t = [r for r in part3["disordered_bhj"]["temp_rows"] if r["carrier"] == "hole"]
-    ax_in.plot([float(r["temp_k"]) for r in ord_t], [float(r["mu_tlt_iso_cm2_vs"]) for r in ord_t], "-o", ms=3, color="#1565C0", lw=1.3, label="Ordered")
-    ax_in.plot([float(r["temp_k"]) for r in dis_t], [float(r["mu_tlt_iso_cm2_vs"]) for r in dis_t], "-s", ms=3, color="#C62828", lw=1.3, label="Mixed")
-    ax_in.set_xlabel("T (K)", fontsize=7)
-    ax_in.set_ylabel("mu_TLT", fontsize=7)
-    ax_in.tick_params(labelsize=6.5)
-    ax_in.set_title("mu_TLT(T) cm2/(V*s)", fontsize=7.5)
-    ax_in.grid(alpha=0.25)
+    ax_in.plot([float(r["temp_k"]) for r in ord_t], [float(r["mu_tlt_iso_cm2_vs"]) for r in ord_t], "-o", ms=3.5, color=C[0], lw=1.6)
+    ax_in.plot([float(r["temp_k"]) for r in dis_t], [float(r["mu_tlt_iso_cm2_vs"]) for r in dis_t], "-s", ms=3.5, color=C[1], lw=1.6)
+    ax_in.set_xlabel(r"$T$ (K)", fontsize=7.6, labelpad=2.0)
+    ax_in.set_ylabel(r"$\mu_{\mathrm{TLT}}$", fontsize=7.6, labelpad=2.0)
+    ax_in.tick_params(labelsize=7.0, direction="in", top=True, right=True)
+    ax_in.set_title(r"$\mu_{\mathrm{TLT}}(T)\;(\mathrm{cm^2\;V^{-1}\;s^{-1}})$", fontsize=7.6, fontweight="bold", pad=3.0)
+    for sp in ax_in.spines.values():
+        sp.set_linewidth(0.9)
 
     # Panel (d): OPV Device Efficiency Breakdown & Onsager-Braun Closed Loop
     ax = axes[1, 1]
-    metrics = ["Domain\nPurity", "eta_CT\n(Exciton)", "eta_diss\n(Onsager-Braun)", "eta_coll\n(Transport)", "Est.\nIQE"]
+    metrics = [
+        "Domain\nPurity",
+        "$\\eta_{\\mathrm{CT}}$\n(Exciton)",
+        "$\\eta_{\\mathrm{diss}}$\n(Onsager)",
+        "$\\eta_{\\mathrm{coll}}$\n(Transport)",
+        "Est.\nIQE",
+    ]
     opv_o = part3["ordered_nfa"]["opv"]
     opv_d = part3["disordered_bhj"]["opv"]
     y_o = [opv_o["mean_domain_purity"], opv_o["eta_ct"], opv_o["onsager_braun_eta_diss"], opv_o["eta_coll"], opv_o["estimated_iqe"]]
     y_d = [opv_d["mean_domain_purity"], opv_d["eta_ct"], opv_d["onsager_braun_eta_diss"], opv_d["eta_coll"], opv_d["estimated_iqe"]]
     x = np.arange(len(metrics))
-    w = 0.35
-    b1 = ax.bar(x - w / 2, y_o, w, color="#00897B", edgecolor="#263238", label=f"Ordered NFA (IQE={opv_o['estimated_iqe']:.3f})")
-    b2 = ax.bar(x + w / 2, y_d, w, color="#E65100", edgecolor="#263238", label=f"Mixed BHJ (IQE={opv_d['estimated_iqe']:.3f})")
+    w = 0.36
+    b1 = ax.bar(x - w / 2, y_o, w, color=C[2], edgecolor="#0F172A", linewidth=0.95, zorder=3, label=f"Ordered NFA (IQE = {opv_o['estimated_iqe']:.3f})")
+    b2 = ax.bar(x + w / 2, y_d, w, color=C[1], edgecolor="#0F172A", linewidth=0.95, zorder=3, label=f"Mixed BHJ (IQE = {opv_d['estimated_iqe']:.3f})")
     ax.set_xticks(x, metrics)
-    ax.set_ylim(0.0, 1.18)
+    ax.set_ylim(0.0, 1.24)
     ax.set_ylabel("Efficiency / Purity Metric")
-    ax.set_title("(d) Closed-Loop OPV Device Prediction (Onsager-Braun)")
     for b in list(b1) + list(b2):
         h = b.get_height()
-        ax.text(b.get_x() + b.get_width() / 2, h + 0.02, f"{h:.2f}", ha="center", va="bottom", fontsize=7)
-    ax.legend(loc="upper right", frameon=True)
-    ax.grid(axis="y", alpha=0.25)
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.022, f"{h:.2f}", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+    polish_axis(ax, "(d)", "Closed-Loop OPV Device Prediction", minor_x=False, grid_axis="y")
+    ax.legend(loc="upper right", frameon=False, fontsize=8.0)
 
     out_png = ROOT / "docs" / "images" / "v1_16_0_pme_guard_polystate_opv.png"
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_png, dpi=300)
+    save_publication_figure(fig, out_png, dpi=300)
     plt.close(fig)
-    print(f"\nSaved 300-DPI summary figure: {out_png}")
+    print(f"\nSaved publication 300-DPI summary figure: {out_png}")
     return out_png
 
 

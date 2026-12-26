@@ -14,22 +14,23 @@ from __future__ import annotations
 import argparse
 import csv
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from pub_plot_style import (
+    PALETTES,
+    apply_publication_style,
+    polish_axis,
+    save_publication_figure,
+)
 
 
-PALETTE = [
-    "#1B4F72",  # deep navy
-    "#C0392B",  # crimson
-    "#1E8449",  # emerald
-    "#D68910",  # amber
-    "#6C3483",  # plum
-    "#117A65",  # teal
-]
+PALETTE = PALETTES["okabe-ito"]
 
 
 def read_csv_dict(path: Path) -> tuple[list[str], dict[str, list[str]]]:
@@ -56,7 +57,20 @@ def main() -> None:
     ap.add_argument("--binary-label", default="Binary (p4PM6:ClFFCl)", help="Legend label for binary system")
     ap.add_argument("--ternary-label", default="Ternary (PM6:HDO:BT1)", help="Legend label for ternary system")
     ap.add_argument("--out", required=True, help="Output PNG path (e.g., figure.png)")
-    ap.add_argument("--dpi", type=int, default=300, help="Output DPI (default 300)")
+    ap.add_argument("--dpi", type=int, default=600, help="Output DPI (default 600)")
+    ap.add_argument(
+        "--preset",
+        default="acs-bold",
+        choices=["acs-bold", "nature-clean", "transparent-pub"],
+        help="WaveCraft-aligned publication chart style preset",
+    )
+    ap.add_argument(
+        "--palette",
+        default="okabe-ito",
+        choices=list(PALETTES.keys()),
+        help="Colorblind-safe publication palette",
+    )
+    ap.add_argument("--svg", action="store_true", help="Also emit editable vector .svg beside PNG")
     args = ap.parse_args()
 
     bdir = Path(args.binary_csv)
@@ -64,23 +78,11 @@ def main() -> None:
     out_png = Path(args.out)
     out_png.parent.mkdir(parents=True, exist_ok=True)
 
-    plt.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 9.5,
-            "axes.titlesize": 10.5,
-            "axes.titleweight": "bold",
-            "axes.labelsize": 9.5,
-            "axes.linewidth": 1.0,
-            "legend.fontsize": 8.0,
-            "xtick.direction": "in",
-            "ytick.direction": "in",
-            "xtick.top": True,
-            "ytick.right": True,
-        }
-    )
+    cfg, palette_colors = apply_publication_style(preset=args.preset, palette=args.palette, dpi=args.dpi)
+    global PALETTE
+    PALETTE = palette_colors
 
-    fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.6), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(11.2, 8.2), constrained_layout=True)
     ax_a, ax_b, ax_c, ax_d = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
 
     # -------------------------------------------------------------------------
@@ -118,11 +120,10 @@ def main() -> None:
                     label=f"Ter: {tmpl}",
                 )
                 cidx += 1
-    ax_a.set_title("(a) Component Spatial Density Profile $\\rho_i(z)$")
-    ax_a.set_xlabel("z (nm)")
-    ax_a.set_ylabel("Number Density (nm$^{-3}$)")
-    ax_a.grid(alpha=0.25, linestyle=":")
-    ax_a.legend(frameon=True, framealpha=0.9, ncol=2)
+    polish_axis(ax_a, "(a)", r"Component Spatial Density $\rho_i(z)$", preset=args.preset)
+    ax_a.set_xlabel(r"$z$ (nm)")
+    ax_a.set_ylabel(r"Number Density ($\mathrm{nm}^{-3}$)")
+    ax_a.legend(frameon=False, ncol=2)
 
     # -------------------------------------------------------------------------
     # Panel (b): Selective Intermolecular Aromatic pi-pi Stacking RDF g(r)
@@ -171,11 +172,10 @@ def main() -> None:
                 )
                 cidx += 1
     ax_b.set_xlim(0.20, 1.15)
-    ax_b.set_title("(b) Selective Intermolecular Aromatic $\\pi$-$\\pi$ RDF")
-    ax_b.set_xlabel("r (nm)")
-    ax_b.set_ylabel("g(r)")
-    ax_b.grid(alpha=0.25, linestyle=":")
-    ax_b.legend(frameon=True, framealpha=0.9, fontsize=7.5)
+    polish_axis(ax_b, "(b)", r"Selective Aromatic $\pi$-$\pi$ RDF", preset=args.preset)
+    ax_b.set_xlabel(r"$r$ (nm)")
+    ax_b.set_ylabel(r"$g(r)$")
+    ax_b.legend(frameon=False, fontsize=7.8)
 
     # -------------------------------------------------------------------------
     # Panel (c): Conjugated Plane Orientation (Face-on / Tilted / Edge-on + P2)
@@ -218,8 +218,7 @@ def main() -> None:
         h1, l1 = ax_c.get_legend_handles_labels()
         h2, l2 = ax_c2.get_legend_handles_labels()
         ax_c.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.5, frameon=True, framealpha=0.9)
-    ax_c.set_title("(c) Conjugated-Plane Orientation & Herman's $P_2$")
-    ax_c.grid(axis="y", alpha=0.25, linestyle=":")
+    polish_axis(ax_c, "(c)", r"Conjugated-Plane Orientation & Herman's $P_2$", minor_x=False, preset=args.preset)
 
     # -------------------------------------------------------------------------
     # Panel (d): Component Interface Atom Fraction Evolution (Binary vs Ternary)
@@ -261,19 +260,18 @@ def main() -> None:
                 )
                 cidx += 1
                 has_iface = True
-    ax_d.set_title("(d) Component Interface Fraction Evolution (< 0.40 nm)")
-    ax_d.set_xlabel("Elapsed Time $\\Delta t$ (ps)")
+    polish_axis(ax_d, "(d)", r"Hetero-Interface Atom Fraction ($< 0.40\;\mathrm{nm}$)", preset=args.preset)
+    ax_d.set_xlabel(r"Elapsed Time $\Delta t$ (ps)")
     ax_d.set_ylabel("Heavy Atoms at Hetero-Interface (%)")
-    ax_d.grid(alpha=0.25, linestyle=":")
     if has_iface:
-        ax_d.legend(frameon=True, framealpha=0.9, ncol=2, fontsize=7.8)
+        ax_d.legend(frameon=False, ncol=2, fontsize=7.8)
 
     fig.suptitle(
-        f"DynaMol v1.4 OPV Morphology Comparison: {args.binary_label} vs. {args.ternary_label}",
-        fontsize=12.0,
+        f"DynaMol OPV Morphology Comparison: {args.binary_label} vs. {args.ternary_label}",
+        fontsize=11.5,
         fontweight="bold",
     )
-    fig.savefig(out_png, dpi=args.dpi)
+    save_publication_figure(fig, out_png, dpi=args.dpi, also_svg=args.svg, transparent=cfg["transparent"])
     plt.close(fig)
 
     # Also emit an Origin / DoubaoPlot friendly summary CSV bundle right next to the figure

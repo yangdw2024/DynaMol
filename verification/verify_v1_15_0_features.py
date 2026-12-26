@@ -896,62 +896,116 @@ SOL 216
 
 
 def make_figure(p1: dict, p2: dict, p3: dict) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.5), dpi=300)
-    plt.rcParams.update({"font.size": 9.5})
+    from pub_plot_style import (
+        add_callout,
+        apply_publication_style,
+        polish_axis,
+        save_publication_figure,
+    )
 
-    # Panel A: KPM-TLT O(M_c) linear scaling
+    _, C = apply_publication_style(preset="acs-bold", palette="okabe-ito", dpi=300)
+    fig, axes = plt.subplots(2, 2, figsize=(11.2, 8.2), constrained_layout=True)
+
+    # Panel (a): KPM-TLT O(M_c) linear scaling
     ax = axes[0, 0]
     m = np.array(p1["m_vals"], dtype=float)
     t = np.array(p1["times_ms"], dtype=float)
-    ax.plot(m, t, "o-", color="#1f77b4", lw=2.0, ms=6, label="KPM-TLT ($N_{Cheb}=128$)")
+    ax.plot(m, t, "o-", color=C[0], lw=2.2, ms=6.0, markeredgecolor="#FFFFFF", markeredgewidth=0.8, label=r"KPM-TLT ($N_{\mathrm{Cheb}}=128$)")
     fit = t[-1] * (m / m[-1])
-    ax.plot(m, fit, "--", color="#7f7f7f", lw=1.2, label="$O(M_c)$ linear ref")
-    ax.set_xlabel("Connected $\\pi$-Network Size $M_c$")
+    ax.plot(m, fit, "--", color="#64748B", lw=1.4, label=r"$O(M_c)$ linear reference")
+    ax.set_xlabel(r"Connected $\pi$-Network Size $M_c$")
     ax.set_ylabel("Wall Time (ms)")
-    ax.set_title("A. Linear-Scaling KPM-TLT ($M_c$ up to 2500)")
-    ax.grid(True, alpha=0.3)
-    ax.legend(frameon=False)
+    polish_axis(ax, "(a)", r"Linear-Scaling KPM-TLT ($M_c \leq 2500$)", grid_axis="y")
+    ax.legend(loc="upper left", frameon=False)
+    add_callout(ax, 0.96, 0.14, f"Peak $M_c = {int(m[-1])}$\nWall = {t[-1]:.0f} ms", ha="right", va="bottom")
 
-    # Panel B: REST2 vs T-REMD Acceptance & HREX --fast -> MBAR
+    # Panel (b): REST2 vs T-REMD Acceptance & HREX --fast -> MBAR
     ax = axes[0, 1]
-    labels = ["REST2\n(CPU)", "REST2\n(CUDA --fast)", "T-REMD\n(CUDA --fast)"]
+    labels = ["REST2\n(CPU f64)", "REST2\n(CUDA --fast)", "T-REMD\n(CUDA --fast)"]
     vals = [p2["acc_r2_cpu"], p2["acc_r2_gpu"], p2["acc_tr_gpu"]]
-    colors = ["#2ca02c", "#1f77b4", "#ff7f0e"]
-    bars = ax.bar(labels, vals, color=colors, width=0.55)
+    colors = [C[2], C[0], C[1]]
+    bars = ax.bar(labels, vals, color=colors, width=0.52, edgecolor="#0F172A", linewidth=1.0, zorder=3)
     for b, v in zip(bars, vals):
-        ax.text(b.get_x() + b.get_width() / 2, v + 0.02, f"{v:.3f}", ha="center", va="bottom", fontsize=8.5)
+        ax.text(b.get_x() + b.get_width() / 2, v + 0.025, f"{v:.3f}", ha="center", va="bottom", fontsize=9.0, fontweight="bold")
     ax.set_ylim(0, 1.05)
     ax.set_ylabel("Mean Swap Acceptance Rate")
-    ax.set_title(f"B. REST2 vs T-REMD & HREX --fast ({p2['speedup_hrex']:.2f}x, $|\\Delta G|={p2['dg_diff']:.3f}$ kJ/mol)")
-    ax.grid(True, axis="y", alpha=0.3)
+    polish_axis(ax, "(b)", "GPU REST2, T-REMD & HREX Parity", minor_x=False, grid_axis="y")
+    add_callout(
+        ax,
+        0.96,
+        0.94,
+        f"HREX --fast speedup: {p2['speedup_hrex']:.2f}$\\times$\n"
+        f"MBAR $|\\Delta G_{{\\mathrm{{fast}}}} - \\Delta G_{{f64}}| = {p2['dg_diff']:.3f}$ kJ/mol",
+        ha="right",
+        va="top",
+    )
 
-    # Panel C: --fast ML/MM Speedup & PME-ML/MM FD Parity
+    # Panel (c): --fast ML/MM Speedup & PME-ML/MM FD Parity
     ax = axes[1, 0]
-    ax.bar(["CUDA f64", "CUDA --fast"], [p3["dt_f64_mlmm"], p3["dt_fast_mlmm"]], color=["#7f7f7f", "#d62728"], width=0.45)
-    ax.set_ylabel("Wall Time for 100 Steps (s)")
-    ax.set_title(f"C. --fast ML/MM 2187-Atom Box ({p3['speedup_mlmm']:.2f}x) & PME FD ({p3['pme_fd_rel']:.1e})")
-    ax.grid(True, axis="y", alpha=0.3)
+    c_vals = [p3["dt_f64_mlmm"], p3["dt_fast_mlmm"]]
+    bars_c = ax.bar(
+        ["CUDA f64\n(2187-atom box)", "CUDA --fast\n(8x8 cluster + Graph)"],
+        c_vals,
+        color=["#64748B", C[1]],
+        width=0.44,
+        edgecolor="#0F172A",
+        linewidth=1.0,
+        zorder=3,
+    )
+    for b, v in zip(bars_c, c_vals):
+        ax.text(b.get_x() + b.get_width() / 2, v + max(c_vals) * 0.03, f"{v:.2f} s", ha="center", va="bottom", fontsize=9.0, fontweight="bold")
+    ax.set_ylim(0, max(c_vals) * 1.25)
+    ax.set_ylabel("Wall Time per 100 Steps (s)")
+    polish_axis(ax, "(c)", "GPU-Accelerated PME-ML/MM (SHM v3)", minor_x=False, grid_axis="y")
+    add_callout(
+        ax,
+        0.96,
+        0.94,
+        f"Speedup: {p3['speedup_mlmm']:.2f}$\\times$\n"
+        f"Central FD rel. err: {p3['pme_fd_rel']:.2e}",
+        ha="right",
+        va="top",
+    )
 
-    # Panel D: Peierls J(omega) & NVE Energy Drift
+    # Panel (d): Peierls Phonon Spectral Density J(omega) + dedicated NVE convergence inset
     ax = axes[1, 1]
-    freq = np.array(p1["spec_freq_cm1"])
-    j_w = np.array(p1["spec_j"])
-    ax.plot(freq, j_w, "-", color="#9467bd", lw=1.6, label="$J_{\\mathrm{Peierls}}(\\omega)$")
-    ax.set_xlabel("Frequency $\\omega$ (cm$^{-1}$)")
-    ax.set_ylabel("Spectral Density $J(\\omega)$ (a.u.)")
-    ax.set_title("D. Peierls Phonon Spectrum & PME-ML/MM NVE Drift")
-    ax.grid(True, alpha=0.3)
-    ax2 = ax.twinx()
-    ax2.loglog(p3["nve_dts"], p3["nve_drifts"], "s--", color="#17becf", ms=5, label="NVE $|\\Delta E|$")
-    ax2.set_ylabel("NVE Drift (kJ/mol)", color="#17becf")
-    ax.legend(loc="upper right", frameon=False)
+    freq = np.array(p1["spec_freq_cm1"], dtype=float)
+    j_w = np.array(p1["spec_j"], dtype=float)
+    mask = freq > 0.0
+    j_scale = 1e6
+    ax.plot(freq[mask], j_w[mask] * j_scale, "-", color=C[3], lw=2.2, label=r"$J_{\mathrm{Peierls}}(\omega)$")
+    ax.fill_between(freq[mask], 0.0, j_w[mask] * j_scale, color=C[3], alpha=0.14)
+    ax.set_xscale("log")
+    ax.set_xlim(max(float(np.min(freq[mask])), 15.0), max(float(np.max(freq[mask])) * 1.15, 2500.0))
+    ax.set_ylim(0.0, float(np.max(j_w[mask]) * j_scale) * 1.25)
+    ax.set_xlabel(r"Phonon Frequency $\omega$ ($\mathrm{cm}^{-1}$)")
+    ax.set_ylabel(r"Spectral Density $J(\omega)\;(\times 10^{-6}\;\mathrm{a.u.})$")
+    polish_axis(ax, "(d)", r"Peierls Spectral Density & NVE Scaling", minor_x=False)
+    ax.legend(loc="upper left", frameon=False)
 
-    fig.tight_layout()
+    # Clean dedicated inset placed in open right-hand whitespace (zero peak occlusion!)
+    ax_in = ax.inset_axes([0.55, 0.42, 0.40, 0.46])
+    ax_in.loglog(
+        p3["nve_dts"],
+        p3["nve_drifts"],
+        "s-",
+        color=C[0],
+        lw=1.7,
+        ms=4.8,
+        markeredgecolor="#FFFFFF",
+        markeredgewidth=0.6,
+    )
+    ax_in.set_xlabel(r"$\Delta t$ (ps)", fontsize=7.6, labelpad=2.0)
+    ax_in.set_ylabel(r"$|\Delta E|$ (kJ/mol)", fontsize=7.6, labelpad=2.0)
+    ax_in.set_title("PME-ML/MM NVE", fontsize=7.8, fontweight="bold", pad=3.0)
+    ax_in.tick_params(labelsize=6.8, direction="in", top=True, right=True)
+    for sp in ax_in.spines.values():
+        sp.set_linewidth(0.9)
+
     out_png = REPO_ROOT / "docs" / "images" / "v1_15_0_kpmtlt_rest2_pmemlmm.png"
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_png, dpi=300)
+    save_publication_figure(fig, out_png, dpi=300)
     plt.close(fig)
-    print(f"[Figure] Saved 300-DPI 4-panel figure to {out_png}")
+    print(f"[Figure] Saved publication 300-DPI 4-panel figure to {out_png}")
 
 
 def main() -> None:
