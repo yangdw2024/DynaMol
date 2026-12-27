@@ -31,7 +31,7 @@ jobs:
             bin: dynamol.exe
             cross: "false"
             cuda: "false"
-          - os: windows-latest
+          - os: windows-2022
             target: x86_64-pc-windows-msvc
             asset: dynamol-windows-x86_64-cuda.zip
             ext: .zip
