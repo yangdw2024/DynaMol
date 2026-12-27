@@ -54,7 +54,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Plot Binary vs. Ternary OPV morphology from DynaMol CSV outputs")
     ap.add_argument("--binary-csv", required=True, help="Directory containing Binary dynamol analyze --csv-dir files")
     ap.add_argument("--ternary-csv", required=True, help="Directory containing Ternary dynamol analyze --csv-dir files")
-    ap.add_argument("--binary-label", default="Binary (p4PM6:ClFFCl)", help="Legend label for binary system")
+    ap.add_argument("--binary-label", default="Binary (PM6:NFA-A)", help="Legend label for binary system")
     ap.add_argument("--ternary-label", default="Ternary (PM6:HDO:BT1)", help="Legend label for ternary system")
     ap.add_argument("--out", required=True, help="Output PNG path (e.g., figure.png)")
     ap.add_argument("--dpi", type=int, default=600, help="Output DPI (default 600)")

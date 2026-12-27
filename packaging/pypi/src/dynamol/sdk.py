@@ -126,7 +126,7 @@ def _classify_resname(resname: str) -> str:
         return "O"
     if any(k in up for k in ("DON", "PM6", "PBDB", "D18", "PTB7", "P3HT", "J71")):
         return "D"
-    if any(k in up for k in ("ACC", "BT", "Y6", "BTP", "ITIC", "PCBM", "CLFFCL", "L8BO")):
+    if any(k in up for k in ("ACC", "BT", "Y6", "BTP", "ITIC", "PCBM", "L8BO")):
         return "A"
     return "O"
 

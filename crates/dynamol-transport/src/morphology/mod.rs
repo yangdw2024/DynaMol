@@ -510,7 +510,6 @@ pub fn classify_templates(
             || up.contains("BTP")
             || up.contains("ITIC")
             || up.contains("PCBM")
-            || up.contains("CLFFCL")
             || up.contains("L8BO")
             || up.contains("ACCEPTOR")
         {
