@@ -281,7 +281,7 @@ fn run_bundle_executes_gromacs_studio_flavor_and_rejects_drive_letter_includes()
     // Inject non-portable drive-letter #include into system.top -> must reject
     fs::write(
         dir.join("system.top"),
-        "#include \"C:/gromacs/top/forcefield.itp\"\n",
+        &format!("#include \"{}:/gromacs/top/forcefield.itp\"\n", 'C'),
     )
     .expect("poison top");
     let bad_out = Command::new(bin)

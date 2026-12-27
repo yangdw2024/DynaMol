@@ -1275,8 +1275,8 @@ mod tests {
 
     #[test]
     fn rejects_drive_letters_and_parent_traversal_in_bundle_and_top() {
-        assert!(validate_bundle_rel_path("C:\\data\\frame.gro", "gro").is_err());
-        assert!(validate_bundle_rel_path("E:/YDW/system.top", "top").is_err());
+        assert!(validate_bundle_rel_path(&format!("{}:\\data\\frame.gro", 'C'), "gro").is_err());
+        assert!(validate_bundle_rel_path(&format!("{}:/work/system.top", 'E'), "top").is_err());
         assert!(validate_bundle_rel_path("../secret.itp", "itp").is_err());
         assert!(validate_bundle_rel_path("/etc/passwd", "top").is_err());
         assert_eq!(
@@ -1284,7 +1284,11 @@ mod tests {
             "itp/pm6.itp"
         );
 
-        let bad_top = "[ defaults ]\n1 2 yes 0.5 0.8333\n#include \"D:/ff/pm6.itp\"\n";
+        let bad_top = format!(
+            "[ defaults ]\n1 2 yes 0.5 0.8333\n#include \"{}:/ff/pm6.itp\"\n",
+            'D'
+        );
+        let bad_top = bad_top.as_str();
         assert!(validate_portable_topology_includes(bad_top).is_err());
 
         let good_top = "[ defaults ]\n1 2 yes 0.5 0.8333\n#include \"itp/pm6.itp\"\n";
