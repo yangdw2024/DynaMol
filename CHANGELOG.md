@@ -2,6 +2,21 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.17.0] - 2026-12-26
+
+Backward-compatible minor feature release delivering **OPV Ecosystem `dynamol.run_bundle.v1` Native Execution (`dynamol inspect-bundle` & `dynamol run-bundle`)**, **Live Streaming `dynamol.telemetry.v1` JSONL & GROMACS-Compatible `.xvg` Thermodynamic Suites (`--telemetry-jsonl`, `--xvg-out`)**, **600 DPI Journal `molnova.scene.v1` Export (`--molnova-scene`) & `ecofig.style.v1` Batch Publication Plotter (`pub_plot_style.py`)**, and **CPU `f64` Adaptive Steepest-Descent Pre-Minimization (`--minimize-steps`, `--no-barostat`)** verified end-to-end across `MolForge v0.12.0 → DynaMol v1.17.0 → GROMACS-Studio v0.4.0`.
+
+### Added
+- **`dynamol.run_bundle.v1` Native CLI & Zero-Path-Leak Security (`crates/dynamol-cli/src/ecosystem.rs`, `workflow.rs`, `main.rs`)**:
+  - Added `dynamol inspect-bundle <bundle_dir>` and `dynamol run-bundle <bundle_dir> [--device cpu|cuda] [--fast] [--max-stage-steps <N>] [--stride <M>] [--analyze] [--transport]`, natively supporting both `MolForge v0.12.0` (`dynamol.workflow.v1`, `sha256_chain`, `molforge.provenance.v1`) and `GROMACS-Studio v0.4.0` bundle schemas.
+  - Enforced strict relative-only bundle path & `#include "itp/..."` portability validation (rejecting Windows drive letters, UNC roots, leading `/`, and `..` parent traversal) alongside cryptographic SHA-256 chain verification of `.mdp`, `.itp`, and `provenance.json` artifacts prior to MD execution.
+- **Live Streaming `dynamol.telemetry.v1`, `.xvg` Curves & `molnova.scene.v1` (`crates/dynamol-cli/src/ecosystem.rs`, `run.rs`, `workflow.rs`, `remd.rs`)**:
+  - Added `--telemetry-jsonl <path>` (`--telemetry-append`, `--telemetry-stage`) across `run`, `resume`, `workflow`, `remd`, and `run-bundle`, flushing line-buffered `dynamol.telemetry.v1` records (`step`, `time_ps`, `pot_kj`, `kin_kj`, `tot_kj`, `temp_k`, `pressure_bar`, `density_kg_m3`, `box_nm`, `ns_per_day`, `vram_mib`, `evap_count`, `fmax_kj_mol_nm`, `finished`) 1:1 compatible with `GROMACS-Studio v0.4.0` live dashboard streaming.
+  - Added `--xvg-out <dir>` exporting 8 standard `@TYPE xy` `.xvg` thermodynamic curves (`potential.xvg`, `kinetic.xvg`, `total_energy.xvg`, `temperature.xvg`, `pressure.xvg`, `volume.xvg`, `density.xvg`, `energy_summary.xvg`) and `--molnova-scene <out.json>` generating 600 DPI Okabe-Ito colorblind-safe `molnova.scene.v1` scenes (Donor licorice + Acceptor glossy CPK + translucent solvent + Tachyon AO lighting).
+- **CPU `f64` Steepest-Descent Pre-Minimization & `ecofig.style.v1` Suite (`crates/dynamol-cli/src/run.rs`, `verification/pub_plot_style.py`)**:
+  - Added constraint-aware (`LINCS` + `SETTLE` + `VSite`) adaptive `f64` steepest-descent energy minimization (`cpu_steepest_descent_minimize`) on `--device cpu --minimize-steps <N>` plus `--no-barostat` stage decoupling so multi-stage `minimize -> nvt -> npt/anneal/evaporate` bundles run identically on CPU and CUDA.
+  - Upgraded `verification/pub_plot_style.py` with the `cn-thesis` preset, `export_ecofig_style_v1` / `load_ecofig_style_v1` JSON contract helpers, and a CLI batch multi-panel 600 DPI (`6.50 in` full-width PNG + vector SVG) renderer for OPV `analyze` / `transport` CSV & `.xvg` directories.
+
 ## [1.16.0] - 2026-12-25
 
 Backward-compatible minor feature release delivering **WaveCraft-Aligned Governance & 4-OS Zero-Friction Packaging (`macos-x86_64`, SHA-256 auto-fetching `npx @yangdw2024/dynamol`, multi-arch `sm_80..sm_120` CUDA auto-detection, 3-OS CI matrix, bilingual `README_ZH.md` / `VALIDATION.md` / `TUTORIAL.md`)**, **PME-ML/MM Zero-Double-Counting Guardrails & Bidirectional Polarization (`--mlmm-zero-subset-charges`, `--mlmm-strict-charges`, CPU/CUDA SPME backreaction)**, **GPU Polystate CUDA Graph Slots (`REST2` / `HREX --fast`) & Zero-Dependency In-Process ONNX C-ABI ML/MM (`--external-force-onnx`)**, and **Closed-Loop OPV KPM-TLT Optical Conductivity $\sigma(\omega)$, $\mu_{\text{TLT}}(T)$ & Onsager–Braun Device Efficiency Prediction**.

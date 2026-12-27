@@ -24,19 +24,11 @@ use dynamol_cpu::engine::{
 use dynamol_cpu::ensemble::{CRescale, KB, KJ_MOL_NM3_TO_BAR, RngState};
 use dynamol_cpu::ensemble::{BarostatMode, Checkpoint};
 use dynamol_cpu::film::{WallAtomParams, ZWallConfig};
-#[cfg(feature = "cuda")]
 use dynamol_cpu::lincs::{BondConstraint, LincsSystem};
-#[cfg(not(feature = "cuda"))]
-use dynamol_cpu::lincs::BondConstraint;
 use dynamol_cpu::metad::{CollectiveVariable, Metadynamics2DState, MetadynamicsState};
-#[cfg(feature = "cuda")]
 use dynamol_cpu::settle::{SettleConstraint, SettleSystem};
-#[cfg(not(feature = "cuda"))]
-use dynamol_cpu::settle::SettleConstraint;
 use dynamol_cpu::spme::SpmeParams;
-#[cfg(feature = "cuda")]
-use dynamol_cpu::vsite::VSiteSystem;
-use dynamol_cpu::vsite::{VSiteKind, VirtualSite};
+use dynamol_cpu::vsite::{VSiteKind, VSiteSystem, VirtualSite};
 #[cfg(feature = "cuda")]
 use dynamol_cuda::m3::{AngleGpu, BondGpu, DihedralGpu};
 #[cfg(feature = "cuda")]
@@ -879,6 +871,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let mut mlmm_zero_subset_charges = false;
     let mut mlmm_strict_charges = false;
     let mut spme_zero_net_force = false;
+    let mut no_barostat = false;
+    let mut telemetry_jsonl_out: Option<PathBuf> = None;
+    let mut telemetry_append = false;
+    let mut telemetry_stage: Option<String> = None;
+    let mut xvg_out_dir: Option<PathBuf> = None;
+    let mut molnova_scene_out: Option<PathBuf> = None;
 
     // First scan for --mdp so explicit CLI flags always override .mdp defaults regardless of order.
     let mut p = CommonSimParams::default();
@@ -1099,6 +1097,12 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
             "--temp-end" => { temp_end_k = Some(next(i)?.parse().map_err(|_| "bad --temp-end")?); i += 2; }
             "--minimize-steps" => { p.minimize_steps = next(i)?.parse().map_err(|_| "bad --minimize-steps")?; i += 2; }
             "--minimize-step-nm" => { p.minimize_step_nm = next(i)?.parse().map_err(|_| "bad --minimize-step-nm")?; i += 2; }
+            "--no-barostat" => { no_barostat = true; i += 1; }
+            "--telemetry-jsonl" => { telemetry_jsonl_out = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--telemetry-append" => { telemetry_append = true; i += 1; }
+            "--telemetry-stage" => { telemetry_stage = Some(next(i)?.to_string()); i += 2; }
+            "--xvg-out" => { xvg_out_dir = Some(PathBuf::from(next(i)?)); i += 2; }
+            "--molnova-scene" => { molnova_scene_out = Some(PathBuf::from(next(i)?)); i += 2; }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -1630,6 +1634,10 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         1
     };
 
+    if no_barostat {
+        p.pressure_bar = None;
+    }
+
     let cfg = RunConfig {
         dt_ps: p.dt_ps,
         steps: p.steps,
@@ -1784,6 +1792,16 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         max_mol_charge_residual_e: 1e-4,
     });
 
+    let mut telemetry_writer = match telemetry_jsonl_out.as_deref() {
+        Some(tp) => Some(crate::ecosystem::TelemetryJsonlWriter::open(
+            tp,
+            telemetry_append,
+            telemetry_stage.clone(),
+        )?),
+        None => None,
+    };
+    let mut cpu_em_fmax: Option<f64> = None;
+
     let t0 = Instant::now();
     let nstlist = p.nstlist;
     let steps = p.steps;
@@ -1792,6 +1810,20 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     let minimize_step_nm = p.minimize_step_nm;
     let (summary, gpu_stats, traj_streamed): (dynamol_cpu::engine::RunSummary, GpuRunStats, bool) = match device.as_str() {
         "cpu" => {
+            if minimize_steps > 0 && resume_cpt.is_none() {
+                let (_em_pe, fmax) = cpu_steepest_descent_minimize(
+                    model.gro.cell,
+                    &mut positions,
+                    &topo,
+                    &cfg,
+                    minimize_steps,
+                    minimize_step_nm,
+                )?;
+                cpu_em_fmax = Some(fmax);
+                if let Some(ref mut ds) = dyn_state_opt {
+                    ds.positions.clone_from(&positions);
+                }
+            }
             let s = match (&mut dyn_state_opt, &evap_cfg_opt) {
                 (Some(ds), Some(ecfg)) => run_md(
                     model.gro.cell,
@@ -1814,6 +1846,42 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     None,
                 )?,
             };
+            if let Some(ref mut tw) = telemetry_writer {
+                let cpu_elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let cpu_ns_day = if steps > 0 && cpu_elapsed_ms > 0.0 {
+                    ((steps as f64) * dt_ps / 1000.0) * (86_400_000.0 / cpu_elapsed_ms)
+                } else {
+                    0.0
+                };
+                let cur_masses: &[f64] = dyn_state_opt
+                    .as_ref()
+                    .map_or(&topo.masses, |ds| &ds.masses);
+                let total_mass_amu: f64 = cur_masses.iter().copied().filter(|m| *m > 0.0).sum();
+                let n_atoms_now = summary_atom_count(&s, cur_masses.len());
+                let n_recs = s.trajectory.len();
+                for (idx, rec) in s.trajectory.iter().enumerate() {
+                    let is_last = idx + 1 == n_recs;
+                    tw.emit(crate::ecosystem::TelemetryFrame {
+                        stage_override: None,
+                        step: rec.step,
+                        time_ps: rec.time_ps,
+                        pot_kj: rec.potential_kj,
+                        kin_kj: Some(rec.kinetic_kj),
+                        tot_kj: Some(rec.total_kj),
+                        temp_k: Some(rec.temperature_k),
+                        pressure_bar: Some(rec.pressure_bar),
+                        box_diag_nm: rec.box_diag,
+                        total_mass_amu,
+                        atoms: n_atoms_now,
+                        ns_per_day: if steps > 0 { Some(cpu_ns_day) } else { None },
+                        vram_mib: None,
+                        evap_count: evap_cfg_opt.as_ref().map(|_| s.evaporation_events.len() as u64),
+                        fmax_kj_mol_nm: if steps == 0 { cpu_em_fmax } else { None },
+                        finished: is_last,
+                        converged: if steps == 0 { cpu_em_fmax.map(|fm| fm <= 1000.0) } else { None },
+                    })?;
+                }
+            }
             (s, GpuRunStats::default(), false)
         }
         "cuda" => {
@@ -1841,6 +1909,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                     print_forces,
                     traj_out.as_deref().map(|p| (p, traj_compressed)),
                     fep_eval_lambdas_spec.is_some(),
+                    telemetry_writer.as_mut(),
                 )?;
                 (s, gs, traj_out.is_some())
             }
@@ -2415,6 +2484,40 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         out["mlmm_subset_charges_zeroed"] = json!(mlmm_zero_subset_charges);
         out["mlmm_zeroed_charge_count"] = json!(mlmm_zeroed_count);
         out["mlmm_nonzero_classical_charges_count"] = json!(mlmm_nonzero_classical_count);
+    }
+    if let Some(fmax) = cpu_em_fmax {
+        out["minimize_fmax_kj_mol_nm"] = json!(fmax);
+    }
+    if let Some(ref tp) = telemetry_jsonl_out {
+        out["telemetry_jsonl"] = json!(tp.display().to_string());
+    }
+    if let Some(ref xdir) = xvg_out_dir {
+        let total_mass_final: f64 = final_masses.iter().copied().filter(|m| *m > 0.0).sum();
+        let xvg_files = crate::ecosystem::write_xvg_suite(xdir, &summary.trajectory, total_mass_final)?;
+        out["xvg_files"] = json!(xvg_files);
+    }
+    if let Some(ref mscene) = molnova_scene_out {
+        let mut res_names: Vec<String> = model.top.blocks.iter().map(|b| b.name.clone()).collect();
+        if res_names.is_empty() {
+            for a in &model.gro.atoms {
+                if !res_names.contains(&a.residue_name) {
+                    res_names.push(a.residue_name.clone());
+                }
+            }
+        }
+        let struct_for_scene = gro_out.as_deref().unwrap_or(&gro_path);
+        let top_for_scene = top_out.as_deref().unwrap_or(&top_path);
+        let scene_title = model.top.system.trim();
+        let title_str = if scene_title.is_empty() { "DynaMol MD Scene" } else { scene_title };
+        crate::ecosystem::write_molnova_scene_v1(
+            mscene,
+            title_str,
+            struct_for_scene,
+            traj_out.as_deref(),
+            Some(top_for_scene),
+            &res_names,
+        )?;
+        out["molnova_scene"] = json!(mscene.display().to_string());
     }
     if print_forces {
         out["initial_forces_kj_mol_nm"] = json!(summary.initial_eval.forces);
@@ -3262,6 +3365,7 @@ fn run_md_cuda(
     read_initial_forces: bool,
     traj_sink: Option<(&Path, bool)>,
     collect_frames: bool,
+    mut telemetry_writer: Option<&mut crate::ecosystem::TelemetryJsonlWriter>,
 ) -> Result<(RunSummary, GpuRunStats), String> {
     let effective_fast = fast_mode && topo.alchemical.is_none();
     let fast_mode = effective_fast;
@@ -3678,6 +3782,13 @@ fn run_md_cuda(
         });
     };
 
+    let mut active_total_mass_amu: f64 = active_topo
+        .masses
+        .iter()
+        .copied()
+        .filter(|m| *m > 0.0)
+        .sum();
+    let t_cuda_wall = Instant::now();
     push_record(
         &mut trajectory,
         step_offset,
@@ -3691,6 +3802,29 @@ fn run_md_cuda(
         e0.dhdl_vdw + du_dc0_dhdl,
         e0.dhdl_coul,
     );
+    if let Some(tw) = telemetry_writer.as_deref_mut()
+        && let Some(rec0) = trajectory.last()
+    {
+        tw.emit(crate::ecosystem::TelemetryFrame {
+            stage_override: None,
+            step: rec0.step,
+            time_ps: rec0.time_ps,
+            pot_kj: rec0.potential_kj,
+            kin_kj: Some(rec0.kinetic_kj),
+            tot_kj: Some(rec0.total_kj),
+            temp_k: Some(rec0.temperature_k),
+            pressure_bar: Some(rec0.pressure_bar),
+            box_diag_nm: rec0.box_diag,
+            total_mass_amu: active_total_mass_amu,
+            atoms: positions.len(),
+            ns_per_day: None,
+            vram_mib: Some((peak_vram as f64) / (1024.0 * 1024.0)),
+            evap_count: evaporation.as_ref().map(|_| 0u64),
+            fmax_kj_mol_nm: None,
+            finished: cfg.steps == 0,
+            converged: if cfg.steps == 0 && minimize_steps > 0 { Some(true) } else { None },
+        })?;
+    }
     if collect_frames {
         sampled_frames.push(dynamol_cpu::engine::SampledFrame {
             topology_version: cur_topo_version,
@@ -4090,6 +4224,35 @@ fn run_md_cuda(
                 es.dhdl_vdw + du_dc_s_dhdl,
                 es.dhdl_coul,
             );
+            if let Some(tw) = telemetry_writer.as_deref_mut()
+                && let Some(rec) = trajectory.last()
+            {
+                let elapsed_ms = t_cuda_wall.elapsed().as_secs_f64() * 1000.0;
+                let live_ns_day = if elapsed_ms > 0.0 && s_end > 0 {
+                    ((s_end as f64) * cfg.dt_ps / 1000.0) * (86_400_000.0 / elapsed_ms)
+                } else {
+                    0.0
+                };
+                tw.emit(crate::ecosystem::TelemetryFrame {
+                    stage_override: None,
+                    step: rec.step,
+                    time_ps: rec.time_ps,
+                    pot_kj: rec.potential_kj,
+                    kin_kj: Some(rec.kinetic_kj),
+                    tot_kj: Some(rec.total_kj),
+                    temp_k: Some(rec.temperature_k),
+                    pressure_bar: Some(rec.pressure_bar),
+                    box_diag_nm: rec.box_diag,
+                    total_mass_amu: active_total_mass_amu,
+                    atoms: active_topo.masses.len(),
+                    ns_per_day: Some(live_ns_day),
+                    vram_mib: Some((peak_vram as f64) / (1024.0 * 1024.0)),
+                    evap_count: evaporation.as_ref().map(|_| evaporation_events.len() as u64),
+                    fmax_kj_mol_nm: None,
+                    finished: s_end == cfg.steps,
+                    converged: None,
+                })?;
+            }
             if collect_frames {
                 let (fr_pos, _, fr_cell) = eng.get_state()?;
                 sampled_frames.push(dynamol_cpu::engine::SampledFrame {
@@ -4131,6 +4294,12 @@ fn run_md_cuda(
                         .map(|(idx, _)| idx)
                         .collect();
                     active_topo = active_topo.rebuild_from_kept_indices(&kept_old);
+                    active_total_mass_amu = active_topo
+                        .masses
+                        .iter()
+                        .copied()
+                        .filter(|m| *m > 0.0)
+                        .sum();
                     if cfg.disp_corr == DispCorr::EnerPres {
                         avg_c6 = active_topo.avg_c6();
                     }
@@ -4319,6 +4488,107 @@ fn run_md_cuda(
     ))
 }
 
+fn summary_atom_count(s: &dynamol_cpu::engine::RunSummary, fallback: usize) -> usize {
+    if !s.final_positions.is_empty() {
+        s.final_positions.len()
+    } else {
+        fallback
+    }
+}
+
+fn max_force_norm_massive(forces: &[dynamol_core::Vec3], masses: &[f64]) -> f64 {
+    let mut fmax = 0.0_f64;
+    for (f, &m) in forces.iter().zip(masses) {
+        if m > 0.0 {
+            let fnrm = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+            if fnrm > fmax {
+                fmax = fnrm;
+            }
+        }
+    }
+    fmax
+}
+
+fn cpu_steepest_descent_minimize(
+    cell: dynamol_core::Cell,
+    positions: &mut [dynamol_core::Vec3],
+    topo: &FullTopology,
+    cfg: &RunConfig,
+    max_steps: u64,
+    init_step_nm: f64,
+) -> Result<(f64, f64), String> {
+    let vsite_opt = if topo.vsites.is_empty() {
+        None
+    } else {
+        Some(VSiteSystem::new(topo.vsites.clone(), &topo.masses)?)
+    };
+    if let Some(ref vs) = vsite_opt {
+        vs.construct_positions(cell, positions)?;
+    }
+    let active_c = topo.active_constraints(cfg.use_lincs);
+    let lincs_opt = if active_c.is_empty() {
+        None
+    } else {
+        Some(LincsSystem::new(
+            active_c,
+            &topo.masses,
+            cfg.lincs_order,
+            cfg.lincs_iter,
+        )?)
+    };
+    let settle_opt = if topo.settles.is_empty() {
+        None
+    } else {
+        Some(SettleSystem::new(topo.settles.clone(), &topo.masses)?)
+    };
+
+    let mut cur = dynamol_cpu::engine::evaluate_full(cell, positions, topo, cfg)?;
+    let mut cur_pe = cur.energies.total_potential();
+    let mut fmax = max_force_norm_massive(&cur.forces, &topo.masses);
+    let mut step_nm = init_step_nm.clamp(1e-5, 0.05);
+    let mut trial = positions.to_vec();
+    let dt_proj = cfg.dt_ps.max(0.001);
+
+    for _ in 0..max_steps {
+        if !fmax.is_finite() {
+            return Err("non-finite force encountered during CPU steepest-descent minimization".into());
+        }
+        if fmax < 1e-4 || step_nm < 1e-8 {
+            break;
+        }
+        trial.copy_from_slice(positions);
+        let inv_fmax = 1.0 / fmax;
+        for ((tp, f), &m) in trial.iter_mut().zip(&cur.forces).zip(&topo.masses) {
+            if m > 0.0 {
+                tp[0] += step_nm * f[0] * inv_fmax;
+                tp[1] += step_nm * f[1] * inv_fmax;
+                tp[2] += step_nm * f[2] * inv_fmax;
+            }
+        }
+        if let Some(ref lincs) = lincs_opt {
+            let _ = lincs.constrain_positions(cell, positions, &mut trial, dt_proj)?;
+        }
+        if let Some(ref settle) = settle_opt {
+            let _ = settle.constrain_positions(cell, positions, &mut trial, dt_proj)?;
+        }
+        if let Some(ref vs) = vsite_opt {
+            vs.construct_positions(cell, &mut trial)?;
+        }
+        let cand = dynamol_cpu::engine::evaluate_full(cell, &trial, topo, cfg)?;
+        let cand_pe = cand.energies.total_potential();
+        if cand_pe.is_finite() && cand_pe < cur_pe {
+            positions.copy_from_slice(&trial);
+            cur = cand;
+            cur_pe = cand_pe;
+            fmax = max_force_norm_massive(&cur.forces, &topo.masses);
+            step_nm = (step_nm * 1.2).min(0.05);
+        } else {
+            step_nm *= 0.5;
+        }
+    }
+    Ok((cur_pe, fmax))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ConstraintMode, TopologyBuildOptions, build_full_topology_with_options};
@@ -4424,3 +4694,4 @@ Mix
         assert!(hmr_topo.bonded.is_empty());
     }
 }
+

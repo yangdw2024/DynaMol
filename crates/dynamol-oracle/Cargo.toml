@@ -11,4 +11,4 @@ categories.workspace = true
 readme = "../../README.md"
 
 [dependencies]
-dynamol-core = { version = "1.16.0", path = "../dynamol-core" }
+dynamol-core = { version = "1.17.0", path = "../dynamol-core" }

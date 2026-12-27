@@ -129,6 +129,10 @@ dynamol remd --mode tremd --device cpu \
   --gro examples/quickstart/frame.gro \
   --top examples/quickstart/system.top \
   --temps 300,330,360 --steps 50 --exchange-every 10 --threads 3
+
+# 5. 跨仓标准包校验与一键执行（无缝消费 MolForge v0.12+ / GROMACS-Studio v0.4+ 导出的 dynamol.run_bundle.v1）
+# dynamol inspect-bundle ./opv_bundle
+# dynamol run-bundle ./opv_bundle --device cuda --fast --analyze --transport
 ```
 
 进阶 OPV 薄膜动态溶剂蒸发、REST2/HREX → MBAR 自由能与 PyTorch/ONNX 混合 ML/MM 完整流程请阅读 [**`docs/TUTORIAL.md`**](docs/TUTORIAL.md)。
@@ -151,7 +155,7 @@ dynamol remd --mode tremd --device cpu \
 ## 生态边界与分工
 
 - **DynaMol**（本仓库）：洁净室 Rust + CUDA 经典分子动力学、增强采样自由能、混合 ML/MM 与 OPV 薄膜蒸发/输运计算引擎。
-- [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI)：面向外部 GROMACS 的桌面端 PyQt5 可视化工作流与 `.mdp` 参数校验前端。
+- [**GROMACS-Studio**](https://github.com/yangdw2024/GROMACS-Studio) / [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI)：桌面端 MD 编排工作台，原生支持 `dynamol.run_bundle.v1` 打包与 `dynamol.telemetry.v1` / `.xvg` 实时监控。
 - [**CalChem**](https://github.com/yangdw2024/CalChem)：原生 Rust/CUDA 量子化学求解器（可直接与 `DynaMolEngine.import_qc_couplings` 对接计算电子转移积分 $V_{ij}$）。
 - [**MolForge**](https://github.com/yangdw2024/MolForge)：AI 原生 2D/3D 分子搭建与多引擎计算编排工作台。
 - [**MolNova**](https://github.com/yangdw2024/MolNova)：纯原生 `wgpu` 大体系三维分子与 `.gro` / `.pdb` / `.xtc` 轨迹渲染平台。

@@ -144,6 +144,10 @@ dynamol remd --mode tremd --device cpu \
   --top examples/quickstart/system.top \
   --temps 300,330,360 --steps 50 --exchange-every 10 --threads 3
 
+# 5. Portable OPV Ecosystem Bundle Verification & Execution (MolForge / GROMACS-Studio -> DynaMol)
+# dynamol inspect-bundle ./opv_bundle
+# dynamol run-bundle ./opv_bundle --device cuda --fast --analyze --transport
+
 # 5. Production GPU-resident 2D thin-film OPV evaporation template (requires --features cuda)
 # dynamol run --device cuda --fast --gro film.gro --top system.top \
 #   --cutoff 1.2 --lj-modifier shift --spme-grid 32,32,64 --3dc --ewald-zfac 3.0 \
@@ -169,7 +173,7 @@ dynamol remd --mode tremd --device cpu \
 ## Ecosystem Boundaries
 
 - **DynaMol** (this repo): Native Rust + CUDA classical MD, free-energy, hybrid ML/MM, and OPV thin-film evaporation/transport engine.
-- [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI): Desktop PyQt5 GUI orchestration & MDP validation frontend for external GROMACS workflows.
+- [**GROMACS-Studio**](https://github.com/yangdw2024/GROMACS-Studio) / [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI): Desktop Tauri/PyQt5 orchestration, `dynamol.run_bundle.v1` packager, and live `dynamol.telemetry.v1` / `.xvg` workbench.
 - [**CalChem**](https://github.com/yangdw2024/CalChem): Native Rust/CUDA quantum chemistry solver (connects to `DynaMolEngine.import_qc_couplings` for $V_{ij}$ transfer integrals).
 - [**MolForge**](https://github.com/yangdw2024/MolForge): AI-native 2D/3D molecular preparation and workflow workbench.
 - [**MolNova**](https://github.com/yangdw2024/MolNova): Native `wgpu` 3D molecular and `.gro` / `.pdb` / `.xtc` trajectory visualizer.

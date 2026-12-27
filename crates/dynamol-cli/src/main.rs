@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 mod analyze;
 mod bonded;
+mod ecosystem;
 mod export;
 mod inspect;
 mod mbar;
@@ -29,6 +30,8 @@ CORE SUBCOMMANDS:
   resume          Resume MD bit-exactly from a checksummed atomic checkpoint (--checkpoint-in)
   rerun           Recompute frame-by-frame energies, forces, and virials on .xtc or .dmtj trajectories
   workflow        Execute declarative multi-stage MD plan (minimize -> NVT -> NPT -> evaporation -> annealing)
+  run-bundle      Execute portable OPV ecosystem bundle (dynamol.run_bundle.v1 -> telemetry.jsonl + .xvg + molnova.scene.v1)
+  inspect-bundle  Validate dynamol.run_bundle.v1 manifest, zero-drive-path #include rules, and SHA-256 provenance chain
   analyze         Compute OPV observables from .dmtj or .xtc (IE, FVR, rho(z), selective pi-pi RDF, MSD/D, P2)
   transport       Compute OPV 3D domain purity, pi-pi percolation & Marcus kMC mobility (--morphology-adv --transport)
   wham            Reconstruct PMF free energy profiles with bootstrap error bars from Umbrella Sampling windows
@@ -65,6 +68,12 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "workflow") {
         return workflow::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "run-bundle") {
+        return ecosystem::run_bundle_cli(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "inspect-bundle") {
+        return ecosystem::run_inspect_bundle_cli(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "wham") {
         return wham::run(&args[1..]);

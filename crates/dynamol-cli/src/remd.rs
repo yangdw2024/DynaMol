@@ -1159,6 +1159,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut checkpoint_in: Option<PathBuf> = None;
     let mut demux_out: Option<PathBuf> = None;
     let mut demux_format = DemuxFormat::Both;
+    let mut telemetry_jsonl_out: Option<PathBuf> = None;
+    let mut xvg_out_dir: Option<PathBuf> = None;
+    let mut molnova_scene_out: Option<PathBuf> = None;
 
     let mut i = 0usize;
     let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
@@ -1312,6 +1315,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     "both" => DemuxFormat::Both,
                     _ => return Err(format!("unknown --demux-format '{f}' (expected xtc|dmtj|both)")),
                 };
+            }
+            "--telemetry-jsonl" => {
+                telemetry_jsonl_out = Some(PathBuf::from(next_val(&mut i, "--telemetry-jsonl")?))
+            }
+            "--xvg-out" => xvg_out_dir = Some(PathBuf::from(next_val(&mut i, "--xvg-out")?)),
+            "--molnova-scene" => {
+                molnova_scene_out = Some(PathBuf::from(next_val(&mut i, "--molnova-scene")?))
             }
             other => return Err(format!("unknown flag for `dynamol remd`: {other}")),
         }
@@ -2884,7 +2894,76 @@ pub fn run(args: &[String]) -> Result<(), String> {
         reus_windows_json = Some(wjson_path.display().to_string());
     }
 
+    if let Some(ref tp) = telemetry_jsonl_out {
+        let mut tw = crate::ecosystem::TelemetryJsonlWriter::open(
+            tp,
+            false,
+            Some(format!("remd_{}", mode.as_str())),
+        )?;
+        let total_mass_amu: f64 = base_topo.masses.iter().copied().filter(|m| *m > 0.0).sum();
+        let ns_day = if elapsed_s > 0.0 {
+            ((total_steps as f64) * p.dt_ps / 1000.0) * (86_400.0 / elapsed_s)
+        } else {
+            0.0
+        };
+        tw.emit(crate::ecosystem::TelemetryFrame {
+            stage_override: None,
+            step: cumulative_steps,
+            time_ps: (cumulative_steps as f64) * p.dt_ps,
+            pot_kj: mean_u_per_state.first().copied().unwrap_or(0.0),
+            kin_kj: None,
+            tot_kj: None,
+            temp_k: temps.first().copied(),
+            pressure_bar: p.pressure_bar,
+            box_diag_nm: model.gro.cell.diagonal,
+            total_mass_amu,
+            atoms: model.gro.atoms.len(),
+            ns_per_day: Some(ns_day),
+            vram_mib: None,
+            evap_count: None,
+            fmax_kj_mol_nm: None,
+            finished: true,
+            converged: None,
+        })?;
+    }
+    if let Some(ref xdir) = xvg_out_dir {
+        fs::create_dir_all(xdir).map_err(|e| format!("create {}: {e}", xdir.display()))?;
+        let xvg_pot = xdir.join("remd_state_potential.xvg");
+        let mut w = BufWriter::new(File::create(&xvg_pot).map_err(|e| e.to_string())?);
+        writeln!(w, "# DynaMol {} REMD Mean Potential per State", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| e.to_string())?;
+        writeln!(w, "@    title \"REMD Mean Potential Energy\"").map_err(|e| e.to_string())?;
+        writeln!(w, "@    xaxis  label \"State Index\"").map_err(|e| e.to_string())?;
+        writeln!(w, "@    yaxis  label \"Potential Energy (kJ/mol)\"").map_err(|e| e.to_string())?;
+        writeln!(w, "@TYPE xy").map_err(|e| e.to_string())?;
+        for (s_idx, &mu) in mean_u_per_state.iter().enumerate() {
+            writeln!(w, "{:6}  {:16.6}", s_idx, mu).map_err(|e| e.to_string())?;
+        }
+        w.flush().map_err(|e| e.to_string())?;
+    }
+    if let Some(ref mscene) = molnova_scene_out {
+        let mut res_names: Vec<String> = model.top.blocks.iter().map(|b| b.name.clone()).collect();
+        if res_names.is_empty() {
+            for a in &model.gro.atoms {
+                if !res_names.contains(&a.residue_name) {
+                    res_names.push(a.residue_name.clone());
+                }
+            }
+        }
+        crate::ecosystem::write_molnova_scene_v1(
+            mscene,
+            "DynaMol REMD Scene",
+            &gro_path,
+            demux_out.as_deref(),
+            Some(&top_path),
+            &res_names,
+        )?;
+    }
+
     let summary_json = json!({
+        "telemetry_jsonl": telemetry_jsonl_out.as_ref().map(|p| p.display().to_string()),
+        "xvg_dir": xvg_out_dir.as_ref().map(|p| p.display().to_string()),
+        "molnova_scene": molnova_scene_out.as_ref().map(|p| p.display().to_string()),
         "mode": mode.as_str(),
         "device": match device { DeviceKind::Cpu => "cpu", DeviceKind::Cuda => "cuda" },
         "fast": fast_mode,

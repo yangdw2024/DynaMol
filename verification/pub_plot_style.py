@@ -1,17 +1,22 @@
 """
 Unified Publication-Grade Chart Style Engine for DynaMol (`ecofig.style.v1`).
 
-Directly aligned with WaveCraft's `frontend/src/utils/chartTheme.ts` and
-ACS / JACS / JPCL / Nature / Adv. Mater. print-scale typography rules:
+Directly aligned with WaveCraft's `frontend/src/utils/chartTheme.ts`,
+GROMACS-Studio's `ecofig.style.v1` contract, and ACS / JACS / JPCL / Nature /
+Adv. Mater. / CN-Thesis print-scale typography rules:
 - Pure white (#FFFFFF) or Alpha-transparent publication canvas (never dark chrome bleed)
 - Bold Arial / Helvetica sans-serif + crisp STIX/sans-serif math typography
 - WaveCraft canonical palettes (`okabe-ito`, `classic-br`, `teal-violet`, `origin-ink`)
-- Four-spine closed box (`acs-bold`) or clean L-axes (`nature-clean`) with inward ticks
-- Simultaneous 300/600 DPI raster PNG + optional true vector SVG/PDF export
+- Four-spine closed box (`acs-bold`, `cn-thesis`) or clean L-axes (`nature-clean`) with inward ticks
+- Simultaneous 300/600 DPI 1:1 print-scale (`6.50 in` full-width) raster PNG + vector SVG export
+- Batch OPV `analyze` / `transport` CSV & `.xvg` multi-panel suite CLI
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
+import json
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +25,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import AutoMinorLocator
+
+ECOFIG_STYLE_SCHEMA = "ecofig.style.v1"
 
 PALETTES: dict[str, list[str]] = {
     # WaveCraft canonical Okabe-Ito colorblind-safe Nature/Science palette
@@ -96,6 +103,23 @@ PRESETS: dict[str, dict[str, Any]] = {
         "tick_size": 8.4,
         "legend_size": 8.0,
     },
+    "cn-thesis": {
+        "bg": "#FFFFFF",
+        "transparent": False,
+        "ink": "#000000",
+        "sub_ink": "#1E293B",
+        "spine_lw": 1.20,
+        "tick_w": 1.10,
+        "box_frame": True,
+        "grid": False,
+        "grid_alpha": 0.20,
+        "font_weight": "semibold",
+        "font_size": 9.8,
+        "title_size": 10.5,
+        "label_size": 10.0,
+        "tick_size": 8.8,
+        "legend_size": 8.4,
+    },
     "transparent-pub": {
         "bg": "none",
         "transparent": True,
@@ -116,6 +140,61 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def export_ecofig_style_v1(
+    preset: str = "acs-bold",
+    palette: str = "okabe-ito",
+    dpi: int = 600,
+    width_in: float = 6.50,
+) -> dict[str, Any]:
+    """Serialize an `ecofig.style.v1` JSON manifest compatible across WaveCraft, GROMACS-Studio, and DynaMol."""
+    cfg = PRESETS.get(preset, PRESETS["acs-bold"])
+    colors = PALETTES.get(palette, PALETTES["okabe-ito"])
+    return {
+        "schema": ECOFIG_STYLE_SCHEMA,
+        "preset": preset if preset in PRESETS else "acs-bold",
+        "palette": palette if palette in PALETTES else "okabe-ito",
+        "colors": colors,
+        "canvas": {
+            "background": cfg["bg"],
+            "transparent": bool(cfg["transparent"]),
+            "dpi": int(dpi),
+            "full_width_in": float(width_in),
+            "single_col_in": 3.33,
+        },
+        "typography": {
+            "font_sans": ["Arial", "Helvetica", "DejaVu Sans", "Microsoft YaHei"],
+            "font_weight": cfg["font_weight"],
+            "font_size_pt": cfg["font_size"],
+            "title_size_pt": cfg["title_size"],
+            "label_size_pt": cfg["label_size"],
+            "tick_size_pt": cfg["tick_size"],
+            "legend_size_pt": cfg["legend_size"],
+        },
+        "axes": {
+            "box_frame": bool(cfg["box_frame"]),
+            "spine_linewidth_pt": cfg["spine_lw"],
+            "tick_width_pt": cfg["tick_w"],
+            "tick_direction": "in",
+            "minor_ticks": True,
+            "grid": bool(cfg["grid"]),
+        },
+    }
+
+
+def load_ecofig_style_v1(style_json_path: Path) -> tuple[str, str, int, float]:
+    """Load `(preset, palette, dpi, width_in)` from an `ecofig.style.v1` JSON file."""
+    payload = json.loads(style_json_path.read_text(encoding="utf-8"))
+    schema = payload.get("schema", "")
+    if schema != ECOFIG_STYLE_SCHEMA:
+        raise ValueError(f"Unsupported ecofig schema '{schema}' (expected {ECOFIG_STYLE_SCHEMA})")
+    preset = str(payload.get("preset", "acs-bold"))
+    palette = str(payload.get("palette", "okabe-ito"))
+    canvas = payload.get("canvas") or {}
+    dpi = int(canvas.get("dpi", 600))
+    width_in = float(canvas.get("full_width_in", 6.50))
+    return preset, palette, dpi, width_in
+
+
 def apply_publication_style(
     preset: str = "acs-bold",
     palette: str = "okabe-ito",
@@ -134,6 +213,7 @@ def apply_publication_style(
                 "DejaVu Sans",
                 "Microsoft YaHei",
             ],
+            "axes.unicode_minus": False,
             "mathtext.fontset": "dejavusans",
             "mathtext.default": "regular",
             "font.size": cfg["font_size"],
@@ -170,8 +250,8 @@ def apply_publication_style(
             "ytick.minor.size": 2.4,
             "legend.fontsize": cfg["legend_size"],
             "legend.frameon": False,
-            "lines.linewidth": 2.0,
-            "lines.markersize": 5.2,
+            "lines.linewidth": 1.85,
+            "lines.markersize": 4.8,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
             "svg.fonttype": "none",
@@ -291,3 +371,266 @@ def save_publication_figure(
             pad_inches=0.08,
         )
     return out_png
+
+
+def _read_numeric_csv(csv_path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    lines = [
+        ln
+        for ln in csv_path.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    if not lines:
+        return [], []
+    reader = csv.DictReader(lines)
+    headers = list(reader.fieldnames or [])
+    rows = [dict(r) for r in reader]
+    return headers, rows
+
+
+def _read_xvg_xy(xvg_path: Path) -> tuple[str, str, list[float], list[float]]:
+    title = xvg_path.stem
+    ylabel = "Value"
+    xs: list[float] = []
+    ys: list[float] = []
+    for raw in xvg_path.read_text(encoding="utf-8").splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        if ln.startswith("@"):
+            if "title" in ln and '"' in ln:
+                parts = ln.split('"')
+                if len(parts) >= 2:
+                    title = parts[1]
+            elif "yaxis" in ln and "label" in ln and '"' in ln:
+                parts = ln.split('"')
+                if len(parts) >= 2:
+                    ylabel = parts[1]
+            continue
+        cols = ln.split()
+        if len(cols) >= 2:
+            try:
+                xs.append(float(cols[0]))
+                ys.append(float(cols[1]))
+            except ValueError:
+                continue
+    return title, ylabel, xs, ys
+
+
+def _try_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        v = float(str(val).strip())
+        return v if v == v else None
+    except ValueError:
+        return None
+
+
+def render_opv_csv_suite(
+    csv_dir: Path,
+    out_png: Path,
+    *,
+    xvg_dir: Path | None = None,
+    preset: str = "acs-bold",
+    palette: str = "okabe-ito",
+    dpi: int = 600,
+    width_in: float = 6.50,
+    also_svg: bool = True,
+) -> dict[str, Any]:
+    """
+    Auto-discover DynaMol `analyze` / `transport` CSVs (and optional `.xvg` files)
+    and render a 1:1 print-scale (`6.50 in` full-text-width, 600 DPI) multi-panel figure.
+    """
+    cfg, colors = apply_publication_style(preset=preset, palette=palette, dpi=dpi)
+    transparent = bool(cfg["transparent"])
+
+    panels: list[tuple[str, str, str, list[tuple[str, list[float], list[float]]]]] = []
+
+    # 1. Thermodynamic XVG curves if provided
+    if xvg_dir is not None and xvg_dir.is_dir():
+        for xvg_name in ("potential.xvg", "temperature.xvg", "density.xvg"):
+            xp = xvg_dir / xvg_name
+            if xp.is_file():
+                t, yl, xs, ys = _read_xvg_xy(xp)
+                if len(xs) >= 2:
+                    panels.append((t, "Time (ps)", yl, [(xp.stem, xs, ys)]))
+                    if len(panels) >= 2:
+                        break
+
+    # 2. Canonical OPV morphology & transport CSVs
+    csv_specs = [
+        ("time_series.csv", "MD Trajectory Time Series", "Time (ps)", "Observable"),
+        ("rho_z.csv", "Vertical Density Profile", "z (nm)", "Density (kg/m$^3$)"),
+        ("rdf.csv", "Radial Distribution g(r)", "r (nm)", "g(r)"),
+        ("msd.csv", "Mean-Square Displacement", "Lag Time (ps)", "MSD (nm$^2$)"),
+        ("orientation_p2.csv", "Orientational Order P$_2$", "z or Frame", "P$_2$"),
+        ("marcus_kmc_transport.csv", "Charge-Carrier Mobility", "Component", "Mobility (cm$^2$ V$^{-1}$ s$^{-1}$)"),
+        ("exciton_dynamics.csv", "Exciton Diffusion", "Time / Species", "Value"),
+        ("peierls_conductivity.csv", "KPM-TLT Optical Conductivity", "Energy (eV)", r"$\sigma_1(\omega)$"),
+        ("tlt_temperature_dependence.csv", "TLT Mobility vs T", "Temperature (K)", r"$\mu_{\mathrm{TLT}}$"),
+    ]
+
+    if csv_dir.is_dir():
+        used_names: set[str] = set()
+        for fname, title, default_xl, default_yl in csv_specs:
+            cp = csv_dir / fname
+            if not cp.is_file():
+                continue
+            headers, rows = _read_numeric_csv(cp)
+            if len(headers) < 2 or not rows:
+                continue
+            used_names.add(fname)
+            x_col = headers[0]
+            xs_num = [_try_float(r.get(x_col)) for r in rows]
+            if all(v is not None for v in xs_num) and len(rows) >= 2:
+                xs = [float(v) for v in xs_num if v is not None]
+                series_list: list[tuple[str, list[float], list[float]]] = []
+                for y_col in headers[1:5]:
+                    ys_raw = [_try_float(r.get(y_col)) for r in rows]
+                    if all(v is not None for v in ys_raw):
+                        series_list.append((y_col, xs, [float(v) for v in ys_raw if v is not None]))
+                if series_list:
+                    panels.append((title, x_col, default_yl, series_list))
+            else:
+                # Categorical / single-row summary CSV -> numeric bar points
+                bar_xs: list[float] = []
+                bar_ys: list[float] = []
+                for idx, h in enumerate(headers):
+                    v = _try_float(rows[0].get(h))
+                    if v is not None:
+                        bar_xs.append(float(idx))
+                        bar_ys.append(v)
+                if bar_xs:
+                    panels.append((title, "Metric Index", default_yl, [(fname.replace(".csv", ""), bar_xs, bar_ys)]))
+            if len(panels) >= 4:
+                break
+
+        # Fallback to any remaining numeric CSV in csv_dir if fewer than 2 panels matched
+        if len(panels) < 2:
+            for cp in sorted(csv_dir.glob("*.csv")):
+                if cp.name in used_names:
+                    continue
+                headers, rows = _read_numeric_csv(cp)
+                if len(headers) >= 2 and len(rows) >= 2:
+                    xs_num = [_try_float(r.get(headers[0])) for r in rows]
+                    ys_num = [_try_float(r.get(headers[1])) for r in rows]
+                    if all(v is not None for v in xs_num) and all(v is not None for v in ys_num):
+                        panels.append(
+                            (
+                                cp.stem.replace("_", " ").title(),
+                                headers[0],
+                                headers[1],
+                                [
+                                    (
+                                        headers[1],
+                                        [float(v) for v in xs_num if v is not None],
+                                        [float(v) for v in ys_num if v is not None],
+                                    )
+                                ],
+                            )
+                        )
+                if len(panels) >= 4:
+                    break
+
+    if not panels:
+        raise ValueError(f"No plottable numeric CSV or XVG curves found in {csv_dir}")
+
+    n_panels = min(len(panels), 4)
+    ncols = 2 if n_panels >= 2 else 1
+    nrows = (n_panels + ncols - 1) // ncols
+    row_h = 2.45 if ncols == 2 else 2.75
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(width_in, row_h * nrows),
+        squeeze=False,
+    )
+    flat_axes = [ax for row in axes for ax in row]
+    badges = ["(a)", "(b)", "(c)", "(d)"]
+
+    plotted_titles: list[str] = []
+    for idx in range(len(flat_axes)):
+        ax = flat_axes[idx]
+        if idx >= n_panels:
+            ax.set_visible(False)
+            continue
+        title, xl, yl, series_list = panels[idx]
+        plotted_titles.append(title)
+        for s_idx, (label, xs, ys) in enumerate(series_list):
+            c = colors[s_idx % len(colors)]
+            if len(xs) <= 12:
+                ax.plot(xs, ys, marker="o", color=c, label=label)
+            else:
+                ax.plot(xs, ys, color=c, label=label)
+        ax.set_xlabel(xl)
+        ax.set_ylabel(yl)
+        polish_axis(ax, panel_label=badges[idx], title=title, preset=preset)
+        if len(series_list) > 1:
+            ax.legend(loc="best")
+
+    fig.tight_layout(pad=0.85)
+    saved_png = save_publication_figure(
+        fig,
+        out_png,
+        dpi=dpi,
+        also_svg=also_svg,
+        transparent=transparent,
+    )
+    plt.close(fig)
+    return {
+        "schema": ECOFIG_STYLE_SCHEMA,
+        "preset": preset,
+        "palette": palette,
+        "dpi": dpi,
+        "width_in": width_in,
+        "panels": plotted_titles,
+        "png": str(saved_png),
+        "svg": str(saved_png.with_suffix(".svg")) if also_svg else None,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="DynaMol ecofig.style.v1 600 DPI Publication Plotter for OPV analyze/transport CSV & XVG outputs"
+    )
+    parser.add_argument("--csv-dir", type=Path, help="Directory containing DynaMol analyze/transport CSV files")
+    parser.add_argument("--xvg-dir", type=Path, default=None, help="Optional directory containing DynaMol .xvg files")
+    parser.add_argument("--out", type=Path, help="Output PNG figure path (e.g. outputs/opv_suite_600dpi.png)")
+    parser.add_argument("--preset", default="acs-bold", choices=sorted(PRESETS.keys()))
+    parser.add_argument("--palette", default="okabe-ito", choices=sorted(PALETTES.keys()))
+    parser.add_argument("--dpi", type=int, default=600)
+    parser.add_argument("--width-in", type=float, default=6.50)
+    parser.add_argument("--svg", action="store_true", help="Also emit vector .svg alongside raster .png")
+    parser.add_argument("--style-json", type=Path, default=None, help="Load ecofig.style.v1 JSON settings")
+    parser.add_argument("--export-style-json", type=Path, default=None, help="Export ecofig.style.v1 JSON manifest")
+    args = parser.parse_args()
+
+    preset = args.preset
+    palette = args.palette
+    dpi = args.dpi
+    width_in = args.width_in
+    if args.style_json is not None:
+        preset, palette, dpi, width_in = load_ecofig_style_v1(args.style_json)
+
+    if args.export_style_json is not None:
+        args.export_style_json.parent.mkdir(parents=True, exist_ok=True)
+        manifest = export_ecofig_style_v1(preset=preset, palette=palette, dpi=dpi, width_in=width_in)
+        args.export_style_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    if args.csv_dir is not None and args.out is not None:
+        summary = render_opv_csv_suite(
+            args.csv_dir,
+            args.out,
+            xvg_dir=args.xvg_dir,
+            preset=preset,
+            palette=palette,
+            dpi=dpi,
+            width_in=width_in,
+            also_svg=args.svg,
+        )
+        print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

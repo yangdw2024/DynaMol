@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "dynamol-cli"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-core",
  "dynamol-cpu",
@@ -83,22 +83,23 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "dynamol-core"
-version = "1.16.0"
+version = "1.17.0"
 
 [[package]]
 name = "dynamol-cpu"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-core",
 ]
 
 [[package]]
 name = "dynamol-cuda"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-core",
  "dynamol-cpu",
@@ -107,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "dynamol-io"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-core",
  "serde",
@@ -116,14 +117,14 @@ dependencies = [
 
 [[package]]
 name = "dynamol-oracle"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-core",
 ]
 
 [[package]]
 name = "dynamol-verification"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "dynamol-cli",
  "dynamol-core",
