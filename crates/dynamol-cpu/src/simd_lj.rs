@@ -188,6 +188,7 @@ unsafe fn eval_4pairs_avx2(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn potential_c6_c12(p: &Potential) -> (f64, f64) {
     match p.kernel {

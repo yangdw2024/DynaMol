@@ -211,6 +211,7 @@ fn main() {
             compiler.arg("-ccbin").arg(cl_dir);
         }
         compiler.args([
+            "-allow-unsupported-compiler",
             "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
             "-Xcompiler",
             "/WX,/MD,/utf-8,/Zc:preprocessor",

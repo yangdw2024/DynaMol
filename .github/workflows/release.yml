@@ -38,14 +38,14 @@ jobs:
             bin: dynamol.exe
             cross: "false"
             cuda: "true"
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset: dynamol-linux-x86_64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
             cross: "false"
             cuda: "false"
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset: dynamol-linux-x86_64-cuda.tar.gz
             ext: .tar.gz

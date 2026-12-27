@@ -40,8 +40,8 @@ jobs:
 
 
   cuda-compile-gate:
-    name: CUDA Kernel & All-Features Compile Gate (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: CUDA Kernel & All-Features Compile Gate (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
