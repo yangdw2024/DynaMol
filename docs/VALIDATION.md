@@ -67,6 +67,40 @@ Executed on every push and pull request across **Linux (`ubuntu-latest`)**, **ma
 - **Sub-Molecular Thole Polarizable Environment (`--polarizable`)**: Across `Binary` + `BT1..BT4` OPV blends, static energetic disorder $\sigma_E$ (`61.6–72.6 meV`) screens consistently by **34%–43%** (`35.5–48.2 meV`) with stabilization energies $P^+ \approx -0.28\text{ eV}$ and $P^- \approx -0.41\text{ eV}$.
 - **Linear-Scaling Chebyshev KPM-TLT (`--dynamic-disorder`)**: Matches exact Householder/QL diagonalization within **`< 2%`** while scaling as $O(N_{\text{Cheb}} \cdot |E|)$ to $M_c \ge 2,662$ sites, reproducing band-like $d\mu_{\text{TLT}}/dT < 0$ in ordered NFA blends (`Est. IQE = 0.7623`) vs. `IQE = 0.0000` in morphology-trapped disordered blends.
 
+### 3.4 v1.18.0 End-to-End OPV Conjugated-Core Slab Benchmark (RTX 5060 Ti `sm_120`)
+
+Reproducible runner: [`../verification/verify_v1_18_opv_e2e.py`](../verification/verify_v1_18_opv_e2e.py)  
+Hardware & software baseline: NVIDIA GeForce RTX 5060 Ti (`sm_120`, `8151 MiB` VRAM, driver `591.86`), `dynamol 1.18.0` (commit `0ee896c`, CI `52096632017` 5/5 green, Release `52096640838` 9/9 green).  
+System: `8.40 × 3.60 × 9.20 nm` wet slab (`1,296` atoms: `36 PM6` 12-atom planar BDT-F donor cores + `36 BTP` 14-atom planar benzothiadiazole A-DA'D-A acceptor cores + `72 CF` 5-atom CHCl3 molecules; `min_intermol_dist = 0.3954 nm`).
+
+| Stage / Metric | Observed Value | Status / Note |
+| :--- | :--- | :--- |
+| CPU `f64` vs. CUDA `--deterministic` `\|ΔU\|` | `4.55 × 10^-12 kJ/mol` (`rel_du = 2.00 × 10^-15`) | Machine precision |
+| CPU `f64` vs. CUDA force RMSD / max diff | `1.77 × 10^-11` / `3.12 × 10^-10 kJ/(mol·nm)` | Machine precision |
+| EM wall time / peak VRAM | `340.53 ms` / `1,161.56 MiB` | `0.45 s` single-point CUDA |
+| Stage 2 evaporation (`--evap-z 4.85`, `330 K`, `1,000` steps) | `165.42 ns/day` (peak `316.52 ns/day`) / `1,169.56 MiB` | `522.31 ms`, `103` NB rebuilds |
+| GPU evaporation D2H probe skips | `31 / 40` (`77.5%`) | Eliminates redundant host probes |
+| Solvent removal & charge conservation | `1,296 → 1,056` atoms (`48 CF`, `9` events, `ΔDoF = 720`, `max \|Δq\| = 6.66 × 10^-16 e`) | `topology_version = 9` |
+| Stage 3 annealing (`--anisotropic-xy --3dc --z-walls`, `350→300 K`) | `156.18 ns/day` (peak `223.72 ns/day`), `8.3968 × 3.5990 × 9.2000 nm` | `331.94 ms`, exact `Lz` lock |
+| Morphology & polarizable disorder | Purity `0.9974`, mixed voxel `0.0066`, D/A area `2.284 nm²`; donor `σ_E`: `0.1921 → 0.1420 eV` | `BTP` `P2 = 0.8230`, `PM6` `P2 = 0.5653` |
+
+Controlled A/B transport ablation on the identical trajectory (`--kmc-mode all --kmc-carriers 12 --kmc-steps 40 --e-field 5.0e5 --tlt-kpm-threshold 24 --tlt-kpm-order 160 --tlt-kpm-vectors 20`):
+
+| Observable (`300 K`) | Config A: `v1.18.0` FMO + `--electrode-images --mode-specific-tlt` | Config B: Legacy Empirical + `--no-electrode-images --no-mode-specific-tlt` |
+| :--- | :--- | :--- |
+| Dynamic coupling disorder `σ_J` (`h+` / `e-`, eV) | `4.727 × 10^-3` / `3.944 × 10^-3` | `7.305 × 10^-4` / `5.681 × 10^-4` |
+| Vibrational correlation `τ_vib` (`h+` / `e-`, ps) | `0.01403` / `0.01261` | `0.07522` / `0.06978` |
+| Polaron band narrowing (`h+` / `e-`) | `0.99237` / `0.99363` | `1.00000` / `1.00000` |
+| TLT `μ_iso` / `μ_z` (`e-`, cm²/Vs) | `2.137 × 10^-2` / `5.155 × 10^-2` | `6.730 × 10^-2` / `4.243 × 10^-2` |
+| TLT `μ_iso` / `μ_z` (`h+`, cm²/Vs) | `3.255 × 10^-3` / `7.025 × 10^-3` | `1.873 × 10^-3` / `3.029 × 10^-3` |
+| `μ_h / μ_e` balance ratio | `0.1523` | `0.0278` |
+| Bipolar ToF `recombined_frac` / `t_transit` | `0.4412` / `19.80 ns` (`136.83 s` wall) | `0.2608` / `3.84 ns` (`15.10 s` wall) |
+| Exciton `L_D` / `η_CT` | `3.626 nm` / `0.9858` | `3.554 nm` / `0.9853` |
+
+In Config B (without mode-specific quantum TLT), electron `μ1_z` exhibits an unphysical finite-frequency AC peak (`0.1265 cm²/Vs` at `0.04 eV`).
+
+**Scope & Physical Assumptions**: This benchmark verifies numerical engine correctness (CPU/CUDA `f64` parity, transactional evaporation charge conservation, `Lz` lock, and reproducible A/B physics ablation). Because it uses **side-chain-free planar conjugated core fragments** (`12`-atom `PM6`, `14`-atom `BTP`) and an **accelerated `1.0 ps` (`1,000`-step) evaporation protocol** at `330 K`, its absolute mobilities, `σ_J`, and `P2` values should be interpreted as method-verification observables rather than experimental OPV thin-film calibration benchmarks.
+
 ---
 
 ## 4. Reproducing the Validation Suite Locally

@@ -11,7 +11,7 @@ authors:
   - name: Dewei Yang
     affiliation: 1
 affiliations:
-  - name: Department of Chemistry, Yanbian University, Yanji, China
+  - name: Independent Researcher
     index: 1
 date: 26 December 2026
 bibliography: paper.bib
@@ -35,6 +35,10 @@ Existing open-source ecosystems remain fragmented across disconnected tools. Pro
    - **Frontier-Orbital Phase-Aware Couplings**: Constructs heteroatom-parameterized conjugated Hückel `HOMO` (donor) and `LUMO` (acceptor) eigenstates with local atomic $2p_z$ normals to evaluate all-atom Slater–Koster $2p_\pi / 2p_\sigma$ dimer overlaps (capturing lateral $\pi$-slip nodal cancellation and sign inversion), seamlessly overridden by first-principles `CalChem` (`opv.qc_couplings.v1`) DFT dimer tables.
    - **2D Periodic & Conducting-Electrode Image-Charge Bipolar kMC**: Enforces Dirichlet equipotential boundary conditions at collecting anode/cathode planes ($z = 0, L_z$) via Helmholtz mirror-image series + 2D XY periodic Ewald-damped lattice shells, paired with sub-molecular Thole polarizable site energies and Onsager–Braun CT dissociation [@Braun1984].
    - **Mode-Specific Quantum-Classical `KPM-TLT`**: Solves giant connected $\pi$-networks ($M_c \ge 2,662$) in $O(N_{\text{Cheb}} \cdot |E|)$ via Jackson-damped Chebyshev moments (`< 2%` vs exact diagonalization) while partitioning $J_{\text{Peierls}}(\omega)$ at $\hbar\omega_{\text{cut}} = 2 k_B T$ to apply quantum Holstein–Peierls polaron band-narrowing $\exp(-g_{\text{hf}}^2)$ to high-frequency intramolecular stretches [@Giannini2022].
+
+# End-to-End Slab Verification & Method Ablation (v1.18.0)
+
+To verify end-to-end coupling across preprocessing, CUDA execution, dynamic topology updates, and quantum transport, `verification/verify_v1_18_opv_e2e.py` executes a 1,296-atom wet conjugated-core slab (`36` 12-atom `PM6` donor cores, `36` 14-atom `BTP` acceptor cores, and `72` chloroform molecules in an `8.40 × 3.60 × 9.20 nm` box). On an NVIDIA GeForce RTX 5060 Ti (`sm_120`), CPU `f64` and CUDA `--deterministic` single-point evaluations agree to `rel_du = 2.00 × 10^-15` (`max |ΔF| = 3.12 × 10^-10 kJ/(mol·nm)`). During accelerated in-situ evaporation (`--evap-z 4.85`, `330 K`, `1,000` steps, `dt = 0.001 ps`), DynaMol sustains `165.42 ns/day` (`316.52 ns/day` streaming peak), skips `77.5%` (`31/40`) of device-to-host probe transfers, removes `48` solvent molecules across `9` topology updates with `max |Δq| = 6.66 × 10^-16 e`, and preserves exact `Lz = 9.2000 nm` under `--anisotropic-xy --3dc --z-walls` annealing (`350 → 300 K`, `156.18 ns/day`). On the identical trajectory, a controlled A/B ablation confirms that enabling `v1.18.0` phase-aware FMO coupling, conducting-electrode mirror images, and mode-specific quantum TLT shifts the `300 K` mobility balance ratio (`μ_h / μ_e`) from `0.0278` (legacy empirical baseline, which exhibits a `0.1265 cm²/Vs` AC artifact at `0.04 eV`) to `0.1523`, lowers electron `μ_iso` from `6.730 × 10^-2` to `2.137 × 10^-2 cm²/Vs`, and extends bipolar ToF transit time from `3.84` to `19.80 ns`. Because this benchmark uses side-chain-free planar core fragments and an accelerated `1.0 ps` evaporation protocol, it provides numerical verification and method-sensitivity evidence rather than experimental device-mobility calibration.
 
 # Acknowledgements
 

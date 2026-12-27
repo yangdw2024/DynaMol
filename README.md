@@ -68,6 +68,7 @@ DynaMol separates **unit tests** from **three-tier deterministic scientific adju
 | Free-energy estimators (`dynamol wham` & `dynamol mbar`) | **`gmx_d wham`** & **`gmx_d bar`** | WHAM `RMSE = 0.0054 kJ/mol`; BAR **`7.45e-7 kJ/mol`** |
 | Moving-system PME-ML/MM NVE conservation & $\Delta t^2$ convergence | Symplectic 2nd-order scaling (`dt`, `dt/2`, `dt/4`) | Convergence **`5.82× / 4.51×`**; `\|ΔP\| = 4.44e-14 amu·nm/ps` (CUDA `f64`) |
 | 100k LJ & 83,930-atom `PM6:HDO:BT1` OPV GPU throughput (RTX 5060 Ti) | GROMACS 2026.3 CUDA (`sm_120`) | **`241 ns/day`** (+18–21.5% on 100k LJ); **`145.70 ns/day`** (4 fs HMR OPV) |
+| `v1.18.0` OPV conjugated-core slab E2E ([`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)) | RTX 5060 Ti `sm_120` (core-only, `1.0 ps` evap) | `rel_du = 2.00e-15`; `165.42 ns/day` (`77.5%` D2H skip); `max \|Δq\| = 6.66e-16 e`; FMO `μ_h/μ_e = 0.1523` vs `0.0278` empirical |
 
 ---
 
