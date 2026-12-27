@@ -1,6 +1,6 @@
 # DynaMol Scientific Validation & Cross-Engine Benchmark Report
 
-> **Engine Version**: DynaMol **`v1.17.0`**  
+> **Engine Version**: DynaMol **`v1.18.0`**  
 > **External Reference Baseline**: **GROMACS `2026.3`** (double-precision `gmx_d` for L2 numerical accuracy; CUDA `sm_120` `gmx` for GPU throughput & L3 ensemble parity)  
 > **Frozen Governance Specs**: [`../PHYSICS_SPEC.md`](../PHYSICS_SPEC.md) · [`../ACCEPTANCE_CRITERIA.md`](../ACCEPTANCE_CRITERIA.md) · [`../FAILURE_LEDGER.md`](../FAILURE_LEDGER.md) (`OPEN = 0`)  
 > **Automated Suites**: `cargo test --release --workspace --locked`, [`../verification/verify_l1.py`](../verification/verify_l1.py), [`../verification/check_lj_reference.py`](../verification/check_lj_reference.py)
@@ -88,6 +88,6 @@ cargo test --release --workspace --all-features --locked
 ## 5. Honest Method Boundaries & Known Limitations
 
 1. **Single-GPU Domain Scope**: `dynamol-cuda` executes the entire simulation box inside a single GPU's memory (or runs independent replicas across streams). Multi-GPU / multi-node spatial domain decomposition (MPI PME Halo exchange) is not yet implemented.
-2. **2D Slab Cell Orthogonality**: When `--3dc` (Yeh–Berkowitz 2D dipole correction, which is 3D SPME with a vacuum gap + $M_z^2$ slab correction rather than exact 2D Bessel Ewald) or `--z-walls` are enabled, the $\mathbf{c}$ lattice vector must be orthogonal to XY (`cx = cy = 0`), and full 3×3 `--anisotropic` pressure coupling is disallowed.
+2. **2D Slab Cell Orthogonality**: When `--3dc` (Yeh–Berkowitz 2D dipole correction, which is 3D SPME with a vacuum gap + $M_z^2$ slab correction rather than exact 2D Bessel Ewald) or `--z-walls` are enabled, the $\mathbf{c}$ lattice vector must be orthogonal to XY (`cx = cy = 0`), full 3×3 Z-tilting `--anisotropic` is disallowed, while 2×2 in-plane monoclinic/hexagonal shear relaxation (`--anisotropic-xy`, `bx != 0` with `cx = cy = 0`) is natively supported.
 3. **Non-Equilibrium Evaporation Protocol**: `--evap-z` performs transactional whole-molecule removal inside the top vacuum sink zone (`z >= evap_z`), preserving exact intra-molecular connectivity and multi-segment `.top` accounting. Physical evaporation rates still depend on user-chosen vacuum thickness, thermostat coupling (`tau_t`), and removal cadence.
 4. **Classical Force-Field Boundaries**: Explicit electronic polarizability during MD integration (Drude oscillators / fluctuating charges) and custom tabulated pair splines are not yet supported; use hybrid ML/MM (`--external-force-onnx` / `MLMMForceServer`) or post-MD Thole polarization (`transport --polarizable`) when polarization effects are critical.

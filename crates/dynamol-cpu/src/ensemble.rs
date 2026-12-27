@@ -156,6 +156,9 @@ pub enum BarostatMode {
     SemiIsotropicXyOnly,
     /// Fix XY area (`m00 = m11 = 1`), couple Z (`P_zz`) only (NPzT for planar interfaces & membranes).
     SemiIsotropicZOnly,
+    /// Couple 2x2 in-plane XY lengths and shear (`ax, by, bx`) while keeping Z strictly orthogonal (`cx = cy = 0`, `m22 = 1`),
+    /// enabling monoclinic/hexagonal substrate shear relaxation with `--3dc` and `--z-walls`.
+    AnisotropicXy,
     /// Full 3x3 upper-triangular anisotropic cell coupling for triclinic molecular crystals.
     Anisotropic,
 }
@@ -251,6 +254,32 @@ impl CRescale {
                     * rng.normal();
                 let s = (drift + noise).clamp(-0.05, 0.05).exp();
                 [1.0, 1.0, s, 0.0, 0.0, 0.0]
+            }
+            BarostatMode::AnisotropicXy => {
+                if !vol.is_finite()
+                    || vol <= 0.0
+                    || !self.tau_p_ps.is_finite()
+                    || self.tau_p_ps <= 0.0
+                    || !self.compressibility_bar_inv.is_finite()
+                    || self.compressibility_bar_inv < 0.0
+                {
+                    return [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+                }
+                let drift_pref = self.compressibility_bar_inv * dt / (2.0 * self.tau_p_ps);
+                let noise_sigma = (2.0 * kbt_bar_nm3 * self.compressibility_bar_inv * dt
+                    / (2.0 * vol * self.tau_p_ps))
+                    .sqrt();
+                let m00 = (-drift_pref * (self.p_ref_bar - pressure_bar[0][0])
+                    + noise_sigma * rng.normal())
+                .clamp(-0.05, 0.05)
+                .exp();
+                let m11 = (-drift_pref * (self.p_ref_bar - pressure_bar[1][1])
+                    + noise_sigma * rng.normal())
+                .clamp(-0.05, 0.05)
+                .exp();
+                let p_xy = 0.5 * (pressure_bar[0][1] + pressure_bar[1][0]);
+                let m01 = (drift_pref * p_xy + noise_sigma * rng.normal()).clamp(-0.05, 0.05);
+                [m00, m11, 1.0, m01, 0.0, 0.0]
             }
             BarostatMode::Anisotropic => {
                 if !vol.is_finite()
@@ -775,5 +804,34 @@ mod tests {
             let dot1: f64 = (0..3).map(|k| pos[idx][k] * vel[idx][k]).sum();
             assert!((dot1 - dot0).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn anisotropic_xy_relaxes_inplane_shear_while_preserving_orthogonal_z_for_3dc_slabs() {
+        let mut cell = Cell {
+            diagonal: [4.0, 4.2, 12.0],
+            tilt: [0.65, 0.0, 0.0],
+        };
+        let mut pos = vec![[1.2, 1.5, 3.0], [2.8, 2.9, 4.5]];
+        let baro = CRescale {
+            mode: BarostatMode::AnisotropicXy,
+            p_ref_bar: 1.0,
+            tau_p_ps: 1.0,
+            compressibility_bar_inv: 4.5e-5,
+            temp_ref_k: 300.0,
+        };
+        let p_tensor = [
+            [120.0, -85.0, 40.0],
+            [-85.0, -60.0, -25.0],
+            [40.0, -25.0, 300.0],
+        ];
+        let mut rng = RngState::from_seed(777);
+        for _ in 0..20 {
+            baro.apply(&mut cell, &mut pos, p_tensor, 0.002, &mut rng);
+        }
+        assert_eq!(cell.tilt[1], 0.0, "cx must remain strictly 0.0");
+        assert_eq!(cell.tilt[2], 0.0, "cy must remain strictly 0.0");
+        assert!((cell.diagonal[2] - 12.0).abs() < 1e-12, "cz must remain fixed");
+        assert!((cell.tilt[0] - 0.65).abs() > 1e-6, "in-plane XY shear bx must relax");
     }
 }

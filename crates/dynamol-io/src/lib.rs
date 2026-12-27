@@ -45,7 +45,15 @@ pub fn term_label(term: &top::Term) -> String {
 }
 
 pub fn load(gro_path: &Path, top_path: &Path) -> Result<Model, String> {
-    let top = top::read_top(top_path)?;
+    load_with_options(gro_path, top_path, &top::TopReadOptions::default())
+}
+
+pub fn load_with_options(
+    gro_path: &Path,
+    top_path: &Path,
+    top_opts: &top::TopReadOptions,
+) -> Result<Model, String> {
+    let top = top::read_top_with_options(top_path, top_opts)?;
     let normalized = normalize::resolve(&top)?;
     let gro = gro::read_gro(gro_path)?;
     let mut layout = Layout::default();

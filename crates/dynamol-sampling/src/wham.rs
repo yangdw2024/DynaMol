@@ -4,7 +4,7 @@
 //! CSV files or `windows.json` manifests, log-space numerically stable fixed-point iteration,
 //! and deterministic bootstrap error estimation.
 
-use dynamol_cpu::ensemble::KB;
+use crate::KB;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};

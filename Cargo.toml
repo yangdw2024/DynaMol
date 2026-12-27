@@ -6,12 +6,14 @@ members = [
     "crates/dynamol-cpu",
     "crates/dynamol-cuda",
     "crates/dynamol-io",
+    "crates/dynamol-sampling",
+    "crates/dynamol-transport",
     "crates/dynamol-cli",
     "verification",
 ]
 
 [workspace.package]
-version = "1.17.0"
+version = "1.18.0"
 edition = "2024"
 license = "MIT"
 description = "Clean-room Rust + CUDA classical molecular dynamics engine for OPV thin-film equilibration and evaporation"

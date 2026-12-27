@@ -38,6 +38,34 @@ jobs:
           & $bin point cpu examples/dimer.lj
           & $bin run --device cpu --gro examples/quickstart/frame.gro --top examples/quickstart/system.top --cutoff 0.9 --lj-modifier force-switch --lj-rswitch 0.7 --steps 5 --dt 0.001
 
+
+  cuda-compile-gate:
+    name: CUDA Kernel & All-Features Compile Gate (ubuntu-latest)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
+      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated .cache directories
+        run: mkdir -p .cache/tmp .cache/cargo_target .cache/nv_compute
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Jimver/cuda-toolkit@v0.2.23
+        with:
+          cuda: "12.8.1"
+          method: "network"
+          sub-packages: '["nvcc", "cudart-dev", "cccl"]'
+          non-cuda-sub-packages: '["libcufft-dev"]'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cuda-gate-linux
+      - name: Clippy all-features including dynamol-cuda (-D warnings)
+        run: cargo clippy --release --workspace --all-features --all-targets --locked -- -D warnings
+      - name: Build release CLI with --features cuda (NVCC -Werror all-warnings)
+        run: cargo build --release -p dynamol-cli --features cuda --locked
+
   governance-and-packaging:
     name: Scientific L1, Packaging & Governance Gate (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -166,13 +194,39 @@ jobs:
               if cnt > 0:
                   bad_unwraps.append(f"{rs}: {cnt}")
 
-          if bad_junk or bad_paths or bad_unwraps:
+          bad_monoliths = []
+          for src_file in pathlib.Path("crates").rglob("*"):
+              if src_file.is_file() and src_file.suffix.lower() in {".rs", ".cu", ".cuh"} and "/tests/" not in src_file.as_posix():
+                  n_lines = len(src_file.read_text(encoding="utf-8", errors="replace").splitlines())
+                  if n_lines > 3500:
+                      bad_monoliths.append(f"{src_file.as_posix()}: {n_lines} lines (> 3500 limit)")
+
+          bad_cli_solvers = []
+          for solver_name in ("wham.rs", "mbar.rs", "kpm_tlt.rs", "thole.rs", "fmo_coupling.rs", "electrostatics_2d.rs", "morphology.rs"):
+              cand = pathlib.Path("crates/dynamol-cli/src") / solver_name
+              if cand.exists():
+                  bad_cli_solvers.append(cand.as_posix())
+
+          if bad_junk or bad_paths or bad_unwraps or bad_monoliths or bad_cli_solvers:
               if bad_junk:
                   print("ERROR: process junk tracked in git:", bad_junk, file=sys.stderr)
               if bad_paths:
                   print("ERROR: hardcoded local drive paths found in:", bad_paths, file=sys.stderr)
               if bad_unwraps:
                   print("ERROR: production .unwrap() found in crates/*/src:", bad_unwraps, file=sys.stderr)
+              if bad_monoliths:
+                  print("ERROR: monolith source files exceeding 3500-line budget:", bad_monoliths, file=sys.stderr)
+              if bad_cli_solvers:
+                  print("ERROR: reusable scientific solvers placed in dynamol-cli instead of library crates:", bad_cli_solvers, file=sys.stderr)
               sys.exit(1)
-          print(f"Hygiene & zero-unwrap gate passed across {len(files)} tracked files")
+          print(f"Hygiene, modularity (<=3500 LOC) & zero-unwrap gate passed across {len(files)} tracked files")
           EOF
+
+  cuda-self-hosted-gpu-gate:
+    name: Self-Hosted NVIDIA GPU Runtime Parity Gate
+    if: vars.ENABLE_SELF_HOSTED_GPU_CI == 'true'
+    runs-on: [self-hosted, gpu, cuda]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Full CUDA Resident Engine & CPU-vs-GPU Parity Suite
+        run: cargo test --release --workspace --all-features --locked

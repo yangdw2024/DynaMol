@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      skip_build:
+        description: "Skip binary rebuild when retrying registry publish"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -12,6 +18,7 @@ permissions:
 jobs:
   build-release:
     name: Build & Smoke Test (${{ matrix.asset }})
+    if: ${{ !inputs.skip_build }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -23,27 +30,46 @@ jobs:
             ext: .zip
             bin: dynamol.exe
             cross: "false"
+            cuda: "false"
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: dynamol-windows-x86_64-cuda.zip
+            ext: .zip
+            bin: dynamol.exe
+            cross: "false"
+            cuda: "true"
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: dynamol-linux-x86_64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
             cross: "false"
+            cuda: "false"
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: dynamol-linux-x86_64-cuda.tar.gz
+            ext: .tar.gz
+            bin: dynamol
+            cross: "false"
+            cuda: "true"
           - os: macos-latest
             target: aarch64-apple-darwin
             asset: dynamol-macos-arm64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
             cross: "false"
+            cuda: "false"
           - os: macos-latest
             target: x86_64-apple-darwin
             asset: dynamol-macos-x86_64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
             cross: "true"
+            cuda: "false"
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       RAYON_NUM_THREADS: 4
+      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
     steps:
       - uses: actions/checkout@v4
       - name: Prepare isolated Cargo cache directories
@@ -53,14 +79,35 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Install CUDA Toolkit for Linux GPU Release Target
+        if: matrix.cuda == 'true' && runner.os == 'Linux'
+        uses: Jimver/cuda-toolkit@v0.2.23
+        with:
+          cuda: "12.8.1"
+          method: "network"
+          sub-packages: '["nvcc", "cudart-dev", "cccl"]'
+          non-cuda-sub-packages: '["libcufft-dev"]'
+      - name: Install CUDA Toolkit for Windows GPU Release Target
+        if: matrix.cuda == 'true' && runner.os == 'Windows'
+        uses: Jimver/cuda-toolkit@v0.2.23
+        with:
+          cuda: "12.8.1"
+          method: "network"
+          sub-packages: '["nvcc", "cudart", "cufft", "cufft_dev", "thrust"]'
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.target }}-cuda-${{ matrix.cuda }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Build Release CLI Binary
-        run: cargo build --release -p dynamol-cli --locked --target ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          if ("${{ matrix.cuda }}" -eq "true") {
+            cargo build --release -p dynamol-cli --features cuda --locked --target ${{ matrix.target }}
+          } else {
+            cargo build --release -p dynamol-cli --locked --target ${{ matrix.target }}
+          }
       - name: Package & Clean-Room Smoke Test Archive
         shell: python
         env:
@@ -69,6 +116,7 @@ jobs:
           EXT: ${{ matrix.ext }}
           BIN: ${{ matrix.bin }}
           IS_CROSS: ${{ matrix.cross }}
+          IS_CUDA: ${{ matrix.cuda }}
         run: |
           import json, os, pathlib, shutil, struct, subprocess, tarfile, tempfile, zipfile
 
@@ -90,6 +138,14 @@ jobs:
           bin_src = pathlib.Path(".cache") / "cargo_target" / os.environ["TARGET"] / "release" / os.environ["BIN"]
           bin_dst = stage_dir / os.environ["BIN"]
           shutil.copy2(bin_src, bin_dst)
+          if os.name == "nt" and os.environ.get("IS_CUDA") == "true":
+              cuda_root = os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or ""
+              if cuda_root:
+                  for dll_dir in (pathlib.Path(cuda_root) / "bin", pathlib.Path(cuda_root) / "bin" / "x64"):
+                      if dll_dir.is_dir():
+                          for pat in ("cudart64_*.dll", "cufft64_*.dll"):
+                              for dll in dll_dir.glob(pat):
+                                  shutil.copy2(dll, stage_dir / dll.name)
           if os.name != "nt":
               os.chmod(bin_dst, 0o755)
 
@@ -111,7 +167,6 @@ jobs:
                   for item in sorted(stage_dir.iterdir()):
                       tf.add(item, arcname=item.name)
 
-          # Clean-room extraction & verification outside workspace
           with tempfile.TemporaryDirectory() as td:
               td_path = pathlib.Path(td)
               if os.environ["EXT"] == ".zip":
@@ -135,11 +190,20 @@ jobs:
               else:
                   if os.name != "nt":
                       os.chmod(exe, 0o755)
-                  ver_out = subprocess.check_output([str(exe), "--version"], cwd=str(td_path), text=True).strip()
+                  env_run = os.environ.copy()
+                  if os.environ.get("IS_CUDA") == "true":
+                      cuda_root = os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or ""
+                      if cuda_root:
+                          if os.name == "nt":
+                              env_run["PATH"] = str(pathlib.Path(cuda_root) / "bin") + os.pathsep + env_run.get("PATH", "")
+                          else:
+                              env_run["LD_LIBRARY_PATH"] = str(pathlib.Path(cuda_root) / "lib64") + os.pathsep + env_run.get("LD_LIBRARY_PATH", "")
+                  ver_out = subprocess.check_output([str(exe), "--version"], cwd=str(td_path), env=env_run, text=True).strip()
                   assert ver_out == f"dynamol {version}", f"Unexpected --version output: {ver_out}"
                   pt_out = subprocess.check_output(
                       [str(exe), "point", "cpu", "examples/dimer.lj"],
                       cwd=str(td_path),
+                      env=env_run,
                       text=True,
                   ).strip()
                   assert pt_out.startswith("energy "), f"Unexpected point output: {pt_out}"
@@ -161,6 +225,7 @@ jobs:
                           "0.001",
                       ],
                       cwd=str(td_path),
+                      env=env_run,
                       text=True,
                   )
                   run_json = json.loads(run_out)
@@ -179,6 +244,7 @@ jobs:
 
   publish-release:
     needs: build-release
+    if: ${{ !inputs.skip_build }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -196,3 +262,49 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+  publish-npm:
+    name: Publish npm (@yangdw2024/dynamol)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Idempotent npm publish (skips gracefully if NPM_TOKEN unset or already published)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "NPM_TOKEN not configured; skipping automated npm publish."
+            exit 0
+          fi
+          cd npm
+          npm pkg fix
+          npm pack --dry-run
+          npm publish --access public || echo "Package version already published or skipped."
+
+  publish-pypi:
+    name: Publish PyPI (dynamol)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Idempotent PyPI publish (skips gracefully if PYPI_API_TOKEN unset)
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          if [ -z "${TWINE_PASSWORD}" ]; then
+            echo "PYPI_API_TOKEN not configured; skipping automated PyPI publish."
+            exit 0
+          fi
+          python3 -m pip install --quiet build twine
+          python3 -m build --outdir .cache/tmp/pypi_dist packaging/pypi
+          python3 -m twine check .cache/tmp/pypi_dist/*
+          python3 -m twine upload --skip-existing .cache/tmp/pypi_dist/*

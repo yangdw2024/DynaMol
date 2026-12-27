@@ -124,9 +124,14 @@ fn configure_cuda_arch(compiler: &mut Command, nvcc_bin: &Path) {
     if let Ok(explicit) = env::var("DYNAMOL_CUDA_ARCH") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
+            let mut last_code: Option<String> = None;
             for arch in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let code = arch.strip_prefix("sm_").unwrap_or(arch);
                 compiler.arg(format!("-gencode=arch=compute_{code},code=sm_{code}"));
+                last_code = Some(code.to_string());
+            }
+            if let Some(code) = last_code {
+                compiler.arg(format!("-gencode=arch=compute_{code},code=compute_{code}"));
             }
             return;
         }
@@ -166,6 +171,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src/compact_nve.cuh");
     println!("cargo:rerun-if-changed=src/m3_kernels.cu");
     println!("cargo:rerun-if-changed=src/resident_m3.cu");
+    println!("cargo:rerun-if-changed=src/resident_cluster_nb.cuh");
+    println!("cargo:rerun-if-changed=src/resident_spme_alchem.cuh");
+    println!("cargo:rerun-if-changed=src/resident_bonded_constraints.cuh");
+    println!("cargo:rerun-if-changed=src/resident_mlmm_ffi.cuh");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
     println!("cargo:rerun-if-env-changed=DYNAMOL_CUDA_ARCH");

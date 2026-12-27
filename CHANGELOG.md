@@ -2,6 +2,24 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.18.0] - 2026-12-26
+
+Major architectural, physical-credibility, and distribution hardening release closing five core engineering and theoretical gaps across **OPV Transport Physics (`dynamol-transport`)**, **GROMACS Preprocessor & Force-Field Compatibility (`dynamol-io`)**, **Multi-Core + AVX2 SIMD CPU & Prebuilt Multi-OS CUDA Distribution**, **Modular Workspace Library Decoupling & Cloud CUDA CI Gates**, and **Spatial Domain Decomposition + Methodological Publication Readiness (`paper/paper.md`)**.
+
+### Added
+- **Reviewer-Grade OPV Transport Physics (`crates/dynamol-transport`)**:
+  - **Frontier-Orbital Phase-Aware Electronic Couplings (`fmo_coupling.rs`, `--coupling-model fmo`)**: Constructs heteroatom-parameterized conjugated Hückel `HOMO` (donor holes) and `LUMO` (acceptor electrons) eigenstates with local atomic $2p_z$ lobe axes to evaluate all-atom Slater–Koster $2p_\pi / 2p_\sigma$ intermolecular overlaps, capturing lateral $\pi$-slip nodal cancellation and sign inversion (`--coupling-json` DFT tables retain top override priority).
+  - **2D XY-Periodic & Conducting-Electrode Image-Charge Bipolar kMC (`electrostatics_2d.rs`, `--electrode-images`, `--langevin-zeta`)**: Replaces simple real-space Coulomb truncation with 2D XY periodic Ewald-damped lattice shells + Helmholtz mirror-image series enforcing Dirichlet equipotential boundaries at $z = 0$ and $z = L_z$, adds single-carrier self-image barrier lowering, and removes the 32-pair bipolar carrier cap.
+  - **Mode-Specific Quantum Polaron Renormalization in `KPM-TLT` (`kpm_tlt.rs`, `--mode-specific-tlt`)**: Partitions $J_{\text{Peierls}}(\omega)$ at $\hbar\omega_{\text{cut}} = 2 k_B T$, applying quantum Holstein–Peierls polaron band-narrowing $\exp(-g_{\text{hf}}^2)$ to high-frequency intramolecular stretches.
+- **Full GROMACS `.top`/`.itp` Preprocessor & Force-Field Search (`crates/dynamol-io/src/top.rs`, `mdp.rs`)**:
+  - Implemented `#define NAME [VAL]` (including parameter token expansion), `#undef`, nested `#ifdef`, `#ifndef`, `#else`, and `#endif`, wired to `.mdp` `define = -DPOSRES ...`, CLI `--define`, `--include-dir` / `-I`, and `$GMXLIB` / `$DYNAMOL_INCLUDE_PATH` standard force-field library lookup.
+- **Multi-Core `rayon` + `x86_64` AVX2 SIMD CPU Kernel & Zero-Compile Prebuilt CUDA Distribution (`crates/dynamol-cpu/src/simd_lj.rs`, `.github/workflows/release.yml`, `npm/index.js`, `cli.py`)**:
+  - Added IEEE-754 unfused 256-bit `f64x4` AVX2 (`__m256d`) pair evaluation and deterministic `rayon` multi-core parallelism (`--threads`) in `dynamol-cpu`, preserving `< 1e-13` `dynamol-oracle` parity.
+  - Added prebuilt `dynamol-linux-x86_64-cuda.tar.gz` and `dynamol-windows-x86_64-cuda.zip` targets plus automated idempotent `publish-npm` and `publish-pypi` jobs in `release.yml`; `npx` and `pip` launchers now auto-detect NVIDIA GPUs, verify host CUDA runtime loading, and seamlessly fall back to the multi-core CPU binary.
+- **Modular Library Extraction, Split CUDA Subsystems & Cloud CUDA CI Gate (`dynamol-sampling`, `dynamol-transport`, `dynamol-cuda`, `.github/workflows/ci.yml`)**:
+  - Extracted `dynamol-sampling` (`wham`, `mbar`) and `dynamol-transport` out of `dynamol-cli`, split the 9,194-line `resident_m3.cu` into 5 focused `< 2,400`-line modules (`resident_cluster_nb.cuh`, `resident_spme_alchem.cuh`, `resident_bonded_constraints.cuh`, `resident_mlmm_ffi.cuh`), and added `cuda-compile-gate` (`cargo clippy` + `cargo build --features cuda` with NVCC `-Werror`) to `ci.yml`.
+- **2D Slab In-Plane XY Shear (`--anisotropic-xy`), Multi-GPU Device Selection (`--gpu-id`), 1D Z-Slab Spatial Domain Decomposition (`dynamol-core::dd`) & JOSS/JCTC Method Paper (`paper/paper.md`, `paper/paper.bib`)**.
+
 ## [1.17.0] - 2026-12-26
 
 Backward-compatible minor feature release delivering **OPV Ecosystem `dynamol.run_bundle.v1` Native Execution (`dynamol inspect-bundle` & `dynamol run-bundle`)**, **Live Streaming `dynamol.telemetry.v1` JSONL & GROMACS-Compatible `.xvg` Thermodynamic Suites (`--telemetry-jsonl`, `--xvg-out`)**, **600 DPI Journal `molnova.scene.v1` Export (`--molnova-scene`) & `ecofig.style.v1` Batch Publication Plotter (`pub_plot_style.py`)**, and **CPU `f64` Adaptive Steepest-Descent Pre-Minimization (`--minimize-steps`, `--no-barostat`)** verified end-to-end across `MolForge v0.12.0 → DynaMol v1.17.0 → GROMACS-Studio v0.4.0`.

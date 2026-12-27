@@ -9,6 +9,7 @@ pub mod metad;
 pub mod molecular;
 pub mod nve;
 pub mod settle;
+pub mod simd_lj;
 pub mod spme;
 pub mod vsite;
 use dynamol_core::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
@@ -105,18 +106,18 @@ fn image(cell: Cell, d: Vec3) -> Vec3 {
 // Combined polynomial correction for the two signed LJ powers.
 // Stores the radial-force coefficients and the constant energy shift.
 #[derive(Clone, Copy)]
-enum LjKernel {
+pub(crate) enum LjKernel {
     SigmaEps { sig2: f64, eps: f64 },
     C6C12 { c6: f64, c12: f64 },
 }
 
 pub(crate) struct Potential {
     pub(crate) lj: Lj,
-    kernel: LjKernel,
-    start: f64,
-    a: f64,
-    b: f64,
-    shift: f64,
+    pub(crate) kernel: LjKernel,
+    pub(crate) start: f64,
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) shift: f64,
 }
 
 impl Potential {
@@ -218,6 +219,13 @@ impl Potential {
 }
 
 pub fn evaluate(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
+    if positions.len() >= 128 && rayon::current_num_threads() > 1 {
+        return simd_lj::evaluate_parallel(cell, positions, lj);
+    }
+    evaluate_scalar(cell, positions, lj)
+}
+
+pub fn evaluate_scalar(cell: Cell, positions: &[Vec3], lj: Lj) -> Result<SinglePoint, String> {
     let cell = validate(cell, positions, lj)?;
     let grid = Grid::new(cell, positions, lj.cutoff);
     let potential = Potential::new(lj);

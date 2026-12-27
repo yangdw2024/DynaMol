@@ -1,5 +1,7 @@
+#![allow(clippy::needless_range_loop)]
 //! Typed LJ with production grid traversal and molecular exclusion data.
-use super::{Grid, Potential, image};
+use super::{Grid, Potential, image, simd_lj};
+use rayon::prelude::*;
 use dynamol_core::{
     Cell, Lj, Modifier, SinglePoint, Vec3,
     nonbonded::{AtomType, Input, Output, Pair},
@@ -35,7 +37,7 @@ pub fn evaluate_with_comb_rule(
     let cell = input.validate(cell)?;
     let grid = Grid::new(cell, input.positions, input.cutoff);
     let table = mixed_potentials(input.types, input.cutoff, input.modifier, comb_rule);
-    evaluate_candidates(cell, input, &table, |i, out| grid.neighbors(i, out), None)
+    evaluate_grid_parallel_or_simd(cell, input, &grid, &table, None)
 }
 
 pub fn evaluate_with_pair_matrix(
@@ -63,13 +65,7 @@ pub fn evaluate_with_pair_matrix(
         .iter()
         .map(|&[c6, c12]| Potential::from_c6_c12(c6, c12, input.cutoff, Modifier::Plain))
         .collect();
-    evaluate_candidates(
-        cell,
-        input,
-        &table,
-        |i, out| grid.neighbors(i, out),
-        Some(&special_table),
-    )
+    evaluate_grid_parallel_or_simd(cell, input, &grid, &table, Some(&special_table))
 }
 
 /// Displacement-checked candidate rows for one fixed box and cutoff.
@@ -177,32 +173,12 @@ impl VerletList {
     }
 }
 
-fn evaluate_candidates(
+fn evaluate_special_pairs(
     cell: Cell,
     input: &Input<'_>,
-    table: &[Potential],
-    mut neighbors: impl FnMut(usize, &mut Vec<usize>),
     special_table: Option<&[Potential]>,
-) -> Result<Output, String> {
-    let n = input.positions.len();
-    let count = input.types.len();
-    let mut regular = SinglePoint::zeros(n);
-    let mut candidates = Vec::new();
-    for (i, ri) in input.positions.iter().enumerate() {
-        neighbors(i, &mut candidates);
-        for &j in &candidates {
-            if input.exclusions[i].binary_search(&j).is_ok() {
-                continue;
-            }
-            let d = image(cell, std::array::from_fn(|k| ri[k] - input.positions[j][k]));
-            if d.iter().map(|v| v * v).sum::<f64>() >= input.cutoff * input.cutoff {
-                continue;
-            }
-            let p = &table[input.atom_types[i] * count + input.atom_types[j]];
-            add(&mut regular, i, j, d, p)?;
-        }
-    }
-    let mut special = SinglePoint::zeros(n);
+) -> Result<SinglePoint, String> {
+    let mut special = SinglePoint::zeros(input.positions.len());
     let limit = cell.diagonal.into_iter().fold(f64::INFINITY, f64::min) / 2.0;
     for (index, pair) in input.pairs.iter().enumerate() {
         let [i, j] = pair.atoms;
@@ -229,9 +205,127 @@ fn evaluate_candidates(
         };
         add(&mut special, i, j, d, p)?;
     }
+    special.checked()
+}
+
+fn evaluate_grid_parallel_or_simd(
+    cell: Cell,
+    input: &Input<'_>,
+    grid: &Grid,
+    table: &[Potential],
+    special_table: Option<&[Potential]>,
+) -> Result<Output, String> {
+    let n = input.positions.len();
+    let count = input.types.len();
+    let rc2 = input.cutoff * input.cutoff;
+
+    let rows: Result<Vec<simd_lj::RowContribution>, String> = if n >= 64 && rayon::current_num_threads() > 1 {
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut candidates = Vec::new();
+                grid.neighbors(i, &mut candidates);
+                simd_lj::eval_row_pairs(
+                    i,
+                    input.positions[i],
+                    cell,
+                    input.positions,
+                    rc2,
+                    &candidates,
+                    |j| {
+                        if input.exclusions[i].binary_search(&j).is_ok() {
+                            None
+                        } else {
+                            Some(&table[input.atom_types[i] * count + input.atom_types[j]])
+                        }
+                    },
+                )
+            })
+            .collect()
+    } else {
+        let mut candidates = Vec::new();
+        let mut acc = Vec::with_capacity(n);
+        for i in 0..n {
+            grid.neighbors(i, &mut candidates);
+            acc.push(simd_lj::eval_row_pairs(
+                i,
+                input.positions[i],
+                cell,
+                input.positions,
+                rc2,
+                &candidates,
+                |j| {
+                    if input.exclusions[i].binary_search(&j).is_ok() {
+                        None
+                    } else {
+                        Some(&table[input.atom_types[i] * count + input.atom_types[j]])
+                    }
+                },
+            )?);
+        }
+        Ok(acc)
+    };
+    let rows = rows?;
+
+    let mut regular = SinglePoint::zeros(n);
+    let mut e_corr = 0.0f64;
+    for (i, row) in rows.into_iter().enumerate() {
+        let next = regular.energy + row.energy;
+        e_corr += if regular.energy.abs() >= row.energy.abs() {
+            (regular.energy - next) + row.energy
+        } else {
+            (row.energy - next) + regular.energy
+        };
+        regular.energy = next;
+        let _ = &row.fi;
+        for k in 0..3 {
+            for r in 0..3 {
+                regular.virial[r][k] += row.virial[r][k];
+            }
+        }
+        for (j, fj) in row.j_forces {
+            for k in 0..3 {
+                regular.forces[i][k] += fj[k];
+                regular.forces[j][k] -= fj[k];
+            }
+        }
+    }
+    regular.energy += e_corr;
+
     Ok(Output {
         regular: regular.checked()?,
-        special: special.checked()?,
+        special: evaluate_special_pairs(cell, input, special_table)?,
+    })
+}
+
+fn evaluate_candidates(
+    cell: Cell,
+    input: &Input<'_>,
+    table: &[Potential],
+    mut neighbors: impl FnMut(usize, &mut Vec<usize>),
+    special_table: Option<&[Potential]>,
+) -> Result<Output, String> {
+    let n = input.positions.len();
+    let count = input.types.len();
+    let mut regular = SinglePoint::zeros(n);
+    let mut candidates = Vec::new();
+    for (i, ri) in input.positions.iter().enumerate() {
+        neighbors(i, &mut candidates);
+        for &j in &candidates {
+            if input.exclusions[i].binary_search(&j).is_ok() {
+                continue;
+            }
+            let d = image(cell, std::array::from_fn(|k| ri[k] - input.positions[j][k]));
+            if d.iter().map(|v| v * v).sum::<f64>() >= input.cutoff * input.cutoff {
+                continue;
+            }
+            let p = &table[input.atom_types[i] * count + input.atom_types[j]];
+            add(&mut regular, i, j, d, p)?;
+        }
+    }
+    Ok(Output {
+        regular: regular.checked()?,
+        special: evaluate_special_pairs(cell, input, special_table)?,
     })
 }
 

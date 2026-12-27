@@ -8,6 +8,38 @@ use std::{
     str::FromStr,
 };
 
+#[derive(Clone, Debug)]
+pub struct TopReadOptions {
+    /// Predefined C-preprocessor macros (e.g. `POSRES -> "1"`, `gb_1 -> "0.1000 1.57e+07"`).
+    pub defines: BTreeMap<String, String>,
+    /// Additional force-field library directories searched when `#include` is not in the local directory.
+    pub include_dirs: Vec<PathBuf>,
+    /// Whether to automatically search `DYNAMOL_INCLUDE_PATH` and `GMXLIB` environment directories.
+    pub search_env_gmxlib: bool,
+    /// When `true`, reject any resolved `#include` outside the entry `.top` directory.
+    pub strict_root_jail: bool,
+}
+
+impl Default for TopReadOptions {
+    fn default() -> Self {
+        Self {
+            defines: BTreeMap::new(),
+            include_dirs: Vec::new(),
+            search_env_gmxlib: true,
+            strict_root_jail: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CondFrame {
+    directive: String,
+    line: usize,
+    parent_active: bool,
+    branch_active: bool,
+    seen_else: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Source {
     pub file: String,
@@ -454,6 +486,8 @@ struct Parser {
     section_source: Option<Source>,
     section_has_data: bool,
     atom_count: usize,
+    options: TopReadOptions,
+    defines: BTreeMap<String, String>,
 }
 
 impl Parser {
@@ -866,15 +900,119 @@ impl Parser {
         Ok(())
     }
 
-    fn file(&mut self, root: &Path, file: &Path, stack: &mut Vec<PathBuf>) -> Result<(), String> {
-        let file = fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let rel = file
-            .strip_prefix(root)
-            .map_err(|_| format!("include outside the input root: {}", file.display()))?;
-        let label = rel
+    fn expand_macros(&self, raw: &str) -> String {
+        if self.defines.is_empty() {
+            return raw.to_string();
+        }
+        let mut current = raw.to_string();
+        for _ in 0..8 {
+            let mut changed = false;
+            let mut out_tokens = Vec::new();
+            for tok in current.split_whitespace() {
+                if let Some(val) = self.defines.get(tok) {
+                    changed = true;
+                    if !val.is_empty() {
+                        out_tokens.push(val.as_str());
+                    }
+                } else {
+                    out_tokens.push(tok);
+                }
+            }
+            if !changed {
+                return current;
+            }
+            current = out_tokens.join(" ");
+        }
+        current
+    }
+
+    fn resolve_include_target(
+        &self,
+        root: &Path,
+        current_file: &Path,
+        rel_include: &Path,
+    ) -> Result<(PathBuf, String), String> {
+        let parent = current_file.parent().ok_or("missing include directory")?;
+        let local_candidate = parent.join(rel_include);
+        let mut extra_dirs = self.options.include_dirs.clone();
+        if self.options.search_env_gmxlib {
+            for var in ["DYNAMOL_INCLUDE_PATH", "GMXLIB"] {
+                if let Some(val) = std::env::var_os(var) {
+                    for dir in std::env::split_paths(&val) {
+                        if !dir.as_os_str().is_empty() {
+                            extra_dirs.push(dir);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut found: Option<(PathBuf, Option<PathBuf>)> = None;
+        if local_candidate.is_file() {
+            found = Some((local_candidate.clone(), None));
+        } else {
+            for dir in &extra_dirs {
+                let cand = dir.join(rel_include);
+                if cand.is_file() {
+                    found = Some((cand, Some(dir.clone())));
+                    break;
+                }
+            }
+        }
+
+        let (target_path, matched_inc_dir) = found.unwrap_or((local_candidate, None));
+        let canon = fs::canonicalize(&target_path)
+            .map_err(|e| format!("{}: {e}", rel_include.display()))?;
+
+        if let Ok(rel) = canon.strip_prefix(root) {
+            let label = rel
+                .to_str()
+                .ok_or("input file name is not UTF-8")?
+                .replace('\\', "/");
+            return Ok((canon, label));
+        }
+        if self.options.strict_root_jail {
+            return Err(format!("include outside the input root: {}", canon.display()));
+        }
+        if let Some(inc_root) = matched_inc_dir
+            && let Ok(canon_inc) = fs::canonicalize(&inc_root)
+            && let Ok(rel) = canon.strip_prefix(&canon_inc)
+        {
+            let label = rel
+                .to_str()
+                .ok_or("input file name is not UTF-8")?
+                .replace('\\', "/");
+            return Ok((canon, label));
+        }
+        let fallback_label = rel_include
             .to_str()
             .ok_or("input file name is not UTF-8")?
             .replace('\\', "/");
+        Ok((canon, fallback_label))
+    }
+
+    fn file(
+        &mut self,
+        root: &Path,
+        file: &Path,
+        explicit_label: Option<String>,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<(), String> {
+        let file = fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let label = if let Some(lbl) = explicit_label {
+            lbl
+        } else if let Ok(rel) = file.strip_prefix(root) {
+            rel.to_str()
+                .ok_or("input file name is not UTF-8")?
+                .replace('\\', "/")
+        } else if self.options.strict_root_jail {
+            return Err(format!("include outside the input root: {}", file.display()));
+        } else {
+            file.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("input file name is not UTF-8")?
+                .to_string()
+        };
         if stack.contains(&file) {
             return Err(format!("include cycle at {label}"));
         }
@@ -889,6 +1027,7 @@ impl Parser {
         self.files
             .insert(label.clone(), format!("{:x}", Sha256::digest(&bytes)));
         stack.push(file.clone());
+        let mut cond_stack: Vec<CondFrame> = Vec::new();
         let mut cont_buf = String::new();
         let mut cont_line = 1usize;
         let mut continuing = false;
@@ -920,6 +1059,9 @@ impl Parser {
                 cont_buf.clear();
                 continue;
             }
+            let is_active = cond_stack
+                .last()
+                .is_none_or(|f| f.parent_active && f.branch_active);
             let source = Source {
                 file: label.clone(),
                 line: cont_line,
@@ -929,42 +1071,129 @@ impl Parser {
                     .trim()
                     .split_once(char::is_whitespace)
                     .unwrap_or((command.trim(), ""));
-                if directive != "include" {
-                    return Err(format!(
-                        "{label}:{}: unsupported preprocessor directive #{directive}",
-                        cont_line
-                    ));
+                let arg = arg.trim();
+                match directive {
+                    "ifdef" => {
+                        let name = arg.split_whitespace().next().unwrap_or("");
+                        if name.is_empty() {
+                            return Err(format!("{label}:{cont_line}: #ifdef requires a macro name"));
+                        }
+                        let cond = is_active && self.defines.contains_key(name);
+                        cond_stack.push(CondFrame {
+                            directive: format!("ifdef {name}"),
+                            line: cont_line,
+                            parent_active: is_active,
+                            branch_active: cond,
+                            seen_else: false,
+                        });
+                    }
+                    "ifndef" => {
+                        let name = arg.split_whitespace().next().unwrap_or("");
+                        if name.is_empty() {
+                            return Err(format!("{label}:{cont_line}: #ifndef requires a macro name"));
+                        }
+                        let cond = is_active && !self.defines.contains_key(name);
+                        cond_stack.push(CondFrame {
+                            directive: format!("ifndef {name}"),
+                            line: cont_line,
+                            parent_active: is_active,
+                            branch_active: cond,
+                            seen_else: false,
+                        });
+                    }
+                    "else" => {
+                        let Some(top_frame) = cond_stack.last_mut() else {
+                            return Err(format!(
+                                "{label}:{cont_line}: stray #else without matching #ifdef/#ifndef"
+                            ));
+                        };
+                        if top_frame.seen_else {
+                            return Err(format!("{label}:{cont_line}: duplicate #else in conditional block"));
+                        }
+                        top_frame.seen_else = true;
+                        top_frame.branch_active = top_frame.parent_active && !top_frame.branch_active;
+                    }
+                    "endif" => {
+                        if cond_stack.pop().is_none() {
+                            return Err(format!(
+                                "{label}:{cont_line}: stray #endif without matching #ifdef/#ifndef"
+                            ));
+                        }
+                    }
+                    "define" => {
+                        if is_active {
+                            let (name, val) = arg
+                                .split_once(char::is_whitespace)
+                                .map_or((arg, ""), |(k, v)| (k.trim(), v.trim()));
+                            if name.is_empty() {
+                                return Err(format!("{label}:{cont_line}: #define requires a macro name"));
+                            }
+                            self.defines.insert(name.to_string(), val.to_string());
+                        }
+                    }
+                    "undef" => {
+                        if is_active {
+                            let name = arg.split_whitespace().next().unwrap_or("");
+                            if name.is_empty() {
+                                return Err(format!("{label}:{cont_line}: #undef requires a macro name"));
+                            }
+                            self.defines.remove(name);
+                        }
+                    }
+                    "include" => {
+                        if is_active {
+                            let path_str = arg
+                                .strip_prefix('"')
+                                .and_then(|s| s.strip_suffix('"'))
+                                .filter(|s| !s.is_empty() && !s.contains('"'))
+                                .or_else(|| {
+                                    arg.strip_prefix('<')
+                                        .and_then(|s| s.strip_suffix('>'))
+                                        .filter(|s| !s.is_empty() && !s.contains('>'))
+                                })
+                                .ok_or_else(|| {
+                                    format!("{label}:{cont_line}: expected a quoted relative include path")
+                                })?;
+                            let include = Path::new(path_str);
+                            if include.has_root()
+                                || path_str.contains(':')
+                                || include
+                                    .components()
+                                    .any(|p| matches!(p, std::path::Component::Prefix(_)))
+                            {
+                                return Err(format!("{label}:{cont_line}: include must be relative"));
+                            }
+                            let (resolved_path, inc_label) = self
+                                .resolve_include_target(root, &file, include)
+                                .map_err(|e| format!("{label}:{cont_line}: {e}"))?;
+                            self.file(root, &resolved_path, Some(inc_label), stack)
+                                .map_err(|e| format!("{label}:{cont_line}: {e}"))?;
+                        }
+                    }
+                    _ => {
+                        if is_active {
+                            return Err(format!(
+                                "{label}:{cont_line}: unsupported preprocessor directive #{directive}"
+                            ));
+                        }
+                    }
                 }
-                let path = arg
-                    .trim()
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .filter(|s| !s.is_empty() && !s.contains('"'))
-                    .ok_or_else(|| {
-                        format!("{label}:{}: expected a quoted relative include path", cont_line)
-                    })?;
-                let include = Path::new(path);
-                if include.has_root()
-                    || include
-                        .components()
-                        .any(|p| matches!(p, std::path::Component::Prefix(_)))
-                {
-                    return Err(format!("{label}:{}: include must be relative", cont_line));
-                }
-                self.file(
-                    root,
-                    &file
-                        .parent()
-                        .ok_or("missing include directory")?
-                        .join(include),
-                    stack,
-                )
-                .map_err(|e| format!("{label}:{}: {e}", cont_line))?;
-            } else {
-                self.row(text, source)
-                    .map_err(|e| format!("{label}:{}: {e}", cont_line))?;
+            } else if is_active {
+                let expanded = if text.starts_with('[') {
+                    text.to_string()
+                } else {
+                    self.expand_macros(text)
+                };
+                self.row(&expanded, source)
+                    .map_err(|e| format!("{label}:{cont_line}: {e}"))?;
             }
             cont_buf.clear();
+        }
+        if let Some(unclosed) = cond_stack.last() {
+            return Err(format!(
+                "{label}:{}: unclosed #{}",
+                unclosed.line, unclosed.directive
+            ));
         }
         stack.pop();
         Ok(())
@@ -1224,10 +1453,18 @@ impl Parser {
 }
 
 pub fn read_top(path: &Path) -> Result<Topology, String> {
+    read_top_with_options(path, &TopReadOptions::default())
+}
+
+pub fn read_top_with_options(path: &Path, options: &TopReadOptions) -> Result<Topology, String> {
     let entry = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let root = entry.parent().ok_or("topology has no input directory")?;
-    let mut parser = Parser::default();
-    parser.file(root, &entry, &mut Vec::new())?;
+    let mut parser = Parser {
+        defines: options.defines.clone(),
+        options: options.clone(),
+        ..Parser::default()
+    };
+    parser.file(root, &entry, None, &mut Vec::new())?;
     parser
         .finish()
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -1326,6 +1563,11 @@ mod tests {
             (
                 base.clone(),
                 "#ifdef POSITION_RESTRAINTS".into(),
+                "unclosed #ifdef POSITION_RESTRAINTS",
+            ),
+            (
+                base.clone(),
+                "#pragma once".into(),
                 "unsupported preprocessor directive",
             ),
             (
@@ -1489,5 +1731,52 @@ MOL 3
         assert_eq!(dihs.len(), 2);
         assert_eq!(dihs[0].params, vec![0.0, 99.0, 3.0]);
         assert_eq!(dihs[1].params, vec![180.0, 11.0, 1.0]);
+    }
+
+    #[test]
+    fn parses_preprocessor_ifdef_define_else_and_external_forcefield_dirs() {
+        static SEQ: AtomicUsize = AtomicUsize::new(10_000);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_base = std::env::temp_dir().join(format!("dynamol-top-pp-{id}-{}", std::process::id()));
+        let ff_dir = tmp_base.join("gmxlib").join("oplsaa.ff");
+        let proj_dir = tmp_base.join("project");
+        fs::create_dir_all(&ff_dir).unwrap();
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        fs::write(
+            ff_dir.join("forcefield.itp"),
+            "[defaults]\n1 2 yes 0.5 0.5\n[atomtypes]\nCT 6 12.011 0.0 A 0.350 0.276\nHC 1 1.008 0.0 A 0.250 0.125\n#define BOND_CH 0.1090 284512.0\n",
+        )
+        .unwrap();
+
+        fs::write(
+            proj_dir.join("mol.itp"),
+            "[moleculetype]\nETH 3\n[atoms]\n1 CT 1 ETH C1 1 -0.10 12.011\n2 HC 1 ETH H1 1  0.10  1.008\n[bonds]\n1 2 1 BOND_CH\n#ifdef POSRES\n[position_restraints]\n1 1 1000.0 1000.0 1000.0\n#else\n#ifdef UNUSED_BRANCH\n#include \"nonexistent.itp\"\n#endif\n#endif\n",
+        )
+        .unwrap();
+
+        let top_file = proj_dir.join("system.top");
+        fs::write(
+            &top_file,
+            "#include <oplsaa.ff/forcefield.itp>\n#include \"mol.itp\"\n[system]\nPreprocessorTest\n[molecules]\nETH 1\n",
+        )
+        .unwrap();
+
+        // 1. Without -DPOSRES: external forcefield resolves & BOND_CH macro expands, no posres
+        let mut opts = TopReadOptions {
+            include_dirs: vec![tmp_base.join("gmxlib")],
+            ..TopReadOptions::default()
+        };
+        let parsed_no_pr = read_top_with_options(&top_file, &opts).unwrap();
+        assert_eq!(parsed_no_pr.templates["ETH"].terms.len(), 1);
+        assert_eq!(parsed_no_pr.templates["ETH"].terms[0].params, vec![0.1090, 284512.0]);
+
+        // 2. With -DPOSRES: position_restraints block becomes active
+        opts.defines.insert("POSRES".into(), "1".into());
+        let parsed_pr = read_top_with_options(&top_file, &opts).unwrap();
+        assert_eq!(parsed_pr.templates["ETH"].terms.len(), 2);
+        assert_eq!(parsed_pr.templates["ETH"].terms[1].kind, "position_restraints");
+
+        let _ = fs::remove_dir_all(&tmp_base);
     }
 }

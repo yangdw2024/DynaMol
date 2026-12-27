@@ -13,6 +13,8 @@
 | `FL-003` | 2026-11-25 | M0-G1 / 后端绝对力差 | S2 强排斥对开平方倒幂舍入差修正为距离平方等价式 | 主动登记 | `verification/tests/single_point.rs`、`verification/check_lj_reference.py` | `RESOLVED` |
 | `FL-004` | 2026-12-03 | M3 / 直接 Ewald 参考夹具 | 链拓扑未显式声明 `[ pairs ]` 导致 TPR `Coulomb-14 nr: 0` | 2 | `verification/fixtures/m3-ewald/chain-14/` | `RESOLVED` |
 | `FL-005` | 2026-12-15 | v1.13.0 / `--polarizable` | 聚合物单 COM 折叠与极化率截断导致局域介电屏蔽方向反转 | 1 | `verification/verify_v1_13_0_features.py` | `RESOLVED` |
+| `FL-006` | 2026-12-27 | v1.18.0 / `dynamol-cpu::simd_lj` | `rayon` 多线程先累加行和再回写反作用力导致强排斥对 1-ULP 结合律偏差 | 1 | `verification/check_lj_reference.py` (`S2_perturbed_731_switch`) | `RESOLVED` |
+| `FL-007` | 2026-12-27 | v1.18.0 / `dynamol-transport` | 质心距离衰减漏检横向滑移节点相消且三维截断库仑违背电极等势边界 | 主动登记 | `crates/dynamol-transport/src/{fmo_coupling,electrostatics_2d}.rs` | `RESOLVED` |
 
 ---
 
@@ -69,4 +71,26 @@
 * **根因诊断**：初版将共轭聚合物折叠为单质心并截断重原子数上限，丢失约 85% 极化体积，且在 Clausius–Mossotti 局域介电估计中重复计入去极化因子。
 * **最终修复方案**：重构为亚分子极化分段（~15 重原子/段，100% 极化率守恒）+ 分布式过剩电荷场 Thole 阻尼自洽诱导（$\lambda_3, \lambda_5$）+ 裸极化率 Clausius–Mossotti $\varepsilon_{\text{loc}}$ + 外球 Born 连续介质项；在 `Binary` + `BT1..BT4` 五套 OPV 体系上 $\sigma_E$ 合理下降 34%–43%。
 * **防复发回归测试**：`verification/verify_v1_13_0_features.py`。
+* **状态**：`RESOLVED`
+
+---
+
+### `[FL-006]` `rayon` 多核非键对力归约顺序改变引发强排斥构型 1-ULP 结合律漂移
+
+* **发现日期**：2026-12-27
+* **所属阶段与模块**：v1.18.0 / `crates/dynamol-cpu/src/simd_lj.rs`
+* **根因诊断**：并行计算每行粒子 `i` 的近邻对列表 `(j, f_ij)` 后，若在串行归约阶段先一次性执行 `forces[i] += row_sum_i`、再逐项执行 `forces[j] -= f_ij`，会使粒子累加顺序从串行参考的 `(-A + B)` 变为 `(B - A)`；在 `S2_perturbed_731_switch`（近邻强排斥力 `~1800 kJ/(mol·nm)`）中产生 `1.819e-12` 的 1-ULP 尾数差，触碰 `1.0e-12` 严苛门禁。
+* **最终修复方案**：保持近邻搜索与 AVX-512F/AVX2 无融合 SIMD 对力求值 100% `rayon` 并行，在最终线性归约循环中按原始 `(i, j)` 对序同步执行 `forces[i] += fj; forces[j] -= fj;`，最大后端绝对偏差立即回落至 `4.441e-15 kJ/(mol·nm)`。
+* **防复发回归测试**：`crates/dynamol-cpu/src/simd_lj.rs`（`parallel_and_avx2_c6c12_match_scalar_to_machine_precision`）、`verification/check_lj_reference.py`（27 组全通过）。
+* **状态**：`RESOLVED`
+
+---
+
+### `[FL-007]` 共轭分子横向滑移前线轨道节点相消与平行板电极二维周期镜像静电闭环
+
+* **发现日期**：2026-12-27
+* **所属阶段与模块**：v1.18.0 / `crates/dynamol-transport/src/{fmo_coupling,electrostatics_2d,kpm_tlt}.rs`
+* **根因诊断**：纯质心或最短接触指数衰减无法反映 HOMO/LUMO 反键节点在横向 $\pi$-滑移（`0.07–0.14 nm`）下的相位抵消与符号反转；双极性器件 kMC 采用三维截断库仑与固定小上限会低估二维薄膜长程屏蔽并违背 $z=0, L_z$ 导体电极等势边界条件。
+* **最终修复方案**：默认启用单体正叠归一化的 `FmoSlaterKoster` $2p_\pi / 2p_\sigma$ 有符号轨道重叠模型；实现二维周期 Parry/Ewald（实空间 + 倒易 Fourier 平板项 + $k_\parallel=0$ 平面项）叠加交替电极镜像电荷级数与自镜像势垒降低，并在 `KPM-TLT` 中按 $\hbar\omega > 2 k_B T$ 分离高频量子分子内振动 Holstein–Peierls 极化子窄带重整化。
+* **防复发回归测试**：`crates/dynamol-transport` 7 项物理不变量单元测试（横向滑移节点过零反转、Ewald $\alpha$ 拆分不变量 `< 2e-4 eV` 与电极边界电势趋零、极化子窄带单调性）。
 * **状态**：`RESOLVED`

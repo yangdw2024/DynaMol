@@ -21,6 +21,8 @@
 
 **DynaMol** 是一款基于 MIT 协议、从第一性原理洁净室独立实现的 **Rust + CUDA** 分子动力学（MD）引擎。它无需任何外部胶水脚本即可原生直读 GROMACS 拓扑与轨迹文件（`.gro` / `.top` / `.itp` / `.mdp` / `.xtc`），采用 **双精度 `f64` 双层独立参考核**（`dynamol-cpu` 邻居表核 + `dynamol-oracle` 独立 $O(N^2)$ 27 镜像暴力核）与 **全 GPU 驻留 CUDA Graph 加速后端**（`dynamol-cuda`）双轨设计，原生支持不停机非平衡溶剂蒸发、副本交换与炼金术自由能（`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`）、双向 PME 极化耦合 **ML/MM**，以及从共混形貌到器件内量子效率的 **OPV 多尺度电荷/激子输运闭环**（`KPM-TLT` + 3D 双极性 ToF kMC + `Onsager–Braun`）。
 
+> **学术消歧说明**：**DynaMol**（`yangdw2024/DynaMol`）是从零洁净室实现的 Rust + CUDA 分子动力学与有机光伏多尺度输运引擎，与早期同名 C++ 化学信息学分子描述符库及同名音乐人无任何关联。方法学论文手稿详见 [`paper/paper.md`](paper/paper.md)。
+
 ## 基准验证与实测图览
 
 | PME-ML/MM 防双计护栏、多态 CUDA Graph 与 OPV 器件效率 (`v1.16`) | 线性标度 KPM-TLT、GPU REST2/HREX 与 PME-ML/MM (`v1.15`) |
@@ -172,3 +174,7 @@ dynamol remd --mode tremd --device cpu \
 - **洁净室声明**：DynaMol 绝未复制或逐行翻译 GROMACS（`LGPL-2.1`）或 LAMMPS（`GPL-2.0`）源码，所有数值算法均依据公开学术文献与 [`PHYSICS_SPEC.md`](PHYSICS_SPEC.md) 用 Rust/CUDA 独立推导实现（详见 [`docs/THIRD_PARTY_ATTRIBUTION.md`](docs/THIRD_PARTY_ATTRIBUTION.md)）。
 - **科学治理文档**：[`PHYSICS_SPEC.md`](PHYSICS_SPEC.md) · [`ACCEPTANCE_CRITERIA.md`](ACCEPTANCE_CRITERIA.md) · [`FAILURE_LEDGER.md`](FAILURE_LEDGER.md) (`OPEN = 0`) · [`docs/VALIDATION.md`](docs/VALIDATION.md)
 - **开源信任文件**：[MIT License](LICENSE) · [引用元数据 (`CITATION.cff`)](CITATION.cff) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [更新日志](CHANGELOG.md)
+
+## 名称与检索消歧（Name & Registry Disambiguation）
+
+**DynaMol（`yangdw2024/DynaMol`）** 是面向有机光电多尺度形貌/器件物理与极化 ML/MM 的现代 Rust + CUDA 分子动力学开源底座（官方分发标识：PyPI `dynamol`、npm `@yangdw2024/dynamol`），与 2005 年已停止维护的早期同名 C++/Qt 化学信息学桌面工具包及同名音乐人/商业商标无任何关联。学术引用请使用本仓库根目录 `CITATION.cff` 与 `paper/paper.md`。

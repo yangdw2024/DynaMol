@@ -11,8 +11,9 @@
 //! - Per-component unwrapped COM Mean Square Displacement MSD(t) & Einstein self-diffusion D
 //! - Origin / DoubaoPlot / Matplotlib ready CSV export via `--csv-dir`
 
-use crate::morphology::{
-    ExternalCouplingTable, FrameMorphologyOut, MorphologyConfig, compute_frame_morphology,
+use dynamol_transport::{
+    CouplingModel, ExternalCouplingTable, FrameMorphologyOut, MolSpan, MorphologyConfig,
+    TransportTopology, compute_frame_morphology, mic_cell, smallest_eigenvector_3x3,
     summarize_and_write_morphology_with_config,
 };
 use dynamol_core::Cell;
@@ -29,15 +30,6 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 const K_FELEC: f64 = 138.935457644382;
-
-pub(crate) struct MolSpan {
-    pub(crate) template: String,
-    pub(crate) start: usize,
-    pub(crate) len: usize,
-    pub(crate) masses: Vec<f64>,
-    pub(crate) total_mass: f64,
-    pub(crate) heavy_offsets: Vec<usize>,
-}
 
 pub(crate) struct FrameTopology {
     atom_templates: Vec<String>,
@@ -65,6 +57,19 @@ pub(crate) struct FrameTopology {
 }
 
 impl FrameTopology {
+    fn to_transport_topology(&self) -> TransportTopology {
+        TransportTopology {
+            atom_mol_id: self.atom_mol_id.clone(),
+            atom_is_heavy: self.atom_is_heavy.clone(),
+            atom_charges: self.atom_charges.clone(),
+            mol_spans: self.mol_spans.clone(),
+            tmpl_names: self.tmpl_names.clone(),
+            atom_tmpl_id: self.atom_tmpl_id.clone(),
+            mol_tmpl_id: self.mol_tmpl_id.clone(),
+            n_tmpls: self.n_tmpls,
+        }
+    }
+
     fn from_blocks(
         top: &dynamol_io::top::Topology,
         blocks: &[(String, usize)],
@@ -388,51 +393,7 @@ fn cell_perp_heights(cell: Cell) -> [f64; 3] {
     ]
 }
 
-/// Exact minimum-image displacement vector for arbitrary orthogonal or triclinic cells.
-#[inline]
-pub(crate) fn mic_cell(cell: Cell, d: [f64; 3]) -> [f64; 3] {
-    let [ax, by, cz] = cell.diagonal;
-    let [bx, cx, cy] = cell.tilt;
-    let nz = (d[2] / cz).round();
-    let mut tx = d[0] - cx * nz;
-    let mut ty = d[1] - cy * nz;
-    let mut tz = d[2] - cz * nz;
-    let ny = (ty / by).round();
-    tx -= bx * ny;
-    ty -= by * ny;
-    let nx = (tx / ax).round();
-    tx -= ax * nx;
-    if bx.abs() > 1e-12 || cx.abs() > 1e-12 || cy.abs() > 1e-12 {
-        let min_l = ax.min(by).min(cz);
-        let mut best_sq = tx * tx + ty * ty + tz * tz;
-        if best_sq >= 0.25 * min_l * min_l {
-            let (mut bx0, mut by0, mut bz0) = (tx, ty, tz);
-            for ix in -1..=1 {
-                let fx = ix as f64;
-                for iy in -1..=1 {
-                    let fy = iy as f64;
-                    for iz in -1..=1 {
-                        let fz = iz as f64;
-                        let vx = tx - (ax * fx + bx * fy + cx * fz);
-                        let vy = ty - (by * fy + cy * fz);
-                        let vz = tz - (cz * fz);
-                        let sq = vx * vx + vy * vy + vz * vz;
-                        if sq < best_sq {
-                            best_sq = sq;
-                            bx0 = vx;
-                            by0 = vy;
-                            bz0 = vz;
-                        }
-                    }
-                }
-            }
-            tx = bx0;
-            ty = by0;
-            tz = bz0;
-        }
-    }
-    [tx, ty, tz]
-}
+
 
 /// Fast O(N * (R/h)^3) 3D periodic grid rasterization for Free Volume Fraction (FVR)
 /// supporting arbitrary orthogonal and triclinic boxes via equal-volume fractional voxels.
@@ -539,68 +500,7 @@ fn compute_fvr_frame(
     (vol, vol * fvr, fvr)
 }
 
-/// Exact 3x3 symmetric Jacobi eigensolver returning the eigenvector of the smallest eigenvalue
-/// (the plane normal vector of a planar/conjugated molecular fragment).
-pub(crate) fn smallest_eigenvector_3x3(mut a: [[f64; 3]; 3]) -> [f64; 3] {
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..32 {
-        let mut p = 0usize;
-        let mut q = 1usize;
-        let mut max_off = a[0][1].abs();
-        if a[0][2].abs() > max_off {
-            max_off = a[0][2].abs();
-            p = 0;
-            q = 2;
-        }
-        if a[1][2].abs() > max_off {
-            max_off = a[1][2].abs();
-            p = 1;
-            q = 2;
-        }
-        if max_off < 1e-15 {
-            break;
-        }
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-        let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
-            1.0 / (tau + (1.0 + tau * tau).sqrt())
-        } else {
-            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-        };
-        let c = 1.0 / (1.0 + t * t).sqrt();
-        let s = t * c;
 
-        a[p][p] = app - t * apq;
-        a[q][q] = aqq + t * apq;
-        a[p][q] = 0.0;
-        a[q][p] = 0.0;
-        let r = 3 - p - q;
-        let arp = a[r][p];
-        let arq = a[r][q];
-        a[r][p] = c * arp - s * arq;
-        a[p][r] = a[r][p];
-        a[r][q] = s * arp + c * arq;
-        a[q][r] = a[r][q];
-        for row in &mut v {
-            let vrp = row[p];
-            let vrq = row[q];
-            row[p] = c * vrp - s * vrq;
-            row[q] = s * vrp + c * vrq;
-        }
-    }
-    let mut min_idx = 0usize;
-    if a[1][1] < a[min_idx][min_idx] {
-        min_idx = 1;
-    }
-    if a[2][2] < a[min_idx][min_idx] {
-        min_idx = 2;
-    }
-    let n = [v[0][min_idx], v[1][min_idx], v[2][min_idx]];
-    let norm = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-30);
-    [n[0] / norm, n[1] / norm, n[2] / norm]
-}
 
 fn mol_plane_normal_cos_theta(positions: &[[f64; 3]], span: &MolSpan, cell: Cell) -> f64 {
     let ref_p = positions[span.start + span.heavy_offsets[0]];
@@ -1342,6 +1242,34 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.coupling_json = Some(PathBuf::from(next(i)?));
                 i += 2;
             }
+            "--coupling-model" => {
+                morph_cfg.coupling_model = match next(i)?.to_ascii_lowercase().as_str() {
+                    "fmo" | "fmo-slater-koster" | "slater-koster" => CouplingModel::FmoSlaterKoster,
+                    "empirical" | "exp" | "exponential" => CouplingModel::EmpiricalExponential,
+                    other => return Err(format!("unknown --coupling-model '{other}' (expected fmo|empirical)")),
+                };
+                i += 2;
+            }
+            "--no-electrode-images" => {
+                morph_cfg.electrode_images = false;
+                i += 1;
+            }
+            "--electrode-images" => {
+                morph_cfg.electrode_images = true;
+                i += 1;
+            }
+            "--langevin-zeta" => {
+                morph_cfg.langevin_zeta = next(i)?.parse().map_err(|_| "bad --langevin-zeta")?;
+                i += 2;
+            }
+            "--no-mode-specific-tlt" => {
+                morph_cfg.mode_specific_tlt = false;
+                i += 1;
+            }
+            "--mode-specific-tlt" => {
+                morph_cfg.mode_specific_tlt = true;
+                i += 1;
+            }
             "--kmc-mode" => {
                 morph_cfg.kmc_mode = match next(i)?.to_ascii_lowercase().as_str() {
                     "single" => crate::morphology::KmcMode::Single,
@@ -1700,10 +1628,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         let morph = if morph_cfg.enabled {
             ft_opt.map(|ft| {
+                let tt = ft.to_transport_topology();
                 compute_frame_morphology(
                     &f.positions,
                     f.cell,
-                    ft,
+                    &tt,
                     &morph_cfg,
                     ext_coupling.as_ref(),
                     f.step,

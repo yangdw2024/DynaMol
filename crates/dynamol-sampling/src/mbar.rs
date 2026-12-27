@@ -11,7 +11,7 @@
 //! - Deterministic bootstrap uncertainty estimation
 //! - Direct ingestion of `dynamol run --dhdl-out --fep-eval-lambdas` CSV files and `u_nk.json`
 
-use dynamol_cpu::ensemble::KB;
+use crate::KB;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};

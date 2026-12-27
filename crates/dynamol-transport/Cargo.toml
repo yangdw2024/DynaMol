@@ -1,0 +1,17 @@
+[package]
+name = "dynamol-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multiscale OPV morphology, Thole polarization, FMO Slater-Koster couplings, 2D electrode-image kMC, and mode-specific KPM-TLT transport engine"
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+dynamol-core = { version = "1.18.0", path = "../dynamol-core" }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

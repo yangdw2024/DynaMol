@@ -149,6 +149,8 @@ impl ResidentEnergies {
 }
 
 unsafe extern "C" {
+    fn dynamol_cuda_get_device_count(count_out: *mut i32) -> i32;
+    fn dynamol_cuda_set_device(device_id: i32) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn dynamol_cuda_resident_create(
         n_atoms: i32,
@@ -2289,4 +2291,24 @@ impl Drop for ResidentGpuEngine {
             self.ptr = std::ptr::null_mut();
         }
     }
+}
+
+/// Query the number of visible CUDA GPUs on the current node.
+pub fn cuda_device_count() -> Result<usize, String> {
+    let mut cnt: i32 = 0;
+    let st = unsafe { dynamol_cuda_get_device_count(&mut cnt) };
+    if st != 0 || cnt < 0 {
+        return Err(format!("CUDA get_device_count failed with status {st}"));
+    }
+    Ok(cnt as usize)
+}
+
+/// Bind the calling host thread to `device_id` (`0..cuda_device_count()`) for multi-GPU execution.
+pub fn set_cuda_device(device_id: usize) -> Result<(), String> {
+    let id_i32 = i32::try_from(device_id).map_err(|_| "invalid CUDA device_id")?;
+    let st = unsafe { dynamol_cuda_set_device(id_i32) };
+    if st != 0 {
+        return Err(format!("CUDA set_device({device_id}) failed with status {st}"));
+    }
+    Ok(())
 }

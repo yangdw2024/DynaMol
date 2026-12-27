@@ -79,6 +79,33 @@ AI 在编写分子动力学与 CUDA 核函数时，极易陷入“打补丁掩�
 
 ---
 
+---
+
+## 第六条：模块化体积上限、位级守恒 SIMD、双层 GPU CI 与顶刊物理审稿红线（v1.18+ 永久生效）
+
+为彻底杜绝“巨型单文件膨胀、核心算法锁死 CLI、CUDA 编译盲区、并行浮点结合律漂移及物理经验近似被顶刊审稿人一票否决”五类系统性隐患，自 `v1.18.0` 起所有迭代强制执行以下六项工程与物理门禁：
+
+1. **单文件体积硬上限与 Library-First 求解器解耦**：
+   * `crates/` 下任意单一生产源文件（`.rs`、`.cu`、`.cuh`）**严禁超过 `3,500` 行**（CI 卫生门禁自动阻断）。新增 CUDA 核函数必须按物理域拆分至独立 `.cuh`/`.cu` 头模块，新增 Rust 模块必须按职责拆分子模块。
+   * 所有可复用的统计力学、自由能与电荷输运求解器（如 `REMD`、`WHAM`、`MBAR`、`Thole`、`KPM-TLT`、`FMO`、二维周期静电等）**必须沉淀在独立公共库 crate**（`dynamol-sampling`、`dynamol-transport`、`dynamol-core`、`dynamol-cpu`）并导出清晰 Rust API，**严禁**写回 `dynamol-cli/src/` 命令胶水层。
+2. **多核并行 + 无融合 IEEE-754 SIMD 与确定性对序归约**：
+   * CPU 热点算子必须同时具备 `rayon` 多核并行与显式无融合 IEEE-754 矢量化（`AVX-512F` `f64x8` / `AVX2` `f64x4` + 标量回退），**严禁**在受 `ACCEPTANCE_CRITERIA.md` `< 1e-12` 门禁约束的基础非键核中使用改变舍入路径的 FMA 指令。
+   * 多线程对力归约必须按确定性 `(i, j)` 粒子对顺序同步累加 `f[i] += fj; f[j] -= fj`（参考 `FAILURE_LEDGER.md` `[FL-006]`），严禁先归约行和再写回对易项导致强排斥微扰下出现 1-ULP 结合律漂移。
+3. **顶刊物理审稿红线（拒绝无声明经验退化与硬编码魔数上限）**：
+   * 共轭有机分子电荷转移耦合默认采用含轨道节点相位的 `FmoSlaterKoster`（捕捉横向 $\pi$ 滑移节点相消与符号反转），经验指数衰减仅允许作为显式 `--coupling-model distance-decay` 对照基准。
+   * 双极性器件 kMC 严禁引入未开放的小整数载流子对硬编码截断（如 `.clamp(8, 32)`），薄膜器件静电必须采用二维周期 Parry/Ewald 求和叠加平行板导体电极镜像电荷级数与自镜像势垒降低，高频量子分子内振动（$\hbar\omega > 2 k_B T$）必须与低频经典分子间热无序显式分离。
+   * 薄膜周期平板（`--3dc` / `--z-walls`）晶格弛豫应使用锁定正交 $Z$ 轴的二维面内剪切控压 `BarostatMode::AnisotropicXy`（`pcoupltype = anisotropic-xy`）。
+4. **GROMACS 上游生态预处理器与力场库全兼容**：
+   * `dynamol-io` 对 `.top` / `.itp` / `.mdp` 的任何修改必须保持完整 C 预处理器语义（`#define`、`#undef`、`#ifdef`、`#ifndef`、`#else`、`#endif` 嵌套条件编译、正文标识符宏展开、`.mdp` `define = -D...` 注入）以及 `$GMXLIB` / `$DYNAMOL_INCLUDE_PATH` / `-I` 外部力场目录检索与 `..` 路径穿越拦截。
+5. **双层 CUDA CI 门禁与预编译 `-cuda` / `-cpu` 双通道自动回退分发**：
+   * `.github/workflows/ci.yml` 必须常态化运行云端 `cuda-compile-gate`（`nvcc` + `cargo clippy --workspace --all-features --all-targets --locked -- -D warnings`），确保 `--features cuda` 永不落入 CI 盲区。
+   * `.github/workflows/release.yml` 必须同步产出 `-cuda` 与 `-cpu` 预编译资产并包含幂等 `publish-npm` / `publish-pypi` 作业；`npm` 与 `PyPI` 薄启动器必须自动探测本机 NVIDIA 显卡驱动并在无驱动环境平滑回退至 `-cpu`。
+6. **生产零 `.unwrap()`、零字面量盘符与全子清单版本单一事实源**：
+   * `crates/*/src/**/*.rs` 生产代码段（`#[cfg(test)]` 之前）严格保持 **0 处 `.unwrap()`**；所有被追踪文件（含单测源码与文档）严禁出现硬编码本机盘符字面量（单测路径拒绝用例须使用 `format!` 动态拼接）。
+   * 发版前确认根 `Cargo.toml`、全部子 crate 依赖版本、`npm/package.json`、`npm/index.js`、`packaging/pypi/pyproject.toml`、`__init__.py`、`CITATION.cff`、`docs/index.html` 与 `dynamol --version` 100% 一致，并随大版本同步维护 `paper/paper.md` 方法学手稿。
+
+---
+
 <!-- OPV-ECOSYSTEM-GOVERNANCE-V1 -->
 ## OPV 全链路生态协同与顶刊出图执行规范
 

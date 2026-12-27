@@ -23,6 +23,8 @@ pub enum MdpBarostatMode {
     Isotropic,
     SemiIsotropicXyOnly,
     SemiIsotropicZOnly,
+    /// Couple in-plane XY lengths and shear (`ax, by, bx`) while keeping Z orthogonal (`cx = cy = 0`, `cz` fixed).
+    AnisotropicXy,
     Anisotropic,
 }
 
@@ -61,6 +63,8 @@ pub struct MdpConfig {
     pub wall_type: Option<String>,
     pub em_step_nm: Option<f64>,
     pub rng_seed: Option<u64>,
+    /// Preprocessor macro definitions parsed from `define = -DPOSRES -DFLEXIBLE ...`.
+    pub defines: Vec<String>,
     pub raw_fields: BTreeMap<String, String>,
 }
 
@@ -123,6 +127,14 @@ pub fn parse_mdp_str(text: &str) -> Result<MdpConfig, String> {
         ..Default::default()
     };
 
+    if let Some(v) = raw_fields.get("define") {
+        for tok in v.split_whitespace() {
+            let name = tok.strip_prefix("-D").unwrap_or(tok).trim();
+            if !name.is_empty() && !cfg.defines.iter().any(|d| d == name) {
+                cfg.defines.push(name.to_string());
+            }
+        }
+    }
     if let Some(v) = raw_fields.get("integrator") {
         cfg.integrator = Some(v.to_ascii_lowercase());
     }
@@ -333,7 +345,20 @@ pub fn parse_mdp_str(text: &str) -> Result<MdpConfig, String> {
                     MdpBarostatMode::SemiIsotropicXyOnly
                 }
             }
-            "anisotropic" => MdpBarostatMode::Anisotropic,
+            "anisotropic-xy" | "xy-anisotropic" => MdpBarostatMode::AnisotropicXy,
+            "anisotropic" => {
+                if let Some(ref cl) = comp_list
+                    && cl.len() >= 6
+                    && cl[2] == 0.0
+                    && cl[4] == 0.0
+                    && cl[5] == 0.0
+                    && (cl[0] > 0.0 || cl[1] > 0.0 || cl[3] > 0.0)
+                {
+                    MdpBarostatMode::AnisotropicXy
+                } else {
+                    MdpBarostatMode::Anisotropic
+                }
+            }
             other => return Err(format!(".mdp unsupported pcoupltype '{other}'")),
         });
     }

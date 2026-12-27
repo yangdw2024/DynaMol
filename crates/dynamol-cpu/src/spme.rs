@@ -1,13 +1,15 @@
 #![allow(
     clippy::excessive_precision,
     clippy::needless_range_loop,
-    clippy::assign_op_pattern
+    clippy::assign_op_pattern,
+    clippy::type_complexity
 )]
 //! Smooth Particle Mesh Ewald (SPME) electrostatics in pure f64 (PHYSICS_SPEC.md §5.1).
 //! Supports orthogonal and triclinic cells, exclusions, 1-4 scaling, and optional
 //! Potential-shift-Verlet real-space energy shift.
 
 use dynamol_core::{Cell, Vec3};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
@@ -423,14 +425,19 @@ pub fn evaluate_spme_with_query(
     let mut forces = vec![[0.0; 3]; n];
     let mut virial = [[0.0; 3]; 3];
 
-    // 1. Direct space + Exclusions/1-4
-    for i in 0..n {
+    // 1. Direct space + Exclusions/1-4 (Rayon multi-core row evaluation with deterministic reduction)
+    let eval_spme_row = |i: usize| -> Result<(f64, f64, f64, Vec3, Vec<(usize, Vec3)>, [[f64; 3]; 3]), String> {
         let qi = charges[i];
         if qi == 0.0 {
-            continue;
+            return Ok((0.0, 0.0, 0.0, [0.0; 3], Vec::new(), [[0.0; 3]; 3]));
         }
-        for j in (i + 1)..n {
-            let qj = charges[j];
+        let mut e_dir = 0.0;
+        let mut e_ex = 0.0;
+        let mut e_14 = 0.0;
+        let mut fi = [0.0; 3];
+        let mut jf = Vec::new();
+        let mut vir = [[0.0; 3]; 3];
+        for (j, &qj) in charges.iter().enumerate().skip(i + 1) {
             if qj == 0.0 {
                 continue;
             }
@@ -450,26 +457,49 @@ pub fn evaluate_spme_with_query(
             let qq = F_ELEC * qi * qj;
             let mut f_over_r = 0.0;
             if is_excl {
-                energy_excl += -qq * erf_f64(br) / r;
+                e_ex += -qq * erf_f64(br) / r;
                 f_over_r += qq * (-erf_f64(br) / r + gauss) / r2;
             } else if r2 < rc2 {
                 let erfc_br = erfc_f64(br);
-                energy_direct += qq * (erfc_br / r - shift_val);
+                e_dir += qq * (erfc_br / r - shift_val);
                 f_over_r += qq * (erfc_br / r + gauss) / r2;
             }
             if let Some(scale) = scale_14
                 && scale != 0.0
             {
-                energy_coul_14 += qq * scale / r;
+                e_14 += qq * scale / r;
                 f_over_r += qq * scale / (r * r2);
             }
+            let fvec = [f_over_r * d[0], f_over_r * d[1], f_over_r * d[2]];
             for a in 0..3 {
-                let fa = f_over_r * d[a];
-                forces[i][a] += fa;
-                forces[j][a] -= fa;
+                fi[a] += fvec[a];
                 for b in 0..3 {
-                    virial[a][b] -= 0.5 * d[a] * (f_over_r * d[b]);
+                    vir[a][b] -= 0.5 * d[a] * fvec[b];
                 }
+            }
+            jf.push((j, fvec));
+        }
+        Ok((e_dir, e_ex, e_14, fi, jf, vir))
+    };
+
+    let spme_rows = if n >= 96 && rayon::current_num_threads() > 1 {
+        (0..n).into_par_iter().map(eval_spme_row).collect::<Result<Vec<_>, String>>()?
+    } else {
+        (0..n).map(eval_spme_row).collect::<Result<Vec<_>, String>>()?
+    };
+    for (i, (ed, ex, e14, fi, jf, vir)) in spme_rows.into_iter().enumerate() {
+        energy_direct += ed;
+        energy_excl += ex;
+        energy_coul_14 += e14;
+        for a in 0..3 {
+            forces[i][a] += fi[a];
+            for b in 0..3 {
+                virial[a][b] += vir[a][b];
+            }
+        }
+        for (j, fvec) in jf {
+            for a in 0..3 {
+                forces[j][a] -= fvec[a];
             }
         }
     }

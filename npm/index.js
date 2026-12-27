@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.17.0';
+export const VERSION = '1.18.0';
 const REPO = 'yangdw2024/DynaMol';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,13 +17,35 @@ function binaryName() {
   return process.platform === 'win32' ? 'dynamol.exe' : 'dynamol';
 }
 
-function platformAsset() {
+function hasLocalNvidiaGpu() {
+  const pref = (process.env.DYNAMOL_VARIANT || 'auto').trim().toLowerCase();
+  if (pref === 'cpu') return false;
+  if (pref === 'cuda') return true;
+  if (!['win32', 'linux'].includes(process.platform) || process.arch !== 'x64') return false;
+  try {
+    const res = spawnSync('nvidia-smi', ['-L'], { stdio: 'ignore', timeout: 3000 });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function platformAssetCandidates() {
   const key = `${process.platform}-${process.arch}`;
-  if (key === 'win32-x64') return 'dynamol-windows-x86_64-cpu.zip';
-  if (key === 'linux-x64') return 'dynamol-linux-x86_64-cpu.tar.gz';
-  if (key === 'darwin-arm64') return 'dynamol-macos-arm64-cpu.tar.gz';
-  if (key === 'darwin-x64') return 'dynamol-macos-x86_64-cpu.tar.gz';
-  return null;
+  const wantCuda = hasLocalNvidiaGpu();
+  if (key === 'win32-x64') {
+    return wantCuda
+      ? ['dynamol-windows-x86_64-cuda.zip', 'dynamol-windows-x86_64-cpu.zip']
+      : ['dynamol-windows-x86_64-cpu.zip'];
+  }
+  if (key === 'linux-x64') {
+    return wantCuda
+      ? ['dynamol-linux-x86_64-cuda.tar.gz', 'dynamol-linux-x86_64-cpu.tar.gz']
+      : ['dynamol-linux-x86_64-cpu.tar.gz'];
+  }
+  if (key === 'darwin-arm64') return ['dynamol-macos-arm64-cpu.tar.gz'];
+  if (key === 'darwin-x64') return ['dynamol-macos-x86_64-cpu.tar.gz'];
+  return [];
 }
 
 function defaultCacheDir() {
@@ -133,67 +155,73 @@ export async function ensureBinary() {
   const existing = findBinary();
   if (existing) return existing;
 
-  const asset = platformAsset();
-  if (!asset) {
+  const candidates = platformAssetCandidates();
+  if (candidates.length === 0) {
     throw new Error(
       `No prebuilt DynaMol archive for ${process.platform}-${process.arch}. Build from source with \`cargo install dynamol-cli\` or set DYNAMOL_BIN.`
     );
   }
 
   const baseUrl = `https://github.com/${REPO}/releases/download/v${VERSION}`;
-  process.stderr.write(`[DynaMol] Downloading v${VERSION} (${asset}) from GitHub Releases...\n`);
-
-  const sumsBuf = await httpsGetBuffer(`${baseUrl}/SHA256SUMS.txt`);
-  const expectedSha = parseSha256Sums(sumsBuf.toString('utf8'), asset);
-  if (!expectedSha) {
-    throw new Error(`Checksum entry for ${asset} not found in v${VERSION} SHA256SUMS.txt`);
-  }
-
-  const archiveBuf = await httpsGetBuffer(`${baseUrl}/${asset}`);
-  const actualSha = crypto.createHash('sha256').update(archiveBuf).digest('hex').toLowerCase();
-  if (actualSha !== expectedSha) {
-    throw new Error(`SHA-256 mismatch for ${asset}: expected ${expectedSha}, got ${actualSha}`);
-  }
-
+  const sumsText = (await httpsGetBuffer(`${baseUrl}/SHA256SUMS.txt`)).toString('utf8');
   const cacheDir = defaultCacheDir();
   fs.mkdirSync(cacheDir, { recursive: true });
-  const tmpArchive = path.join(cacheDir, asset);
-  fs.writeFileSync(tmpArchive, archiveBuf);
-
   const exePath = path.join(cacheDir, binaryName());
-  try {
-    let extractRes;
-    if (asset.endsWith('.zip')) {
-      const escapedZip = tmpArchive.replace(/'/g, "''");
-      const escapedDst = cacheDir.replace(/'/g, "''");
-      extractRes = spawnSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDst}' -Force`,
-        ],
-        { stdio: 'inherit' }
-      );
-    } else {
-      extractRes = spawnSync('tar', ['-xzf', tmpArchive, '-C', cacheDir], { stdio: 'inherit' });
+
+  let lastErr = null;
+  for (const asset of candidates) {
+    const expectedSha = parseSha256Sums(sumsText, asset);
+    if (!expectedSha) {
+      continue;
     }
-    if (extractRes.status !== 0 || !fs.existsSync(exePath)) {
-      throw new Error(`Failed to extract ${asset}`);
-    }
-    if (process.platform !== 'win32') {
-      fs.chmodSync(exePath, 0o755);
-    }
-  } finally {
     try {
-      fs.unlinkSync(tmpArchive);
-    } catch {
-      // ignore cleanup error
+      process.stderr.write(`[DynaMol] Downloading v${VERSION} (${asset}) from GitHub Releases...\n`);
+      const archiveBuf = await httpsGetBuffer(`${baseUrl}/${asset}`);
+      const actualSha = crypto.createHash('sha256').update(archiveBuf).digest('hex').toLowerCase();
+      if (actualSha !== expectedSha) {
+        throw new Error(`SHA-256 mismatch for ${asset}: expected ${expectedSha}, got ${actualSha}`);
+      }
+      const tmpArchive = path.join(cacheDir, asset);
+      fs.writeFileSync(tmpArchive, archiveBuf);
+      try {
+        let extractRes;
+        if (asset.endsWith('.zip')) {
+          const escapedZip = tmpArchive.replace(/'/g, "''");
+          const escapedDst = cacheDir.replace(/'/g, "''");
+          extractRes = spawnSync(
+            'powershell',
+            ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDst}' -Force`],
+            { stdio: 'inherit' }
+          );
+        } else {
+          extractRes = spawnSync('tar', ['-xzf', tmpArchive, '-C', cacheDir], { stdio: 'inherit' });
+        }
+        if (extractRes.status !== 0 || !fs.existsSync(exePath)) {
+          throw new Error(`Failed to extract ${asset}`);
+        }
+        if (process.platform !== 'win32') {
+          fs.chmodSync(exePath, 0o755);
+        }
+        const probe = spawnSync(exePath, ['--version'], { stdio: 'ignore', timeout: 5000 });
+        if (probe.status !== 0) {
+          fs.unlinkSync(exePath);
+          throw new Error(`Runtime probe failed for ${asset} (missing host CUDA runtime libraries; falling back to CPU binary)`);
+        }
+        process.stderr.write(`[DynaMol] Verified SHA-256 and cached native binary (${asset}) at ${exePath}\n`);
+        return exePath;
+      } finally {
+        try {
+          fs.unlinkSync(tmpArchive);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    } catch (err) {
+      lastErr = err;
     }
   }
 
-  process.stderr.write(`[DynaMol] Verified SHA-256 and cached native binary at ${exePath}\n`);
-  return exePath;
+  throw lastErr || new Error(`No matching checksum entry for ${candidates.join(', ')} in v${VERSION} SHA256SUMS.txt`);
 }
 
 export function isInstalled() {

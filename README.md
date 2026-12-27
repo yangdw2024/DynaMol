@@ -21,6 +21,8 @@ English | [简体中文](README_ZH.md) | [Practical Tutorial (中文实战教程
 
 **DynaMol** is an MIT-licensed, clean-room molecular dynamics (MD) engine written from first principles in **Rust + CUDA**. Built to ingest native GROMACS topologies (`.gro` / `.top` / `.itp` / `.mdp` / `.xtc`) directly without Python glue, DynaMol pairs a strict double-precision (`f64`) dual-reference CPU core (`dynamol-cpu` + independent $O(N^2)$ `dynamol-oracle`) with a **GPU-resident CUDA Graph engine** (`dynamol-cuda`) featuring live non-equilibrium solvent evaporation, replica-exchange free energy (`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`), bidirectional PME-coupled **ML/MM**, and closed-loop **organic photovoltaic (OPV)** morphology-to-device transport (`KPM-TLT` + 3D bipolar ToF kMC).
 
+> **Scientific Disambiguation**: **DynaMol** (`yangdw2024/DynaMol`) is a clean-room Rust + CUDA molecular dynamics and organic photovoltaic transport engine, unrelated to legacy C++ chemoinformatics descriptor libraries or music artists of the same name. See [`paper/paper.md`](paper/paper.md) for our methodological manuscript.
+
 ## Visual Showcase
 
 | PME-ML/MM Guardrails, Polystate CUDA Graphs & OPV IQE (`v1.16`) | Linear-Scaling KPM-TLT, GPU REST2/HREX & PME-ML/MM (`v1.15`) |
@@ -193,3 +195,7 @@ dynamol remd --mode tremd --device cpu \
 - **Clean-Room Compliance**: DynaMol contains zero copied or translated source lines from GROMACS (`LGPL-2.1`) or LAMMPS (`GPL-2.0`); all kernels and solvers are independently derived from published literature and [`PHYSICS_SPEC.md`](PHYSICS_SPEC.md) (see [`docs/THIRD_PARTY_ATTRIBUTION.md`](docs/THIRD_PARTY_ATTRIBUTION.md)).
 - **Scientific Governance**: [`PHYSICS_SPEC.md`](PHYSICS_SPEC.md) · [`ACCEPTANCE_CRITERIA.md`](ACCEPTANCE_CRITERIA.md) · [`FAILURE_LEDGER.md`](FAILURE_LEDGER.md) (`OPEN = 0`) · [`docs/VALIDATION.md`](docs/VALIDATION.md)
 - **Trust & Policies**: [MIT License](LICENSE) · [Citation (`CITATION.cff`)](CITATION.cff) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
+
+## Name & Registry Disambiguation
+
+**DynaMol (`yangdw2024/DynaMol`)** is an open-source Rust + CUDA molecular dynamics, polarizable ML/MM, and multiscale OPV device-physics engine distributed via PyPI (`dynamol`) and npm (`@yangdw2024/dynamol`). It is wholly independent of the discontinued 2005 C++/Qt chemoinformatics desktop toolkit of the same name and unrelated music/commercial trademarks.

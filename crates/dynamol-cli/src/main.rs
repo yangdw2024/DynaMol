@@ -4,17 +4,17 @@ mod bonded;
 mod ecosystem;
 mod export;
 mod inspect;
-mod mbar;
+pub use dynamol_sampling::mbar;
 #[cfg(feature = "cuda")]
 mod minimize;
 mod molecular;
 mod molecular_nve;
-mod morphology;
+pub use dynamol_transport as morphology;
 mod nve;
 mod remd;
 mod rerun;
 mod run;
-mod wham;
+pub use dynamol_sampling::wham;
 mod workflow;
 use std::{env, path::Path, process::ExitCode};
 

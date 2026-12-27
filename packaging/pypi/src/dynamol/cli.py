@@ -14,23 +14,53 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 REPO = "yangdw2024/DynaMol"
 
 
-def _release_asset() -> str:
+def _has_local_nvidia_gpu() -> bool:
+    pref = os.environ.get("DYNAMOL_VARIANT", "auto").strip().lower()
+    if pref == "cpu":
+        return False
+    if pref == "cuda":
+        return True
+    if shutil.which("nvidia-smi") is None:
+        return False
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "-L"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _release_asset_candidates() -> list[str]:
     sys_name = platform.system().lower()
     machine = platform.machine().lower()
+    want_cuda = _has_local_nvidia_gpu()
     if sys_name == "windows" and machine in {"x86_64", "amd64"}:
-        return "dynamol-windows-x86_64-cpu.zip"
+        return (
+            ["dynamol-windows-x86_64-cuda.zip", "dynamol-windows-x86_64-cpu.zip"]
+            if want_cuda
+            else ["dynamol-windows-x86_64-cpu.zip"]
+        )
     if sys_name == "linux" and machine in {"x86_64", "amd64"}:
-        return "dynamol-linux-x86_64-cpu.tar.gz"
+        return (
+            ["dynamol-linux-x86_64-cuda.tar.gz", "dynamol-linux-x86_64-cpu.tar.gz"]
+            if want_cuda
+            else ["dynamol-linux-x86_64-cpu.tar.gz"]
+        )
     if sys_name == "darwin" and machine in {"arm64", "aarch64"}:
-        return "dynamol-macos-arm64-cpu.tar.gz"
+        return ["dynamol-macos-arm64-cpu.tar.gz"]
     if sys_name == "darwin" and machine in {"x86_64", "amd64"}:
-        return "dynamol-macos-x86_64-cpu.tar.gz"
+        return ["dynamol-macos-x86_64-cpu.tar.gz"]
     raise RuntimeError(
-        f"No prebuilt CPU archive for {platform.system()} {platform.machine()}. "
+        f"No prebuilt archive for {platform.system()} {platform.machine()}. "
         f"Set DYNAMOL_BIN or install from source via https://github.com/{REPO}"
     )
 
@@ -98,48 +128,70 @@ def ensure_binary(cache_dir: Path | None = None) -> Path:
     if cached is not None:
         return cached
 
-    asset = _release_asset()
-    asset_url = f"https://github.com/{REPO}/releases/download/v{VERSION}/{asset}"
-    expected_sha = _fetch_expected_sha256(asset)
-    if not expected_sha:
-        raise RuntimeError(f"Checksum entry for {asset} not found in v{VERSION} SHA256SUMS.txt")
-
+    candidates = _release_asset_candidates()
     target_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = target_dir / asset
-    part_path = target_dir / f"{asset}.part"
-    print(f"Downloading DynaMol v{VERSION} ({asset}) from {asset_url} ...", file=sys.stderr)
-    urllib.request.urlretrieve(asset_url, part_path)
-    actual_sha = _sha256_file(part_path)
-    if actual_sha != expected_sha:
-        part_path.unlink(missing_ok=True)
-        raise RuntimeError(f"SHA-256 mismatch for {asset}: expected {expected_sha}, got {actual_sha}")
-    shutil.move(str(part_path), str(archive_path))
-
     base_resolved = target_dir.resolve()
-    if asset.endswith(".zip"):
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            for member in zf.infolist():
-                dest = (base_resolved / member.filename).resolve()
-                if not str(dest).startswith(str(base_resolved)):
-                    raise RuntimeError(f"Unsafe zip member path: {member.filename}")
-            zf.extractall(base_resolved)
-    else:
-        with tarfile.open(archive_path, "r:gz") as tf:
-            for member in tf.getmembers():
-                dest = (base_resolved / member.name).resolve()
-                if not str(dest).startswith(str(base_resolved)):
-                    raise RuntimeError(f"Unsafe tar member path: {member.name}")
-            if sys.version_info >= (3, 12):
-                tf.extractall(base_resolved, filter="data")
-            else:
-                tf.extractall(base_resolved)
+    last_err: Exception | None = None
 
-    exe = _find_exe(target_dir)
-    if exe is None:
-        raise RuntimeError(f"{_exe_name()} not found after extracting {archive_path}")
-    if sys.platform != "win32":
-        exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return exe
+    for asset in candidates:
+        expected_sha = _fetch_expected_sha256(asset)
+        if not expected_sha:
+            continue
+        asset_url = f"https://github.com/{REPO}/releases/download/v{VERSION}/{asset}"
+        archive_path = target_dir / asset
+        part_path = target_dir / f"{asset}.part"
+        try:
+            print(f"Downloading DynaMol v{VERSION} ({asset}) from {asset_url} ...", file=sys.stderr)
+            urllib.request.urlretrieve(asset_url, part_path)
+            actual_sha = _sha256_file(part_path)
+            if actual_sha != expected_sha:
+                part_path.unlink(missing_ok=True)
+                raise RuntimeError(f"SHA-256 mismatch for {asset}: expected {expected_sha}, got {actual_sha}")
+            shutil.move(str(part_path), str(archive_path))
+
+            if asset.endswith(".zip"):
+                with zipfile.ZipFile(archive_path, "r") as zf:
+                    for member in zf.infolist():
+                        dest = (base_resolved / member.filename).resolve()
+                        if not str(dest).startswith(str(base_resolved)):
+                            raise RuntimeError(f"Unsafe zip member path: {member.filename}")
+                    zf.extractall(base_resolved)
+            else:
+                with tarfile.open(archive_path, "r:gz") as tf:
+                    for member in tf.getmembers():
+                        dest = (base_resolved / member.name).resolve()
+                        if not str(dest).startswith(str(base_resolved)):
+                            raise RuntimeError(f"Unsafe tar member path: {member.name}")
+                    if sys.version_info >= (3, 12):
+                        tf.extractall(base_resolved, filter="data")
+                    else:
+                        tf.extractall(base_resolved)
+
+            exe = _find_exe(target_dir)
+            if exe is None:
+                raise RuntimeError(f"{_exe_name()} not found after extracting {archive_path}")
+            if sys.platform != "win32":
+                exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            probe = subprocess.run(
+                [str(exe), "--version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            if probe.returncode != 0:
+                exe.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"{asset} requires host CUDA 12 runtime libraries; falling back to multi-core CPU binary"
+                )
+            return exe
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError(f"No checksum entry found for {candidates} in v{VERSION} SHA256SUMS.txt")
 
 
 def main(argv: list[str] | None = None) -> int:

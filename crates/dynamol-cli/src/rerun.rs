@@ -235,7 +235,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("trajectory contains zero frames".into());
     }
 
-    let model = dynamol_io::load(&gro_path, &top_path)?;
+    let mut top_opts = dynamol_io::top::TopReadOptions {
+        include_dirs: p.include_dirs.clone(),
+        ..Default::default()
+    };
+    for d in &p.top_defines {
+        top_opts.defines.insert(d.clone(), "1".into());
+    }
+    let model = dynamol_io::load_with_options(&gro_path, &top_path, &top_opts)?;
     if !p.spme_grid_explicit
         && let Some(fs) = p.fourier_spacing_nm
         && fs > 0.0
