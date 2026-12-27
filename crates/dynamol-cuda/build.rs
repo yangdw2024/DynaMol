@@ -212,6 +212,7 @@ fn main() {
         }
         compiler.args([
             "-allow-unsupported-compiler",
+            "-diag-suppress=161,221",
             "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
             "-Xcompiler",
             "/WX,/MD,/utf-8,/Zc:preprocessor",

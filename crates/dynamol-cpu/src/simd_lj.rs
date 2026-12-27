@@ -6,7 +6,9 @@
 //! (matching `--fmad=false` in `dynamol-cuda` and `FAILURE_LEDGER.md` `[FL-003]`) so
 //! `S2_TRICLINIC_256` force parity against `dynamol-oracle` remains `< 1e-14 kJ/(mol*nm)`.
 
-use crate::{Grid, LjKernel, Potential, image};
+use crate::{Grid, Potential, image};
+#[cfg(target_arch = "x86_64")]
+use crate::LjKernel;
 use dynamol_core::{Cell, Lj, SinglePoint, Vec3, validate};
 use rayon::prelude::*;
 
