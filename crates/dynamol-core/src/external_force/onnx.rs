@@ -336,7 +336,8 @@ impl OnnxCAbiExternalForce {
         let handle = unsafe { os_dl::open(&ort_lib_path)? };
 
         let cleanup_lib = || unsafe { os_dl::close(handle) };
-        let sym_base = CString::new("OrtGetApiBase").unwrap();
+        let sym_base = CString::new("OrtGetApiBase")
+            .map_err(|e| format!("invalid OrtGetApiBase symbol string: {e}"))?;
         let p_base = unsafe { os_dl::symbol(handle, &sym_base) };
         if p_base.is_null() {
             cleanup_lib();
@@ -413,7 +414,8 @@ impl OnnxCAbiExternalForce {
         let rel_opts: unsafe extern "C" fn(*mut c_void) =
             unsafe { std::mem::transmute_copy(&*api.add(100)) };
 
-        let logid = CString::new("DynaMolORT").unwrap();
+        let logid = CString::new("DynaMolORT")
+            .map_err(|e| format!("invalid DynaMolORT log id string: {e}"))?;
         let mut ort_env: *mut c_void = std::ptr::null_mut();
         if let Err(e) = unsafe { Self::check_status_raw(api, create_env(3, logid.as_ptr(), &mut ort_env)) } {
             cleanup_lib();
