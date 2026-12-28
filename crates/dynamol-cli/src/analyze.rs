@@ -1092,6 +1092,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut n_interfaces = 2usize;
     let mut thermo_path: Option<PathBuf> = None;
     let mut top_path: Option<PathBuf> = None;
+    let mut ndx_path: Option<PathBuf> = None;
+    let mut donor_group_arg: Option<String> = None;
+    let mut acceptor_group_arg: Option<String> = None;
+    let mut top_opts = dynamol_io::top::TopReadOptions::default();
     let mut csv_dir: Option<PathBuf> = None;
     let mut morph_cfg = MorphologyConfig::default();
     let mut i = 1;
@@ -1163,6 +1167,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--top" => {
                 top_path = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--ndx" => {
+                ndx_path = Some(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--donor-group" => {
+                donor_group_arg = Some(next(i)?.to_string());
+                i += 2;
+            }
+            "--acceptor-group" => {
+                acceptor_group_arg = Some(next(i)?.to_string());
+                i += 2;
+            }
+            "--include-dir" | "-I" => {
+                top_opts.include_dirs.push(PathBuf::from(next(i)?));
+                i += 2;
+            }
+            "--define" => {
+                let raw = next(i)?;
+                if let Some((k, v)) = raw.split_once('=') {
+                    top_opts.defines.insert(k.trim().to_string(), v.trim().to_string());
+                } else {
+                    top_opts.defines.insert(raw.trim().to_string(), String::new());
+                }
                 i += 2;
             }
             "--csv-dir" => {
@@ -1435,7 +1464,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .collect();
 
     let top_opt = match top_path {
-        Some(ref tp) => Some(dynamol_io::top::read_top(tp)?),
+        Some(ref tp) => Some(dynamol_io::top::read_top_with_options(tp, &top_opts)?),
         None => None,
     };
     let (version_blocks, version_mol_ids) = load_topo_sidecar(&path);
@@ -1448,10 +1477,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut used_fallback_heavy_sel = false;
     if let Some(ref top) = top_opt {
         let base_ft = FrameTopology::from_blocks(top, &base_blocks, &sel_type_set, &sel_res_set);
+        if let Some(ref np) = ndx_path {
+            let ndx = dynamol_io::ndx::IndexFile::read(np)?;
+            ndx.validate_atom_count(base_ft.atom_templates.len())?;
+            if let Some(ref dg) = donor_group_arg {
+                morph_cfg.donor_templates = ndx.templates_for_group(dg, &base_ft.atom_templates)?;
+            } else if morph_cfg.donor_templates.is_empty() && ndx.group("Donor").is_some() {
+                morph_cfg.donor_templates = ndx.templates_for_group("Donor", &base_ft.atom_templates)?;
+            }
+            if let Some(ref ag) = acceptor_group_arg {
+                morph_cfg.acceptor_templates = ndx.templates_for_group(ag, &base_ft.atom_templates)?;
+            } else if morph_cfg.acceptor_templates.is_empty() && ndx.group("Acceptor").is_some() {
+                morph_cfg.acceptor_templates = ndx.templates_for_group("Acceptor", &base_ft.atom_templates)?;
+            }
+        }
         total_sel_atoms = base_ft.total_sel_atoms;
         used_fallback_heavy_sel = base_ft.used_fallback_heavy_sel;
         let base_n = base_ft.atom_templates.len();
         ft_cache.insert((0, base_n), Some(base_ft));
+    } else if ndx_path.is_some() {
+        return Err("--ndx requires --top <system.top>".into());
     }
 
     // Ewald screening beta for GROMACS-aligned Coul-SR interaction energy at ie_cutoff

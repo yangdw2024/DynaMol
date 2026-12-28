@@ -22,27 +22,43 @@ from dynamol.sdk import (
     ExternalForceCallbackType,
     ExternalForceSpec,
 )
+from dynamol.workflows import (
+    EvaporationProtocol,
+    OPVTransportPipeline,
+    Simulation,
+    SimulationResult,
+    TransportReport,
+    read_telemetry_jsonl,
+    telemetry_to_dataframe,
+)
 
-__version__ = "1.19.0"
+__version__ = "1.20.0"
 __all__ = [
     "AseCalculatorAdapter",
     "DynaMolEngine",
     "EXTERNAL_FORCE_ABI_VERSION",
     "EXTERNAL_FORCE_SHM_ABI_V2",
     "EXTERNAL_FORCE_SHM_ABI_V3",
+    "EvaporationProtocol",
     "ExternalForceCallbackType",
     "ExternalForceSpec",
     "LinkAtomScheme",
     "MLMMForceServer",
+    "OPVTransportPipeline",
     "OnnxMLIPAdapter",
     "PmeElectrostaticWrapper",
+    "Simulation",
+    "SimulationResult",
     "SubtractiveONIOMAdapter",
     "TopologyElementMapper",
     "TorchMLIPAdapter",
+    "TransportReport",
     "__version__",
     "detect_ort_capi_library",
     "ensure_binary",
     "main",
+    "read_telemetry_jsonl",
     "resolve_onnx_mlmm_backend",
     "shm_layout_offsets_v3",
+    "telemetry_to_dataframe",
 ]

@@ -1,0 +1,25 @@
+; Full-atom explicit-alkyl OPV topology for CF (net charge = -0.000000 e)
+[ moleculetype ]
+CF  3
+
+[ atoms ]
+; nr type resnr res atom cgnr charge mass
+   1 c_cf   1 CF     C1       1   0.30000  12.0110
+   2 h_cf   1 CF     H1       2   0.12000   1.0080
+   3 cl_cf  1 CF     CL1      3  -0.14000  35.4530
+   4 cl_cf  1 CF     CL2      4  -0.14000  35.4530
+   5 cl_cf  1 CF     CL3      5  -0.14000  35.4530
+
+[ bonds ]
+   1    2 1 0.1090 284512.0
+   1    3 1 0.1758 209200.0
+   1    4 1 0.1758 209200.0
+   1    5 1 0.1758 209200.0
+
+[ angles ]
+   2    1    3 1  107.57 320.0
+   2    1    4 1  107.57 320.0
+   2    1    5 1  107.57 320.0
+   3    1    4 1  111.30 320.0
+   3    1    5 1  111.30 320.0
+   4    1    5 1  111.30 320.0

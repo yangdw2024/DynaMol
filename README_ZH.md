@@ -5,6 +5,7 @@
 **面向有机光伏（OPV）薄膜溶剂蒸发、自由能采样与混合 ML/MM 的洁净室 Rust + CUDA 经典分子动力学引擎**
 
 [![CI](https://github.com/yangdw2024/DynaMol/actions/workflows/ci.yml/badge.svg)](https://github.com/yangdw2024/DynaMol/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)
 [![PyPI](https://img.shields.io/pypi/v/dynamol.svg)](https://pypi.org/project/dynamol/)
 [![npm](https://img.shields.io/npm/v/@yangdw2024/dynamol.svg)](https://www.npmjs.com/package/@yangdw2024/dynamol)
 [![Crates.io](https://img.shields.io/crates/v/dynamol-cli.svg)](https://crates.io/crates/dynamol-cli)
@@ -25,13 +26,13 @@
 
 ## 基准验证与实测图览
 
-| PME-ML/MM 防双计护栏、多态 CUDA Graph 与 OPV 器件效率 (`v1.16`) | 线性标度 KPM-TLT、GPU REST2/HREX 与 PME-ML/MM (`v1.15`) |
+| 全原子显式支链 PM6:Y6:CHCl₃ OPV 端到端基准 (`v1.20` · 600 DPI `ecofig.style.v1`) | PME-ML/MM 防双计护栏、多态 CUDA Graph 与 OPV 器件效率 (`v1.16`) |
 | :---: | :---: |
-| ![DynaMol v1.16 实测基准](docs/images/v1_16_0_pme_guard_polystate_opv.png) | ![DynaMol v1.15 实测基准](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) |
+| ![DynaMol v1.20 全原子 OPV 基准](docs/images/v1_20_0_fullatom_opv_benchmark.png) | ![DynaMol v1.16 实测基准](docs/images/v1_16_0_pme_guard_polystate_opv.png) |
 
-| 多流并发 CUDA REMD/REUS、GPU 截断球 ML/MM 与 Peierls TLT (`v1.14`) | 动态静电 ONIOM/ML-MM、Thole 极化 $P^\pm$ 与双极性 ToF kMC (`v1.13`) |
+| 线性标度 KPM-TLT、GPU REST2/HREX 与 PME-ML/MM (`v1.15`) | 多流并发 CUDA REMD/REUS、GPU 截断球 ML/MM 与 Peierls TLT (`v1.14`) |
 | :---: | :---: |
-| ![DynaMol v1.14 实测基准](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) | ![DynaMol v1.13 实测基准](docs/images/v1_13_0_mlmm_remd_pol_tof.png) |
+| ![DynaMol v1.15 实测基准](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) | ![DynaMol v1.14 实测基准](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) |
 
 ---
 
@@ -60,6 +61,7 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 | 10 万原子 LJ 与 83,930 原子 `PM6:NFA-A:NFA-B` GPU 吞吐（RTX 5060 Ti） | GROMACS 2026.3 CUDA (`sm_120`) | 100k LJ **`241 ns/day`**（领先 18–21.5%）；OPV 4 fs HMR **`145.70 ns/day`** |
 | `v1.18.0` OPV 共轭核心端到端实测（[`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)） | RTX 5060 Ti `sm_120`（无侧链核心、`1.0 ps` 加速挥发） | `rel_du = 2.00e-15`；挥发 `165.42 ns/day`（跳过 `77.5%` D2H）；`Parry2dLut` Stage 4 **`4.89 s`**（提速 **`28×`**） |
 | `v1.19.0` FMO 对标 DFT 与体相液体 L3（[`verify_fmo_vs_dft.py`](verification/verify_fmo_vs_dft.py)、[`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)） | **ORCA 6.1.1 B3LYP/def2-SVP** 与 **GROMACS 2026.3 CUDA** | 乙烯/噻吩 FMO **`R = 0.9999 / 0.9977`**（噻吩 `1.60 Å` 节面零点零偏差）；TIP3P **`0.18%`** 与 `CHCl3` **`1.26%`** NPT 密度对齐 |
+| `v1.20.0` 全原子显式支链 PM6:Y6:CHCl₃ 基准套件（[`examples/opv_pm6_y6_fullatom/`](examples/opv_pm6_y6_fullatom/)） | RTX 5060 Ti `sm_120`（`3,512` 显式原子、GROMACS `index.ndx`） | 挥发 **`176.8 ns/day`**（移出 `80` 氯仿，`max \|Δq\| = 6.1e-16 e`）；2D 退火 **`103.7 ns/day`**（`Lz` 零漂移）；`--ndx` FMO TLT+kMC **`6.68 s`**（`μ_h/μ_e = 1.67`） |
 
 ---
 
@@ -87,12 +89,14 @@ npx @yangdw2024/dynamol --version
 npx @yangdw2024/dynamol --help
 ```
 
-### 方式三：PyPI 安装（命令行启动器 + Python ML/MM 与多尺度 SDK）
+### 方式三：PyPI 安装（命令行启动器 + 高阶 Python OPV 与 ML/MM SDK）
 
 ```bash
 pip install -U dynamol
 dynamol --version
 ```
+
+或直接在浏览器零安装运行（Google Colab 免费 T4 GPU，3 分钟跑通全原子蒸发与输运闭环）：**[一键打开 Colab Notebook](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)**。
 
 *(Debian 12 / Ubuntu 24.04 / Homebrew macOS 等受 PEP 668 保护的系统，请使用 `pipx install dynamol` 或 `uv tool install dynamol`)*
 

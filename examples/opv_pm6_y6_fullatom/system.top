@@ -1,0 +1,12 @@
+#include "ff/opv_fullatom_opls.itp"
+#include "ff/PM6_ALKYL.itp"
+#include "ff/Y6_ALKYL.itp"
+#include "ff/CF.itp"
+
+[ system ]
+Full-Atom Alkyl-Side-Chain PM6:Y6:CHCl3 OPV Blend Slab
+
+[ molecules ]
+PM6  24
+Y6   24
+CF   160

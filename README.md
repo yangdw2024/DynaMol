@@ -5,6 +5,7 @@
 **Clean-Room Rust + CUDA Classical Molecular Dynamics Engine for OPV Thin-Film Evaporation, Free Energy & Hybrid ML/MM**
 
 [![CI](https://github.com/yangdw2024/DynaMol/actions/workflows/ci.yml/badge.svg)](https://github.com/yangdw2024/DynaMol/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)
 [![PyPI](https://img.shields.io/pypi/v/dynamol.svg)](https://pypi.org/project/dynamol/)
 [![npm](https://img.shields.io/npm/v/@yangdw2024/dynamol.svg)](https://www.npmjs.com/package/@yangdw2024/dynamol)
 [![Crates.io](https://img.shields.io/crates/v/dynamol-cli.svg)](https://crates.io/crates/dynamol-cli)
@@ -25,13 +26,13 @@ English | [简体中文](README_ZH.md) | [Practical Tutorial (中文实战教程
 
 ## Visual Showcase
 
-| PME-ML/MM Guardrails, Polystate CUDA Graphs & OPV IQE (`v1.16`) | Linear-Scaling KPM-TLT, GPU REST2/HREX & PME-ML/MM (`v1.15`) |
+| Full-Atom Explicit-Alkyl PM6:Y6:CHCl₃ OPV Benchmark (`v1.20` · 600 DPI `ecofig.style.v1`) | PME-ML/MM Guardrails, Polystate CUDA Graphs & OPV IQE (`v1.16`) |
 | :---: | :---: |
-| ![DynaMol v1.16 Verification](docs/images/v1_16_0_pme_guard_polystate_opv.png) | ![DynaMol v1.15 Benchmarks](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) |
+| ![DynaMol v1.20 Full-Atom OPV Benchmark](docs/images/v1_20_0_fullatom_opv_benchmark.png) | ![DynaMol v1.16 Verification](docs/images/v1_16_0_pme_guard_polystate_opv.png) |
 
-| Multi-Stream CUDA REMD/REUS, GPU Cutoff ML/MM & Peierls TLT (`v1.14`) | Dynamic Electrostatic ONIOM/ML-MM, Thole $P^\pm$ & Bipolar ToF kMC (`v1.13`) |
+| Linear-Scaling KPM-TLT, GPU REST2/HREX & PME-ML/MM (`v1.15`) | Multi-Stream CUDA REMD/REUS, GPU Cutoff ML/MM & Peierls TLT (`v1.14`) |
 | :---: | :---: |
-| ![DynaMol v1.14 Benchmarks](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) | ![DynaMol v1.13 Benchmarks](docs/images/v1_13_0_mlmm_remd_pol_tof.png) |
+| ![DynaMol v1.15 Benchmarks](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) | ![DynaMol v1.14 Benchmarks](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) |
 
 ---
 
@@ -70,6 +71,7 @@ DynaMol separates **unit tests** from **three-tier deterministic scientific adju
 | 100k LJ & 83,930-atom `PM6:NFA-A:NFA-B` OPV GPU throughput (RTX 5060 Ti) | GROMACS 2026.3 CUDA (`sm_120`) | **`241 ns/day`** (+18–21.5% on 100k LJ); **`145.70 ns/day`** (4 fs HMR OPV) |
 | `v1.18.0` OPV conjugated-core slab E2E ([`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)) | RTX 5060 Ti `sm_120` (core-only, `1.0 ps` evap) | `rel_du = 2.00e-15`; `165.42 ns/day` (`77.5%` D2H skip); `max \|Δq\| = 6.66e-16 e`; `Parry2dLut` Stage 4 **`4.89 s`** (**`28×`** faster) |
 | `v1.19.0` FMO-vs-DFT & L3 Bulk Liquids ([`verify_fmo_vs_dft.py`](verification/verify_fmo_vs_dft.py), [`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)) | **ORCA 6.1.1 B3LYP/def2-SVP** & **GROMACS 2026.3 CUDA** | Ethene/Thiophene FMO **`R = 0.9999 / 0.9977`** (exact `1.60 Å` thiophene node); TIP3P **`0.18%`** & `CHCl3` **`1.26%`** NPT density parity |
+| `v1.20.0` Full-Atom Explicit-Alkyl PM6:Y6:CHCl₃ Kit ([`examples/opv_pm6_y6_fullatom/`](examples/opv_pm6_y6_fullatom/), [`run_opv_fullatom_benchmark.py`](verification/run_opv_fullatom_benchmark.py)) | RTX 5060 Ti `sm_120` (`3,512` explicit atoms, GROMACS `index.ndx`) | Evap **`176.8 ns/day`** (`80` CHCl₃ removed, `max \|Δq\| = 6.1e-16 e`); 2D anneal **`103.7 ns/day`** (`ΔLz = 0.0`); `--ndx` FMO TLT+kMC **`6.68 s`** (`μ_h/μ_e = 1.67`) |
 
 ---
 
@@ -99,12 +101,23 @@ npx @yangdw2024/dynamol --help
 
 Automatically downloads, verifies (`SHA-256` against `SHA256SUMS.txt`), and caches the native prebuilt binary for your OS.
 
-### Option 3: PyPI (CLI Launcher + Python ML/MM & Multiscale SDK)
+### Option 3: PyPI (CLI Launcher + High-Level Python OPV & ML/MM SDK)
 
 ```bash
 pip install -U dynamol
 dynamol --version
 ```
+
+```python
+from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
+
+sim = Simulation("examples/opv_pm6_y6_fullatom/wet_film.gro", "examples/opv_pm6_y6_fullatom/system.top", device="auto", fast=True)
+stages = sim.evaporate(EvaporationProtocol(evap_z_nm=5.6, evap_template="CF", evap_steps=1500, anneal_steps=600))
+report = OPVTransportPipeline(stages["evap"].top_out, ndx="examples/opv_pm6_y6_fullatom/index.ndx", donor_group="Donor", acceptor_group="Acceptor").run(stages["anneal"].traj_out)
+print(report.summary())
+```
+
+Or run zero-install in your browser on a free NVIDIA T4 GPU: **[Open in Google Colab](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)** (see [`docs/JOSS_CHECKLIST.md`](docs/JOSS_CHECKLIST.md) for full JOSS reproducibility readiness).
 
 *(On PEP 668 externally-managed Python environments such as Debian 12 / Ubuntu 24.04 / Homebrew macOS, use `pipx install dynamol` or `uv tool install dynamol`.)*
 

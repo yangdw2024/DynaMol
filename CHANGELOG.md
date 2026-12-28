@@ -2,6 +2,22 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.20.0] - 2026-12-28
+
+Phase 2 usability, full-atom OPV reproducibility, and JOSS submission-readiness release adding **native GROMACS `.ndx` index group support**, a **self-contained full-atom explicit-alkyl-side-chain PM6:Y6 + CHCl₃ benchmark kit (`3,512` atoms)**, a **high-level Python workflow SDK (`Simulation`, `EvaporationProtocol`, `OPVTransportPipeline`)**, an **8-repository ecosystem E2E contract gate**, and a **3-minute free-T4 Google Colab notebook**.
+
+### Added
+- **GROMACS `.ndx` Index Group Support (`crates/dynamol-io/src/ndx.rs`, `crates/dynamol-cli/src/analyze.rs`)**:
+  - Added full GROMACS `[ GroupName ]` `.ndx` parser/writer with 1-based bounds validation and residue-template resolution.
+  - Wired `--ndx`, `--donor-group`, `--acceptor-group`, `--include-dir` / `-I`, and `--define` into `dynamol analyze` and `dynamol transport`.
+- **Full-Atom Explicit-Alkyl-Side-Chain PM6:Y6 + CHCl₃ OPV Benchmark Kit (`examples/opv_pm6_y6_fullatom/`, `verification/run_opv_fullatom_benchmark.py`)**:
+  - Self-contained MIT-licensed `3,512`-atom wet slab (`24` 54-atom PM6-alkyl + `24` 59-atom Y6-alkyl with explicit-H branched `sp3` 2-ethylbutyl side chains + `160` OPLS-AA CHCl₃ + `index.ndx`), verified on RTX 5060 Ti CUDA: evaporation **`176.75 ns/day`** (`80` CHCl₃ removed across `14` topology updates, `max |Δq| = 6.11e-16 e`), 2D `--anisotropic-xy` annealing **`103.68 ns/day`** (`ΔLz = 0.000 nm`), and `--ndx` FMO `KPM-TLT` + bipolar ToF kMC **`6.68 s`** (`μ_TLT,z(h+) = 7.81e-2`, `μ_TLT,z(e-) = 4.42e-2 cm²/Vs`, `μ_h/μ_e = 1.67`), exporting a 600 DPI `ecofig.style.v1` figure (`docs/images/v1_20_0_fullatom_opv_benchmark.png` + `.svg`) and `molnova.scene.v1`.
+- **High-Level Python Workflow SDK & Ecosystem E2E Verifier (`packaging/pypi/src/dynamol/workflows.py`, `verification/verify_ecosystem_e2e_contracts.py`, `.github/workflows/ci.yml`)**:
+  - Added object-oriented `Simulation`, `SimulationResult`, `EvaporationProtocol`, `OPVTransportPipeline`, `TransportReport`, `read_telemetry_jsonl`, `telemetry_to_dataframe`, and lazy `to_ase_atoms()`.
+  - Added CI-enforced end-to-end verification of `dynamol.run_bundle.v1`, `molforge.provenance.v1`, `dynamol.telemetry.v1`, `molnova.scene.v1`, `ecofig.style.v1`, and the high-level Python SDK.
+- **Google Colab Free T4 GPU Notebook & JOSS Pre-Flight Readiness (`notebooks/DynaMol_OPV_Quickstart_Colab.ipynb`, `docs/JOSS_CHECKLIST.md`, `paper/paper.md`)**:
+  - Added one-click 3-minute zero-install Google Colab notebook + `Open in Colab` badges across `README.md`, `README_ZH.md`, and `docs/index.html`, plus full JOSS submission checklist and updated `paper/paper.md`.
+
 ## [1.19.0] - 2026-12-28
 
 Phase 1 scientific credibility and transport-performance release delivering **28–34× faster 2D Parry/Ewald conducting-electrode bipolar kMC (`Parry2dLut`)**, **ORCA 6.1.1 B3LYP/def2-SVP first-principles FMO calibration (`[FL-008]`)**, **explicit `sp3` alkyl side-chain exclusion in Hückel FMO**, and **Tier L3 bulk-liquid NPT thermodynamic parity against GROMACS 2026.3 (TIP3P water & OPLS-AA CHCl3)**.
@@ -19,7 +35,7 @@ Phase 1 scientific credibility and transport-performance release delivering **28
 - **`[FL-008]` Thiophene Hückel $h_S$ Orbital Inversion & Explicit `sp3` Alkyl Side-Chain Filtering (`crates/dynamol-transport/src/fmo_coupling.rs`)**:
   - Corrected 2-$\pi$-electron donor sulfur/selenium Coulomb parameters from `h_S = 0.45 / h_Se = 0.35` to Streitwieser values `h_S = 1.15 / h_Se = 1.05`, resolving thiophene $b_1/a_2$ HOMO inversion and restoring exact DFT nodal zero placement (`1.60 Å`).
   - Added explicit bonded-hydrogen degree counting (`tot_deg >= 4`) to exclude aliphatic `sp3` side chains (`-CH2-`, `-CH3`, branched `-CH-`) from the conjugated $\pi$-backbone while preserving terminal `=CH2` `sp2` carbons and hydrogen-free fragments.
-- **macOS Release Runner Reliability (`.github/workflows/release.yml`)**: Switched macOS release builds to `macos-14` to avoid `macos-latest` queue cancellations.
+- **macOS Release Runner Reliability (`.github/workflows/release.yml`)**: Retained `macos-latest` (ARM64) across CI and release workflows after confirming `macos-14` retirement on GitHub Actions.
 
 ## [1.18.1] - 2026-12-27
 

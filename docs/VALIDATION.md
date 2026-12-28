@@ -1,6 +1,6 @@
 # DynaMol Scientific Validation & Cross-Engine Benchmark Report
 
-> **Engine Version**: DynaMol **`v1.19.0`**  
+> **Engine Version**: DynaMol **`v1.20.0`**  
 > **External Reference Baseline**: **GROMACS `2026.3`** (double-precision `gmx_d` for L2 numerical accuracy; CUDA `sm_120` `gmx` for GPU throughput & L3 ensemble parity)  
 > **Frozen Governance Specs**: [`../PHYSICS_SPEC.md`](../PHYSICS_SPEC.md) · [`../ACCEPTANCE_CRITERIA.md`](../ACCEPTANCE_CRITERIA.md) · [`../FAILURE_LEDGER.md`](../FAILURE_LEDGER.md) (`OPEN = 0`)  
 > **Automated Suites**: `cargo test --release --workspace --locked`, [`../verification/verify_l1.py`](../verification/verify_l1.py), [`../verification/check_lj_reference.py`](../verification/check_lj_reference.py)
@@ -112,6 +112,18 @@ Reproducible runners: [`../verification/verify_fmo_vs_dft.py`](../verification/v
 | FMO Slater–Koster vs DFT (Thiophene `C4H4S`2 slip, `dz = 3.50 Å`) | **ORCA 6.1.1 B3LYP/def2-SVP ESD** (`[FL-008]` `h_S = 1.15`) | LUMO **`R = 0.9977`** vs empirical `-0.1491`; $a_2$ HOMO nodal zero **`1.60 Å`** (`0.00 Å` vs DFT) | `\|Δx_node\| ≤ 0.4 Å` | PASS |
 | Bulk TIP3P Water NPT (`343` mol, `300 K`, `1 bar`, `50 ps`) | **GROMACS 2026.3 CUDA** (`984.40 ± 13.98 kg/m³`) | **`986.14 ± 12.07 kg/m³`** (`T = 298.27 K`, `623.97 ns/day`, **`0.177%`** vs GROMACS) | `< 2.5%` | PASS |
 | Bulk OPLS-AA Chloroform `CHCl3` NPT (`125` mol, `300 K`, `80 ps`) | **GROMACS 2026.3 CUDA** (`1412.40 ± 32.33 kg/m³`) | **`1430.16 ± 36.39 kg/m³`** (`T = 300.03 K`, `342.25 ns/day`, **`1.257%`** vs GROMACS) | `< 2.5%` | PASS |
+
+### 3.6 v1.20.0 Full-Atom Explicit-Alkyl PM6:Y6 + CHCl₃ Benchmark Kit & 8-Repo Ecosystem E2E
+
+Reproducible runners: [`../verification/run_opv_fullatom_benchmark.py`](../verification/run_opv_fullatom_benchmark.py) (self-contained MIT kit under [`../examples/opv_pm6_y6_fullatom/`](../examples/opv_pm6_y6_fullatom/)) and [`../verification/verify_ecosystem_e2e_contracts.py`](../verification/verify_ecosystem_e2e_contracts.py).
+
+| Stage / Contract | Setup / Scope | Observed Value (`RTX 5060 Ti sm_120`) | Status |
+| :--- | :--- | :--- | :---: |
+| Full-atom explicit-alkyl PM6:Y6 + CHCl₃ slab | `24` PM6-alkyl (`54` at/mol) + `24` Y6-alkyl (`59` at/mol) + `160` CHCl₃ (`10.8×5.4×10.4 nm`) | **`3,512` explicit atoms**, min contact `0.323 nm`, GROMACS `index.ndx` | PASS |
+| In-situ solvent evaporation (`--evap-z 5.6`, `340 K`) | `1,500` steps (`dt = 1 fs`), `--3dc --z-walls --lincs --fast` | **`176.75 ns/day`**, `80` CHCl₃ removed (`14` updates), `max \|Δq\| = 6.11 × 10^-16 e` | PASS |
+| 2D Anisotropic-XY annealing (`350 → 300 K`, `1 bar`) | `600` steps (`--anisotropic-xy --3dc --z-walls`), exports `molnova.scene.v1` | **`103.68 ns/day`**, XY relaxed (`10.797 × 5.399 nm`), **`ΔLz = 0.000 nm`** | PASS |
+| `--ndx` FMO KPM-TLT + 3D Bipolar ToF kMC | `--ndx post_evap.ndx --donor-group Donor --acceptor-group Acceptor` (`[FL-008]` `sp3` filter) | **`6.683 s`** wall; `300 K` `μ_TLT,z(h+) = 7.81 × 10^-2`, `μ_TLT,z(e-) = 4.42 × 10^-2` (`μ_h/μ_e = 1.67`) | PASS |
+| 8-Repo Ecosystem JSON Contracts & Python SDK | `dynamol.run_bundle.v1`, `molforge.provenance.v1`, `dynamol.telemetry.v1`, `molnova.scene.v1`, `ecofig.style.v1`, `Simulation`/`OPVTransportPipeline` | All 6 contracts verified end-to-end in CI (`verify_ecosystem_e2e_contracts.py`) | PASS |
 
 ---
 
