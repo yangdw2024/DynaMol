@@ -1,0 +1,50 @@
+[ defaults ]
+1 2 yes 0.5 0.83333333
+
+[ atomtypes ]
+XT 6 12.011 0.000 A 0.320 0.400
+YT 8 15.999 0.000 A 0.360 0.600
+
+[ moleculetype ]
+MOLA 3
+
+[ atoms ]
+1 XT 1 MOLA A1 1  0.150 12.011
+2 YT 1 MOLA A2 1 -0.150 15.999
+3 XT 1 MOLA A3 1  0.150 12.011
+4 YT 1 MOLA A4 1 -0.150 15.999
+
+[ bonds ]
+1 2 1 0.310 1200.0
+2 3 1 0.290 1100.0
+3 4 1 0.300 1000.0
+
+[ angles ]
+1 2 3 1 110.0 100.0
+2 3 4 1 115.0  90.0
+
+[ dihedrals ]
+1 2 3 4 9   0.0 1.5 1
+1 2 3 4 9  30.0 0.7 3
+1 3 2 4 4 150.0 0.8 2
+
+[ pairs ]
+1 4 1
+
+[ moleculetype ]
+MOLB 3
+
+[ atoms ]
+1 YT 1 MOLB B1 1 -0.100 15.999
+2 XT 1 MOLB B2 1  0.100 12.011
+
+[ bonds ]
+1 2 1 0.250 800.0
+
+[ system ]
+DynaMol Quickstart Charged Molecular Mixture
+
+[ molecules ]
+MOLA 1
+MOLB 1
+MOLA 1

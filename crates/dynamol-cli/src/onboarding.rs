@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const EMBEDDED_DIMER_LJ: &str = include_str!("../../../examples/dimer.lj");
-const EMBEDDED_QUICK_GRO: &str = include_str!("../../../examples/quickstart/frame.gro");
-const EMBEDDED_QUICK_TOP: &str = include_str!("../../../examples/quickstart/system.top");
-const EMBEDDED_QUICK_MDP: &str = include_str!("../../../examples/quickstart/md.mdp");
+const EMBEDDED_DIMER_LJ: &str = include_str!("../assets/onboarding/dimer.lj");
+const EMBEDDED_QUICK_GRO: &str = include_str!("../assets/onboarding/frame.gro");
+const EMBEDDED_QUICK_TOP: &str = include_str!("../assets/onboarding/system.top");
+const EMBEDDED_QUICK_MDP: &str = include_str!("../assets/onboarding/md.mdp");
 
 const QUICKSTART_WORKFLOW_JSON: &str = r#"{
   "name": "Quickstart_Charged_Mixture_Workflow",
