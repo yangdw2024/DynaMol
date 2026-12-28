@@ -1,10 +1,11 @@
-//! Multi-GPU Spatial Z-Slab Domain Decomposition Coordinator (`dd_multi_gpu`).
+//! Experimental 1D Z-Slab Multi-GPU Assignment & Single-Point LJ Verification Prototype (`dd_multi_gpu`).
 //!
 //! Queries available CUDA devices via `resident::cuda_device_count()`, partitions
-//! multi-million-atom simulation boxes into `P` Z-slabs with ghost-halo exchange
-//! (`dynamol_core::dd::SlabDecompConfig`), binds each worker thread to
-//! `gpu_id = rank_id % device_count` via `resident::set_cuda_device`,
-//! and reduces exact short-range pairwise forces and virials across domain boundaries.
+//! coordinates into `P` Z-slabs with ghost-halo metadata (`dynamol_core::dd::SlabDecompConfig`),
+//! verifies `set_cuda_device(rank_id % device_count)` binding, and cross-checks exact
+//! domain-decomposed short-range LJ forces/virials using the CPU `dynamol_core::dd`
+//! reference evaluator. Production GPU MD currently executes single-GPU resident boxes
+//! (or independent multi-GPU replica ensembles via `--gpu-id`).
 
 use crate::resident::{cuda_device_count, set_cuda_device};
 use dynamol_core::dd::{SlabDecompConfig, evaluate_z_slab_dd, partition_z_slabs};

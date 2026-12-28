@@ -79,7 +79,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install CUDA Toolkit for Linux GPU Release Target
+      - name: Install CUDA Toolkit & patchelf for Linux GPU Release Target
         if: matrix.cuda == 'true' && runner.os == 'Linux'
         uses: Jimver/cuda-toolkit@v0.2.23
         with:
@@ -87,6 +87,9 @@ jobs:
           method: "network"
           sub-packages: '["nvcc", "cudart-dev", "cccl"]'
           non-cuda-sub-packages: '["libcufft-dev"]'
+      - name: Install patchelf for Linux CUDA RPATH bundling
+        if: matrix.cuda == 'true' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf
       - name: Install CUDA Toolkit for Windows GPU Release Target
         if: matrix.cuda == 'true' && runner.os == 'Windows'
         uses: Jimver/cuda-toolkit@v0.2.23
@@ -148,6 +151,28 @@ jobs:
                                   shutil.copy2(dll, stage_dir / dll.name)
           if os.name != "nt":
               os.chmod(bin_dst, 0o755)
+              if os.environ.get("IS_CUDA") == "true":
+                  lib_dst = stage_dir / "lib"
+                  lib_dst.mkdir(parents=True, exist_ok=True)
+                  cuda_root = os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or "/usr/local/cuda"
+                  search_dirs = [
+                      pathlib.Path(cuda_root) / "lib64",
+                      pathlib.Path(cuda_root) / "targets" / "x86_64-linux" / "lib",
+                      pathlib.Path("/usr/lib/x86_64-linux-gnu"),
+                  ]
+                  bundled_sonames = []
+                  for soname in ("libcudart.so.12", "libcufft.so.11"):
+                      for sdir in search_dirs:
+                          cand = sdir / soname
+                          if cand.exists():
+                              shutil.copy2(cand, lib_dst / soname, follow_symlinks=True)
+                              os.chmod(lib_dst / soname, 0o755)
+                              bundled_sonames.append(soname)
+                              break
+                  assert "libcudart.so.12" in bundled_sonames and "libcufft.so.11" in bundled_sonames, (
+                      f"Failed to bundle Linux CUDA runtime shared libs: found {bundled_sonames} in {search_dirs}"
+                  )
+                  subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN:$ORIGIN/lib", str(bin_dst)])
 
           for doc in ("LICENSE", "README.md", "README_ZH.md"):
               p = pathlib.Path(doc)
@@ -191,13 +216,15 @@ jobs:
                   if os.name != "nt":
                       os.chmod(exe, 0o755)
                   env_run = os.environ.copy()
-                  if os.environ.get("IS_CUDA") == "true":
-                      cuda_root = os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or ""
+                  # Enforce true clean-room runtime isolation: CUDA archives must resolve bundled DLLs/.so via $ORIGIN/lib
+                  for k in ("LD_LIBRARY_PATH", "CUDA_PATH", "CUDA_HOME"):
+                      env_run.pop(k, None)
+                  if os.name == "nt":
+                      cuda_root = (os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or "").lower()
                       if cuda_root:
-                          if os.name == "nt":
-                              env_run["PATH"] = str(pathlib.Path(cuda_root) / "bin") + os.pathsep + env_run.get("PATH", "")
-                          else:
-                              env_run["LD_LIBRARY_PATH"] = str(pathlib.Path(cuda_root) / "lib64") + os.pathsep + env_run.get("LD_LIBRARY_PATH", "")
+                          env_run["PATH"] = os.pathsep.join(
+                              p for p in env_run.get("PATH", "").split(os.pathsep) if cuda_root not in p.lower()
+                          )
                   ver_out = subprocess.check_output([str(exe), "--version"], cwd=str(td_path), env=env_run, text=True).strip()
                   assert ver_out == f"dynamol {version}", f"Unexpected --version output: {ver_out}"
                   pt_out = subprocess.check_output(

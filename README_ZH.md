@@ -57,7 +57,7 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 | 跨引擎单点能量、力与维里（1-4 Ewald / 软核炼金术 FEP） | **GROMACS 2026.3 双精度版 (`gmx_d`)** | 1-4 Ewald `ΔE = 5.16e-10 kJ/mol`；软核 FEP **`< 6.4e-7 kJ/mol`** |
 | 自由能求解器（`dynamol wham` & `dynamol mbar`） | **`gmx_d wham`** 与 **`gmx_d bar`** | WHAM `RMSE = 0.0054 kJ/mol`；BAR 误差 **`7.45e-7 kJ/mol`** |
 | 运动体系 PME-ML/MM NVE 守恒与 $\Delta t^2$ 二阶收敛阶 | 辛积分步长减半测试（`dt`, `dt/2`, `dt/4`） | 收敛比 **`5.82× / 4.51×`**；CUDA `f64` 动量漂移 **`4.44e-14`** |
-| 10 万原子 LJ 与 83,930 原子 `PM6:HDO:BT1` GPU 吞吐（RTX 5060 Ti） | GROMACS 2026.3 CUDA (`sm_120`) | 100k LJ **`241 ns/day`**（领先 18–21.5%）；OPV 4 fs HMR **`145.70 ns/day`** |
+| 10 万原子 LJ 与 83,930 原子 `PM6:NFA-A:NFA-B` GPU 吞吐（RTX 5060 Ti） | GROMACS 2026.3 CUDA (`sm_120`) | 100k LJ **`241 ns/day`**（领先 18–21.5%）；OPV 4 fs HMR **`145.70 ns/day`** |
 | `v1.18.0` OPV 共轭核心端到端实测（[`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)） | RTX 5060 Ti `sm_120`（无侧链核心、`1.0 ps` 加速挥发） | `rel_du = 2.00e-15`；挥发 `165.42 ns/day`（跳过 `77.5%` D2H）；`max \|Δq\| = 6.66e-16 e`；FMO `μ_h/μ_e = 0.1523`（经验基线 `0.0278`） |
 
 ---
@@ -70,12 +70,14 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 
 | 系统平台 | 预编译包文件名 | 启动验证 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `dynamol-windows-x86_64-cpu.zip` | `.\dynamol.exe --version` |
-| **Linux (x64)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
+| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | `.\dynamol.exe --version` *(内置 `cudart`/`cufft` DLL，免装 CUDA Toolkit)* |
+| **Windows (x64 · 多核 CPU)** | `dynamol-windows-x86_64-cpu.zip` | `.\dynamol.exe --version` |
+| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./dynamol --version` *(内置 `$ORIGIN/lib` CUDA 运行库)* |
+| **Linux (x64 · 多核 CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
 | **macOS (Apple Silicon)** | `dynamol-macos-arm64-cpu.tar.gz` | `./dynamol --version` |
 | **macOS (Intel)** | `dynamol-macos-x86_64-cpu.tar.gz` | `./dynamol --version` |
 
-> **国内网络加速提示**：若直连 GitHub Releases 较慢，可使用下面 `npx` / `pip` 启动器，或在下载链接前加社区镜像前缀（如 `https://ghfast.top/`）。
+> **自动 GPU 探测与国内加速提示**：使用下面 `npx` / `pip` 启动器时，会自动检测本机 NVIDIA 显卡优先拉取 `-cuda` 包，缺失驱动时自动清理并平滑降级至多核 `-cpu` 版（支持 `DYNAMOL_VARIANT=auto|cuda|cpu` 或 `DYNAMOL_ACCEL` 显式覆写）；直连 GitHub 较慢可在下载链接前加社区镜像前缀（如 `https://ghfast.top/`）。
 
 ### 方式二：npm / npx 一键运行（自动 SHA-256 校验拉取原生二进制）
 
@@ -93,7 +95,7 @@ dynamol --version
 
 *(Debian 12 / Ubuntu 24.04 / Homebrew macOS 等受 PEP 668 保护的系统，请使用 `pipx install dynamol` 或 `uv tool install dynamol`)*
 
-### 方式四：源码编译（推荐需要 NVIDIA CUDA GPU 加速的用户使用）
+### 方式四：源码编译（自定义架构或本地开发）
 
 ```bash
 # 纯 CPU 双精度参考版编译与全套测试

@@ -14,12 +14,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "1.18.0"
+VERSION = "1.18.1"
 REPO = "yangdw2024/DynaMol"
 
 
 def _has_local_nvidia_gpu() -> bool:
-    pref = os.environ.get("DYNAMOL_VARIANT", "auto").strip().lower()
+    pref = (os.environ.get("DYNAMOL_VARIANT") or os.environ.get("DYNAMOL_ACCEL") or "auto").strip().lower()
     if pref == "cpu":
         return False
     if pref == "cuda":
@@ -181,8 +181,15 @@ def ensure_binary(cache_dir: Path | None = None) -> Path:
             )
             if probe.returncode != 0:
                 exe.unlink(missing_ok=True)
+                shutil.rmtree(target_dir / "lib", ignore_errors=True)
+                for stale in target_dir.glob("*.dll"):
+                    stale.unlink(missing_ok=True)
+                print(
+                    f"[DynaMol] Runtime probe failed for {asset}; falling back to multi-core CPU binary.",
+                    file=sys.stderr,
+                )
                 raise RuntimeError(
-                    f"{asset} requires host CUDA 12 runtime libraries; falling back to multi-core CPU binary"
+                    f"{asset} runtime probe failed; falling back to multi-core CPU binary"
                 )
             return exe
         except Exception as exc:

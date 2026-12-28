@@ -67,7 +67,7 @@ DynaMol separates **unit tests** from **three-tier deterministic scientific adju
 | Cross-engine molecular energy, force & virial parity (1-4 Ewald, soft-core FEP) | **GROMACS 2026.3 double precision (`gmx_d`)** | `ΔE = 5.16e-10 kJ/mol` (1-4 Ewald); **`< 6.4e-7 kJ/mol`** (FEP/TI) |
 | Free-energy estimators (`dynamol wham` & `dynamol mbar`) | **`gmx_d wham`** & **`gmx_d bar`** | WHAM `RMSE = 0.0054 kJ/mol`; BAR **`7.45e-7 kJ/mol`** |
 | Moving-system PME-ML/MM NVE conservation & $\Delta t^2$ convergence | Symplectic 2nd-order scaling (`dt`, `dt/2`, `dt/4`) | Convergence **`5.82× / 4.51×`**; `\|ΔP\| = 4.44e-14 amu·nm/ps` (CUDA `f64`) |
-| 100k LJ & 83,930-atom `PM6:HDO:BT1` OPV GPU throughput (RTX 5060 Ti) | GROMACS 2026.3 CUDA (`sm_120`) | **`241 ns/day`** (+18–21.5% on 100k LJ); **`145.70 ns/day`** (4 fs HMR OPV) |
+| 100k LJ & 83,930-atom `PM6:NFA-A:NFA-B` OPV GPU throughput (RTX 5060 Ti) | GROMACS 2026.3 CUDA (`sm_120`) | **`241 ns/day`** (+18–21.5% on 100k LJ); **`145.70 ns/day`** (4 fs HMR OPV) |
 | `v1.18.0` OPV conjugated-core slab E2E ([`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)) | RTX 5060 Ti `sm_120` (core-only, `1.0 ps` evap) | `rel_du = 2.00e-15`; `165.42 ns/day` (`77.5%` D2H skip); `max \|Δq\| = 6.66e-16 e`; FMO `μ_h/μ_e = 0.1523` vs `0.0278` empirical |
 
 ---
@@ -80,12 +80,14 @@ Download the prebuilt archive for your OS from [GitHub Releases (Latest)](https:
 
 | Platform | Archive | Executable |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `dynamol-windows-x86_64-cpu.zip` | `dynamol.exe --version` |
-| **Linux (x64)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
+| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | `dynamol.exe --version` *(bundled `cudart`/`cufft` DLLs)* |
+| **Windows (x64 · Multi-Core CPU)** | `dynamol-windows-x86_64-cpu.zip` | `dynamol.exe --version` |
+| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./dynamol --version` *(self-contained `$ORIGIN/lib` CUDA libs)* |
+| **Linux (x64 · Multi-Core CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
 | **macOS (Apple Silicon)** | `dynamol-macos-arm64-cpu.tar.gz` | `./dynamol --version` |
 | **macOS (Intel)** | `dynamol-macos-x86_64-cpu.tar.gz` | `./dynamol --version` |
 
-Every release includes `SHA256SUMS.txt` and self-contained `examples/` inputs.
+Every release includes `SHA256SUMS.txt` and self-contained `examples/` inputs. `npx` and `pip` launchers automatically detect NVIDIA GPUs (`DYNAMOL_VARIANT=auto|cuda|cpu` or `DYNAMOL_ACCEL`) and cleanly fall back to the multi-core CPU build if host GPU drivers are absent.
 
 ### Option 2: npm / npx (Zero-Setup Auto-Verified CLI)
 
@@ -105,7 +107,7 @@ dynamol --version
 
 *(On PEP 668 externally-managed Python environments such as Debian 12 / Ubuntu 24.04 / Homebrew macOS, use `pipx install dynamol` or `uv tool install dynamol`.)*
 
-### Option 4: Build from Source (Recommended for NVIDIA CUDA GPU Acceleration)
+### Option 4: Build from Source (Custom Architectures or Local Development)
 
 ```bash
 # CPU-only release build & test

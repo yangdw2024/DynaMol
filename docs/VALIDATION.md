@@ -1,6 +1,6 @@
 # DynaMol Scientific Validation & Cross-Engine Benchmark Report
 
-> **Engine Version**: DynaMol **`v1.18.0`**  
+> **Engine Version**: DynaMol **`v1.18.1`**  
 > **External Reference Baseline**: **GROMACS `2026.3`** (double-precision `gmx_d` for L2 numerical accuracy; CUDA `sm_120` `gmx` for GPU throughput & L3 ensemble parity)  
 > **Frozen Governance Specs**: [`../PHYSICS_SPEC.md`](../PHYSICS_SPEC.md) · [`../ACCEPTANCE_CRITERIA.md`](../ACCEPTANCE_CRITERIA.md) · [`../FAILURE_LEDGER.md`](../FAILURE_LEDGER.md) (`OPEN = 0`)  
 > **Automated Suites**: `cargo test --release --workspace --locked`, [`../verification/verify_l1.py`](../verification/verify_l1.py), [`../verification/check_lj_reference.py`](../verification/check_lj_reference.py)
@@ -49,7 +49,7 @@ Executed on every push and pull request across **Linux (`ubuntu-latest`)**, **ma
 | Benchmark System | Atoms | Setup | Throughput / Result |
 | :--- | ---: | :--- | :--- |
 | Dense bulk Lennard-Jones liquid (1M-step NVE + RDF verified) | `100,000` | `--device cuda --fast` (8×8 cluster tiling, `191.9 MiB` VRAM) | **`241.0 ns/day`** (**+18% to +21.5%** over GROMACS 2026.3 CUDA) |
-| Ternary OPV blend (`PM6:HDO:BT1`, full SPME + LINCS + HMR) | `83,930` | `--device cuda --fast --hmr 3.0 --dt 0.004` (`1,387.6 MiB` VRAM) | **`145.70 ns/day`** un-contended (`134.75 ns/day` Graph vs `125.41` non-Graph) |
+| Ternary OPV blend (`PM6:NFA-A:NFA-B`, full SPME + LINCS + HMR) | `83,930` | `--device cuda --fast --hmr 3.0 --dt 0.004` (`1,387.6 MiB` VRAM) | **`145.70 ns/day`** un-contended (`134.75 ns/day` Graph vs `125.41` non-Graph) |
 | Streaming chunked `.xtc` analysis (`210` frames, 9 CSV outputs) | `83,930` | `dynamol analyze` bounded-memory chunked reader | Peak RSS reduced **`545.8 MiB → 162.5 MiB`** (`< 1e-12` numerical parity) |
 
 ### 3.2 Replica Exchange, Metadynamics & Hybrid ML/MM

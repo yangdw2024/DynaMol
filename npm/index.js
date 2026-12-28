@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.18.0';
+export const VERSION = '1.18.1';
 const REPO = 'yangdw2024/DynaMol';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,7 +18,7 @@ function binaryName() {
 }
 
 function hasLocalNvidiaGpu() {
-  const pref = (process.env.DYNAMOL_VARIANT || 'auto').trim().toLowerCase();
+  const pref = (process.env.DYNAMOL_VARIANT || process.env.DYNAMOL_ACCEL || 'auto').trim().toLowerCase();
   if (pref === 'cpu') return false;
   if (pref === 'cuda') return true;
   if (!['win32', 'linux'].includes(process.platform) || process.arch !== 'x64') return false;
@@ -205,7 +205,18 @@ export async function ensureBinary() {
         const probe = spawnSync(exePath, ['--version'], { stdio: 'ignore', timeout: 5000 });
         if (probe.status !== 0) {
           fs.unlinkSync(exePath);
-          throw new Error(`Runtime probe failed for ${asset} (missing host CUDA runtime libraries; falling back to CPU binary)`);
+          try {
+            fs.rmSync(path.join(cacheDir, 'lib'), { recursive: true, force: true });
+            for (const entry of fs.readdirSync(cacheDir)) {
+              if (entry.endsWith('.dll')) {
+                fs.rmSync(path.join(cacheDir, entry), { force: true });
+              }
+            }
+          } catch {
+            // ignore cleanup errors
+          }
+          process.stderr.write(`[DynaMol] Runtime probe failed for ${asset}; falling back to multi-core CPU binary.\n`);
+          throw new Error(`Runtime probe failed for ${asset}; falling back to CPU binary`);
         }
         process.stderr.write(`[DynaMol] Verified SHA-256 and cached native binary (${asset}) at ${exePath}\n`);
         return exePath;

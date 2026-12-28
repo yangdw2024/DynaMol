@@ -1,10 +1,9 @@
 #![allow(clippy::needless_range_loop)]
-//! 1D Z-Slab Spatial Domain Decomposition & Ghost-Halo Exchange Engine.
+//! Experimental 1D Z-Slab Spatial Domain Decomposition & Ghost-Halo Exchange Primitives.
 //!
-//! Enables multi-GPU and distributed multi-node spatial partitioning of large
-//! XY-periodic thin-film and bulk molecular dynamics boxes (`5M-20M+` atoms)
-//! along the Z axis while preserving exact minimum-image pairwise forces and
-//! virial tensors across domain boundaries (`PHYSICS_SPEC.md` §2 & §4).
+//! Provides exact single-point Lennard-Jones Z-slab partitioning and ghost-halo
+//! verification primitives (`PHYSICS_SPEC.md` §2 & §4). Not yet integrated into the
+//! resident GPU MD time-stepping loop or distributed MPI/PME execution.
 
 use crate::{Cell, Lj, Modifier, SinglePoint, Vec3, validate};
 

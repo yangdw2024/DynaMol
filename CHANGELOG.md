@@ -2,6 +2,16 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.18.1] - 2026-12-27
+
+CI stability, self-contained Linux CUDA runtime packaging, launcher fallback hardening, and documentation scope alignment patch release.
+
+### Fixed
+- **macOS CI Stability (`.github/workflows/ci.yml`)**: Added workflow `concurrency` cancellation, explicit `timeout-minutes: 45`, `CARGO_INCREMENTAL=0`, and non-release `cargo clippy` in the cross-OS matrix (retaining `--release` on `cargo test` and `cargo build`) to eliminate macOS runner cancellations.
+- **Self-Contained Linux CUDA Prebuilt Bundle (`.github/workflows/release.yml`)**: Bundled `libcudart.so.12` and `libcufft.so.11` into `lib/` with `patchelf --set-rpath '$ORIGIN:$ORIGIN/lib'` and enforced true clean-room smoke tests with `LD_LIBRARY_PATH`, `CUDA_PATH`, and `CUDA_HOME` stripped so Linux GPU users do not need a host CUDA Toolkit installed.
+- **Python & npm Launcher Fallback Hygiene (`packaging/pypi/src/dynamol/cli.py`, `npm/index.js`)**: Unified `DYNAMOL_VARIANT` and `DYNAMOL_ACCEL` environment overrides, added clear stderr fallback diagnostics, and cleaned up partial `lib/` / `*.dll` files if a CUDA runtime probe fails before falling back to the multi-core CPU binary.
+- **Honest Multi-GPU DD Scope & Manifest Sync (`dd.rs`, `dd_multi_gpu.rs`, `paper/paper.md`, `README*.md`, `crates.io`)**: Explicitly scoped `dynamol-core::dd` / `dd_multi_gpu` as experimental single-point 1D Z-slab partitioning primitives (not yet integrated into the resident GPU integrator), documented prebuilt `-cuda` archives in Quick Start, anonymized remaining benchmark labels, and synced all 8 crates across `crates.io`, PyPI, npm, and GitHub Releases at `v1.18.1`.
+
 ## [1.18.0] - 2026-12-26
 
 Major architectural, physical-credibility, and distribution hardening release closing five core engineering and theoretical gaps across **OPV Transport Physics (`dynamol-transport`)**, **GROMACS Preprocessor & Force-Field Compatibility (`dynamol-io`)**, **Multi-Core + AVX2 SIMD CPU & Prebuilt Multi-OS CUDA Distribution**, **Modular Workspace Library Decoupling & Cloud CUDA CI Gates**, and **Spatial Domain Decomposition + Methodological Publication Readiness (`paper/paper.md`)**.
