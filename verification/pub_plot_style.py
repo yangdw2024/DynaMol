@@ -20,11 +20,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-import matplotlib
+try:
+    import matplotlib
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.ticker import AutoMinorLocator
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import AutoMinorLocator
+except ModuleNotFoundError:  # pragma: no cover - headless JSON contract validation without matplotlib
+    matplotlib = None  # type: ignore[assignment]
+    plt = None  # type: ignore[assignment]
+    AutoMinorLocator = None  # type: ignore[assignment]
 
 ECOFIG_STYLE_SCHEMA = "ecofig.style.v1"
 
