@@ -52,14 +52,14 @@ jobs:
             bin: dynamol
             cross: "false"
             cuda: "true"
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset: dynamol-macos-arm64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
             cross: "false"
             cuda: "false"
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             asset: dynamol-macos-x86_64-cpu.tar.gz
             ext: .tar.gz
