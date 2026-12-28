@@ -54,7 +54,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       CARGO_INCREMENTAL: "0"
-      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
+      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90
     steps:
       - uses: actions/checkout@v4
       - name: Prepare isolated .cache directories
