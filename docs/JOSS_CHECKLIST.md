@@ -1,4 +1,4 @@
-# JOSS Submission Pre-Flight Checklist — DynaMol (`v1.21.0`)
+# JOSS Submission Pre-Flight Checklist — DynaMol (`v1.22.0`)
 
 This checklist audits **DynaMol** against the official [Journal of Open Source Software (JOSS) Review Criteria](https://joss.readthedocs.io/en/latest/review_criteria.html) before formal submission.
 
@@ -6,7 +6,7 @@ This checklist audits **DynaMol** against the official [Journal of Open Source S
 - [x] **OSI-approved License**: Root [`LICENSE`](../LICENSE) (`MIT License`) + matching `license = "MIT"` across `Cargo.toml`, `packaging/pypi/pyproject.toml`, `npm/package.json`, and `CITATION.cff`.
 - [x] **Open Repository & Issue Tracker**: Public GitHub repository `https://github.com/yangdw2024/DynaMol` with transparent multi-commit engineering history and [`docs/FAILURE_LEDGER.md`](FAILURE_LEDGER.md).
 - [x] **Community Guidelines**: [`CONTRIBUTING.md`](../CONTRIBUTING.md) documenting bug reports, feature proposals, physics verification rules, and pull request workflow.
-- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `v1.21.0` and `paper/paper.md`.
+- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `v1.22.0` and `paper/paper.md`.
 - [x] **Zero Hardcoded Local Paths / Zero Secrets**: Continuously enforced by automated redline hygiene check in `.github/workflows/ci.yml`.
 
 ## 2. Functionality & Installation
@@ -27,5 +27,5 @@ This checklist audits **DynaMol** against the official [Journal of Open Source S
 ## 4. Paper (`paper/paper.md` & `paper/paper.bib`)
 - [x] **Statement of Need**: Clearly contrasts DynaMol with GROMACS, OpenMM, LAMMPS, Molly.jl, VOTCA-XTP, MorphCT, and archived PlanckTon.
 - [x] **References with DOIs**: All citations in [`paper/paper.bib`](../paper/paper.bib) carry verified DOIs.
-- [ ] **Zenodo Archival DOI** *(pre-submission step)*: Enable GitHub–Zenodo integration on `yangdw2024/DynaMol` to mint a permanent archival DOI upon the JOSS review release tag.
+- [x] **Zenodo Archival Metadata (`.zenodo.json`)**: Root `.zenodo.json` configured with ORCID `0009-0006-6247-4924` and MIT license (ready for one-click GitHub–Zenodo DOI minting on submission).
 - [ ] **Word Count & OpenJournals PDF Preview** *(pre-submission step)*: Run `openjournals/inara` Docker action on `paper/paper.md` to verify final formatted PDF (`~1,000` words target).

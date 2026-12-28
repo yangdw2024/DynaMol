@@ -2,6 +2,25 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.22.0] - 2026-12-28
+
+Native `.pdb` structure I/O, standalone `dynamol convert` & `dynamol make-ndx` tools, modular `external_force` decomposition, zero-warning PEP 639 / Cargo hygiene, and JOSS + Zenodo + crates.io CI packaging fortresses.
+
+### Added
+- **Native PDB Reader/Writer & Extended XYZ Exporter (`crates/dynamol-io/src/pdb.rs`, `gro.rs`)**:
+  - Added full orthorhombic and skewed triclinic `CRYST1` <-> `dynamol_core::Cell` lattice conversion, element inference, padded bounding boxes for non-periodic PDB inputs, and `dynamol_io::gro::write_gro`.
+- **Standalone `dynamol convert` & `dynamol make-ndx` CLI Commands (`crates/dynamol-cli/src/convert.rs`)**:
+  - `dynamol convert <in.gro|pdb> <out.gro|pdb|xyz>` converts structures directly for MolNova, VMD, Packmol, and ASE with zero external dependencies.
+  - `dynamol make-ndx --gro <frame.gro|pdb> --out <index.ndx> [--group Name=RES1,RES2]` generates GROMACS `.ndx` index groups (`[ System ]`, `[ Heavy ]`, `[ Hydrogens ]`, per-residue groups, and custom combinations) without requiring external `gmx make_ndx`.
+- **Python SDK Helpers (`packaging/pypi/src/dynamol/workflows.py`, `__init__.py`)**:
+  - Exported `doctor()`, `convert_structure()`, and `make_ndx()` directly from `dynamol`.
+- **JOSS / Zenodo & Crates.io Packaging CI Fortress (`.zenodo.json`, `.github/workflows/ci.yml`)**:
+  - Added root `.zenodo.json` archival metadata (`Dewu Yang`, ORCID `0009-0006-6247-4924`), automated `paper/paper.md` ↔ `paper/paper.bib` citation & DOI validation, and `cargo package --list -p dynamol-cli` verification in CI.
+
+### Changed & Fixed
+- **Modularized `external_force` (`crates/dynamol-core/src/external_force/{mod,onnx,shm}.rs`)**: Split the 3,248-line monolith into 3 focused modules (`1,302` / `1,249` / `697` lines), keeping every production source file well below the 3,500-line engineering cap.
+- **Zero-Warning Packaging Hygiene**: Removed unused `serde` dependency in `crates/dynamol-sampling/Cargo.toml`, migrated `packaging/pypi/pyproject.toml` to PEP 639 (`license = "MIT"`, `license-files = ["LICENSE"]`), synced `docs/FAILURE_LEDGER.md` (`FL-000`–`FL-008`), and embedded starter templates inside `crates/dynamol-cli/assets/onboarding/` so `cargo install dynamol-cli` compiles cleanly standalone.
+
 ## [1.21.0] - 2026-12-28
 
 Zero-threshold onboarding, interactive WaveCraft-grade web manual/sandbox, Python SDK & Windows UTF-8 hardening, and Release-first registry gating.

@@ -1,0 +1,36 @@
+{
+  "title": "DynaMol: A Clean-Room Rust and CUDA Multiscale Molecular Dynamics, Polarizable PME-ML/MM, and Quantum Charge-Transport Engine for Organic Photovoltaics",
+  "description": "MIT-licensed clean-room Rust + CUDA classical molecular dynamics, enhanced sampling (T-REMD/REST2/HREX/REUS -> MBAR/WHAM), bidirectional PME-coupled ML/MM, in-situ solvent evaporation, and multiscale OPV exciton/charge-transport (FMO Slater-Koster KPM-TLT + 3D bipolar ToF kMC) engine with native GROMACS interoperability.",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Yang, Dewu",
+      "orcid": "0009-0006-6247-4924"
+    }
+  ],
+  "keywords": [
+    "molecular dynamics",
+    "Rust",
+    "CUDA",
+    "organic photovoltaics",
+    "GROMACS",
+    "free energy",
+    "machine-learning potentials",
+    "transient localization theory",
+    "computational chemistry"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/yangdw2024/DynaMol",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://yangdw2024.github.io/DynaMol/",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ]
+}

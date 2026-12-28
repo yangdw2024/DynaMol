@@ -1,22 +1,22 @@
 class Dynamol < Formula
   desc "Clean-room Rust + CUDA molecular dynamics, PME-ML/MM, and OPV transport engine"
   homepage "https://github.com/yangdw2024/DynaMol"
-  version "1.21.0"
+  version "1.22.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.21.0/dynamol-macos-arm64-cpu.tar.gz"
+      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.22.0/dynamol-macos-arm64-cpu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     else
-      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.21.0/dynamol-macos-x86_64-cpu.tar.gz"
+      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.22.0/dynamol-macos-x86_64-cpu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
-      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.21.0/dynamol-linux-x86_64-cpu.tar.gz"
+      url "https://github.com/yangdw2024/DynaMol/releases/download/v1.22.0/dynamol-linux-x86_64-cpu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end

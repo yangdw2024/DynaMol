@@ -572,3 +572,76 @@ class OPVTransportPipeline:
         if proc.returncode != 0:
             raise RuntimeError(f"DynaMol transport failed: {proc.stderr or proc.stdout}")
         return TransportReport(raw=json.loads(proc.stdout), csv_dir=csv_p)
+
+
+def _resolve_binary(binary: str | Path | None = None) -> str:
+    return str(Path(binary).resolve()) if binary is not None else str(ensure_binary())
+
+
+def doctor(binary: str | Path | None = None) -> str:
+    """Run DynaMol's offline 3-stage CPU/CUDA environment & physics self-test (`dynamol doctor`)."""
+    bin_path = _resolve_binary(binary)
+    proc = subprocess.run(
+        [bin_path, "doctor"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"DynaMol doctor failed: {proc.stderr or proc.stdout}")
+    return proc.stdout
+
+
+def convert_structure(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    binary: str | Path | None = None,
+) -> dict[str, Any]:
+    """Convert single-frame molecular structures between `.gro`, `.pdb` (with `CRYST1`), and `.xyz`."""
+    bin_path = _resolve_binary(binary)
+    proc = subprocess.run(
+        [bin_path, "convert", str(Path(src).resolve()), str(Path(dst).resolve())],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"DynaMol convert failed: {proc.stderr or proc.stdout}")
+    return dict(json.loads(proc.stdout))
+
+
+def make_ndx(
+    structure: str | Path,
+    out: str | Path,
+    *,
+    groups: dict[str, list[str]] | None = None,
+    binary: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate a GROMACS `.ndx` atom-group file from a `.gro` or `.pdb` structure."""
+    bin_path = _resolve_binary(binary)
+    cmd = [
+        bin_path,
+        "make-ndx",
+        "--gro",
+        str(Path(structure).resolve()),
+        "--out",
+        str(Path(out).resolve()),
+    ]
+    for name, residues in (groups or {}).items():
+        cmd.extend(["--group", f"{name}={','.join(residues)}"])
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"DynaMol make-ndx failed: {proc.stderr or proc.stdout}")
+    return dict(json.loads(proc.stdout))

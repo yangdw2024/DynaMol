@@ -3,6 +3,7 @@ pub mod gro;
 pub mod mdp;
 pub mod ndx;
 pub mod normalize;
+pub mod pdb;
 pub mod top;
 pub mod traj;
 pub mod xtc;

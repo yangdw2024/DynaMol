@@ -28,11 +28,14 @@ from dynamol.workflows import (
     Simulation,
     SimulationResult,
     TransportReport,
+    convert_structure,
+    doctor,
+    make_ndx,
     read_telemetry_jsonl,
     telemetry_to_dataframe,
 )
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"
 __all__ = [
     "AseCalculatorAdapter",
     "DynaMolEngine",
@@ -54,9 +57,12 @@ __all__ = [
     "TorchMLIPAdapter",
     "TransportReport",
     "__version__",
+    "convert_structure",
     "detect_ort_capi_library",
+    "doctor",
     "ensure_binary",
     "main",
+    "make_ndx",
     "read_telemetry_jsonl",
     "resolve_onnx_mlmm_backend",
     "shm_layout_offsets_v3",

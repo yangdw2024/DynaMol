@@ -214,6 +214,55 @@ fn box_row(row: &str) -> Result<Cell, String> {
     Ok(cell)
 }
 
+/// Format a `Gro` structure into standard GROMOS87 `.gro` text (nm, optional velocities in nm/ps).
+pub fn format_gro(gro: &Gro) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(gro.atoms.len() * 68 + 128);
+    let _ = writeln!(out, "{}", gro.title);
+    let _ = writeln!(out, "{:5}", gro.atoms.len());
+    for (idx, a) in gro.atoms.iter().enumerate() {
+        let rnum = a.residue_number % 100_000;
+        let rname: String = a.residue_name.chars().take(5).collect();
+        let aname: String = a.atom_name.chars().take(5).collect();
+        let anum = (idx + 1) % 100_000;
+        if let Some(v) = a.velocity {
+            let _ = writeln!(
+                out,
+                "{rnum:5}{rname:<5}{aname:>5}{anum:5}{:8.3}{:8.3}{:8.3}{:8.4}{:8.4}{:8.4}",
+                a.position[0], a.position[1], a.position[2], v[0], v[1], v[2]
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{rnum:5}{rname:<5}{aname:>5}{anum:5}{:8.3}{:8.3}{:8.3}",
+                a.position[0], a.position[1], a.position[2]
+            );
+        }
+    }
+    let [ax, by, cz] = gro.cell.diagonal;
+    let [bx, cx, cy] = gro.cell.tilt;
+    if bx.abs() < 1e-12 && cx.abs() < 1e-12 && cy.abs() < 1e-12 {
+        let _ = writeln!(out, "{ax:10.5}{by:10.5}{cz:10.5}");
+    } else {
+        let _ = writeln!(
+            out,
+            "{ax:10.5}{by:10.5}{cz:10.5}{:10.5}{:10.5}{bx:10.5}{:10.5}{cx:10.5}{cy:10.5}",
+            0.0, 0.0, 0.0
+        );
+    }
+    out
+}
+
+/// Write a `Gro` structure to a `.gro` file (auto-creating parent directories).
+pub fn write_gro(path: &Path, gro: &Gro) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::write(path, format_gro(gro)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

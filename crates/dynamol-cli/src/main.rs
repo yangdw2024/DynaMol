@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 mod analyze;
 mod bonded;
+mod convert;
 mod ecosystem;
 mod export;
 mod inspect;
@@ -47,6 +48,8 @@ TRAJECTORY ANALYTICS, OPV DEVICE PHYSICS & FREE ENERGY:
   wham            Reconstruct PMF free energy profiles from Umbrella Sampling windows
   rerun           Recompute frame-by-frame energies, forces, and virials on existing .xtc / .dmtj trajectories
   export          Convert .dmtj or .xtc trajectories into .gro / .pdb / .xtc for MolNova / VMD / GROMACS
+  convert         Convert single-frame structures between .gro, .pdb (with CRYST1), and extended .xyz
+  make-ndx        Auto-generate GROMACS .ndx atom groups ([ System ], [ Heavy ], residues & custom --group)
 
 DIAGNOSTIC & REFERENCE BENCHMARKS:
   point           Single-point LJ evaluation (cpu | oracle | cuda-f64 | cuda-tiled-f64 | cuda-tiled-mixed)
@@ -86,6 +89,15 @@ fn run() -> Result<(), String> {
     }
     if args.first().is_some_and(|s| s == "init") {
         return onboarding::run_init(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "convert") {
+        return convert::run_convert(&args[1..]);
+    }
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "make-ndx" | "make_ndx"))
+    {
+        return convert::run_make_ndx(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "workflow") {
         return workflow::run(&args[1..]);

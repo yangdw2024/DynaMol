@@ -43,6 +43,8 @@ jobs:
           & $bin --version
           & $bin doctor
           & $bin run --help
+          & $bin convert --help
+          & $bin make-ndx --help
           & $bin point cpu examples/dimer.lj
           & $bin run --device cpu --gro examples/quickstart/frame.gro --top examples/quickstart/system.top --cutoff 0.9 --lj-modifier force-switch --lj-rswitch 0.7 --steps 5 --dt 0.001
 
@@ -162,13 +164,37 @@ jobs:
               "EvaporationProtocol",
               "OPVTransportPipeline",
               "TransportReport",
+              "convert_structure",
+              "doctor",
+              "make_ndx",
               "read_telemetry_jsonl",
               "telemetry_to_dataframe",
           ):
               assert hasattr(dynamol, attr), f"Missing export dynamol.{attr}"
           assert dynamol.EXTERNAL_FORCE_SHM_ABI_V2 == 2
           assert dynamol.EXTERNAL_FORCE_SHM_ABI_V3 == 3
-          print(f"All 8 version manifests & crate deps synced at v{cargo_ver}")
+
+          # Verify JOSS paper.md citations, paper.bib DOIs & .zenodo.json metadata
+          paper_md = pathlib.Path("paper/paper.md").read_text(encoding="utf-8")
+          paper_bib = pathlib.Path("paper/paper.bib").read_text(encoding="utf-8")
+          bib_keys = set(re.findall(r"@\w+\{([^,]+),", paper_bib))
+          cited_keys = set(re.findall(r"@([A-Z][A-Za-z0-9]+)", paper_md))
+          missing_bib = cited_keys - bib_keys
+          assert not missing_bib, f"paper.md cites missing BibTeX keys: {missing_bib}"
+          bib_entries = [e for e in re.split(r"(?m)^@", paper_bib) if e.strip()]
+          for entry in bib_entries:
+              assert "doi" in entry.lower(), f"BibTeX entry missing DOI: {entry[:80]}"
+          zenodo = json.loads(pathlib.Path(".zenodo.json").read_text(encoding="utf-8"))
+          assert zenodo["license"] == "MIT" and zenodo["creators"][0]["orcid"] == "0009-0006-6247-4924"
+
+          # Verify dynamol-cli crates.io package list bundles embedded onboarding assets
+          pkg_list = subprocess.check_output(
+              ["cargo", "package", "--list", "-p", "dynamol-cli", "--allow-dirty"],
+              text=True,
+          ).splitlines()
+          for asset in ("assets/onboarding/dimer.lj", "assets/onboarding/frame.gro", "assets/onboarding/system.top", "assets/onboarding/md.mdp"):
+              assert any(line.replace("\\", "/").endswith(asset) for line in pkg_list), f"Missing {asset} in dynamol-cli crate package"
+          print(f"All 8 version manifests, crate deps, JOSS citations ({len(cited_keys)}/{len(bib_keys)}), .zenodo.json & crate package list synced at v{cargo_ver}")
           EOF
           .cache/cargo_target/release/dynamol wham --help
           .cache/cargo_target/release/dynamol mbar --help
