@@ -1,6 +1,6 @@
 # DynaMol Scientific Validation & Cross-Engine Benchmark Report
 
-> **Engine Version**: DynaMol **`v1.18.1`**  
+> **Engine Version**: DynaMol **`v1.19.0`**  
 > **External Reference Baseline**: **GROMACS `2026.3`** (double-precision `gmx_d` for L2 numerical accuracy; CUDA `sm_120` `gmx` for GPU throughput & L3 ensemble parity)  
 > **Frozen Governance Specs**: [`../PHYSICS_SPEC.md`](../PHYSICS_SPEC.md) · [`../ACCEPTANCE_CRITERIA.md`](../ACCEPTANCE_CRITERIA.md) · [`../FAILURE_LEDGER.md`](../FAILURE_LEDGER.md) (`OPEN = 0`)  
 > **Automated Suites**: `cargo test --release --workspace --locked`, [`../verification/verify_l1.py`](../verification/verify_l1.py), [`../verification/check_lj_reference.py`](../verification/check_lj_reference.py)
@@ -100,6 +100,18 @@ Controlled A/B transport ablation on the identical trajectory (`--kmc-mode all -
 In Config B (without mode-specific quantum TLT), electron `μ1_z` exhibits an unphysical finite-frequency AC peak (`0.1265 cm²/Vs` at `0.04 eV`).
 
 **Scope & Physical Assumptions**: This benchmark verifies numerical engine correctness (CPU/CUDA `f64` parity, transactional evaporation charge conservation, `Lz` lock, and reproducible A/B physics ablation). Because it uses **side-chain-free planar conjugated core fragments** (`12`-atom `PM6`, `14`-atom `BTP`) and an **accelerated `1.0 ps` (`1,000`-step) evaporation protocol** at `330 K`, its absolute mobilities, `σ_J`, and `P2` values should be interpreted as method-verification observables rather than experimental OPV thin-film calibration benchmarks.
+
+### 3.5 v1.19.0 Parry/Ewald LUT Acceleration, ORCA 6.1.1 DFT FMO Calibration & Bulk-Liquid L3 Parity
+
+Reproducible runners: [`../verification/verify_fmo_vs_dft.py`](../verification/verify_fmo_vs_dft.py) (fixture: [`../verification/fixtures/dft_dimer_j_ref.json`](../verification/fixtures/dft_dimer_j_ref.json)) and [`../verification/verify_l3_bulk_liquids.py`](../verification/verify_l3_bulk_liquids.py).
+
+| Benchmark / Calibration | Reference Ground Truth | DynaMol `v1.19.0` Measured Result | Gate | Status |
+| :--- | :--- | :--- | :--- | :---: |
+| `Parry2dLut` 3D periodic + exact 3×3 shell | Exact 2D Parry/Ewald + 5-mirror series (ortho, `8.4×3.6`, triclinic `bx=1.1`) | Max error **`< 1.0e-4 eV`** (`< 0.1 meV`); Stage 4 wall time **`136.83 s → 4.89 s`** (**`28×`** CUDA / **`34×`** CPU) | `< 1e-4 eV` | PASS |
+| FMO Slater–Koster vs DFT (Ethene `C2H4`2 slip, `dz = 3.50 Å`) | **ORCA 6.1.1 B3LYP/def2-SVP ESD** (`8` slip points) | HOMO **`R = 0.9999`** (`MAE = 6.76 meV`), LUMO **`R = 0.9420`** (nodal sign flip) vs empirical `R = 0.1736` | `R > 0.90` | PASS |
+| FMO Slater–Koster vs DFT (Thiophene `C4H4S`2 slip, `dz = 3.50 Å`) | **ORCA 6.1.1 B3LYP/def2-SVP ESD** (`[FL-008]` `h_S = 1.15`) | LUMO **`R = 0.9977`** vs empirical `-0.1491`; $a_2$ HOMO nodal zero **`1.60 Å`** (`0.00 Å` vs DFT) | `\|Δx_node\| ≤ 0.4 Å` | PASS |
+| Bulk TIP3P Water NPT (`343` mol, `300 K`, `1 bar`, `50 ps`) | **GROMACS 2026.3 CUDA** (`984.40 ± 13.98 kg/m³`) | **`986.14 ± 12.07 kg/m³`** (`T = 298.27 K`, `623.97 ns/day`, **`0.177%`** vs GROMACS) | `< 2.5%` | PASS |
+| Bulk OPLS-AA Chloroform `CHCl3` NPT (`125` mol, `300 K`, `80 ps`) | **GROMACS 2026.3 CUDA** (`1412.40 ± 32.33 kg/m³`) | **`1430.16 ± 36.39 kg/m³`** (`T = 300.03 K`, `342.25 ns/day`, **`1.257%`** vs GROMACS) | `< 2.5%` | PASS |
 
 ---
 

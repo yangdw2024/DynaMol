@@ -1262,6 +1262,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.langevin_zeta = next(i)?.parse().map_err(|_| "bad --langevin-zeta")?;
                 i += 2;
             }
+            "--bipolar-k-rec0" => {
+                morph_cfg.bipolar_k_rec0 = next(i)?.parse().map_err(|_| "bad --bipolar-k-rec0")?;
+                if !morph_cfg.bipolar_k_rec0.is_finite() || morph_cfg.bipolar_k_rec0 < 0.0 {
+                    return Err("--bipolar-k-rec0 must be a finite non-negative number".into());
+                }
+                i += 2;
+            }
             "--no-mode-specific-tlt" => {
                 morph_cfg.mode_specific_tlt = false;
                 i += 1;

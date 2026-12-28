@@ -2,6 +2,25 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.19.0] - 2026-12-28
+
+Phase 1 scientific credibility and transport-performance release delivering **28–34× faster 2D Parry/Ewald conducting-electrode bipolar kMC (`Parry2dLut`)**, **ORCA 6.1.1 B3LYP/def2-SVP first-principles FMO calibration (`[FL-008]`)**, **explicit `sp3` alkyl side-chain exclusion in Hückel FMO**, and **Tier L3 bulk-liquid NPT thermodynamic parity against GROMACS 2026.3 (TIP3P water & OPLS-AA CHCl3)**.
+
+### Added
+- **3D Periodic Parry/Ewald Lookup Table & Single-Pass Bipolar kMC (`crates/dynamol-transport/src/electrostatics_2d.rs`, `bipolar_kmc.rs`, `analyze.rs`)**:
+  - Added `Parry2dLut` combining a parallel `rayon`-built 3D periodic reciprocal/outer-shell LUT with exact analytical 3×3 short-range real-space evaluation (`< 1.0e-4 eV` across orthogonal, rectangular, and skewed triclinic cells) and replaced double-pass KMC rate loops with single-pass `partition_point` binary search, cutting full Stage 4 OPV transport runtime from **`136.83 s` to `4.89 s`** (`28×` CUDA / `34×` CPU; electrode-image overhead cut **`869×`** from `+121.7 s` to `+0.14 s`).
+  - Exposed `--bipolar-k-rec0` in CLI and `MorphologyConfig` so interfacial recombination attempt frequencies can be calibrated externally.
+- **First-Principles DFT FMO Calibration Gate (`verification/src/bin/fmo_probe.rs`, `verification/verify_fmo_vs_dft.py`, `verification/fixtures/dft_dimer_j_ref.json`, `.github/workflows/ci.yml`)**:
+  - Benchmarked `FmoSlaterKoster` against real **ORCA 6.1.1 B3LYP/def2-SVP ESD** lateral slip scans (`dz = 3.50 Å`) for ethene (`R = 0.9999` HOMO, `R = 0.9420` LUMO) and thiophene (`R = 0.9977` LUMO, exact `1.60 Å` $a_2$ HOMO nodal zero) and wired `verify_fmo_vs_dft.py` permanently into GitHub Actions CI.
+- **Tier L3 Bulk Liquid NPT Benchmark vs. GROMACS 2026.3 (`verification/verify_l3_bulk_liquids.py`)**:
+  - Verified NPT equilibrium densities at `300 K / 1 bar` side-by-side against GROMACS 2026.3 CUDA on RTX 5060 Ti: **TIP3P water** `986.14` vs `984.40 kg/m³` (**`0.177%`**, `623.97 ns/day`) and **OPLS-AA chloroform** `1430.16` vs `1412.40 kg/m³` (**`1.257%`**, `342.25 ns/day`).
+
+### Fixed
+- **`[FL-008]` Thiophene Hückel $h_S$ Orbital Inversion & Explicit `sp3` Alkyl Side-Chain Filtering (`crates/dynamol-transport/src/fmo_coupling.rs`)**:
+  - Corrected 2-$\pi$-electron donor sulfur/selenium Coulomb parameters from `h_S = 0.45 / h_Se = 0.35` to Streitwieser values `h_S = 1.15 / h_Se = 1.05`, resolving thiophene $b_1/a_2$ HOMO inversion and restoring exact DFT nodal zero placement (`1.60 Å`).
+  - Added explicit bonded-hydrogen degree counting (`tot_deg >= 4`) to exclude aliphatic `sp3` side chains (`-CH2-`, `-CH3`, branched `-CH-`) from the conjugated $\pi$-backbone while preserving terminal `=CH2` `sp2` carbons and hydrogen-free fragments.
+- **macOS Release Runner Reliability (`.github/workflows/release.yml`)**: Switched macOS release builds to `macos-14` to avoid `macos-latest` queue cancellations.
+
 ## [1.18.1] - 2026-12-27
 
 CI stability, self-contained Linux CUDA runtime packaging, launcher fallback hardening, and documentation scope alignment patch release.

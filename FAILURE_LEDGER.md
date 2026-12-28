@@ -94,3 +94,14 @@
 * **最终修复方案**：默认启用单体正叠归一化的 `FmoSlaterKoster` $2p_\pi / 2p_\sigma$ 有符号轨道重叠模型；实现二维周期 Parry/Ewald（实空间 + 倒易 Fourier 平板项 + $k_\parallel=0$ 平面项）叠加交替电极镜像电荷级数与自镜像势垒降低，并在 `KPM-TLT` 中按 $\hbar\omega > 2 k_B T$ 分离高频量子分子内振动 Holstein–Peierls 极化子窄带重整化。
 * **防复发回归测试**：`crates/dynamol-transport` 7 项物理不变量单元测试（横向滑移节点过零反转、Ewald $\alpha$ 拆分不变量 `< 2e-4 eV` 与电极边界电势趋零、极化子窄带单调性）。
 * **状态**：`RESOLVED`
+
+---
+
+### `[FL-008]` ORCA 6.1.1 B3LYP/def2-SVP 实算揭露噻吩 Hückel $h_S$ 轨道反序与显式烷基侧链误纳入
+
+* **发现日期**：2026-12-28
+* **所属阶段与模块**：v1.19.0 / `crates/dynamol-transport/src/fmo_coupling.rs`
+* **根因诊断**：在将 `FmoSlaterKoster` 电子耦合与本机 ORCA 6.1.1（B3LYP/def2-SVP ESD）乙烯及噻吩二聚体侧向滑移基准曲线逐点比对时，发现两处真实物理缺陷：(1) `huckel_atom_params` 对噻吩硫原子取值 `h_S = 0.45` 过低，导致无纵向节面的对称 $b_1$ 轨道能量反转至真实反对称 $a_2$ HOMO 之上，使噻吩空穴耦合在 `dx = 1.60 Å` 处缺失 DFT 节面零点（Pearson $R = -0.045$）；(2) 全原子含氢分子中，仅按重原子度 `<= 3` 过滤会将脂肪族 `sp3` 侧链（`-CH2-`、`-CH3`）误纳入 $\pi$-共轭骨架。
+* **最终修复方案**：(1) 将 2-$\pi$-电子给体杂原子参数修正为标准 Streitwieser 值（噻吩 `h_S = 1.15`、硒吩 `h_Se = 1.05`），立即恢复噻吩真实 $a_2$ HOMO 排序，节面零点精确对齐 ORCA B3LYP/def2-SVP（`dx = 1.60 Å`，偏差 `0.00 Å`），乙烯 HOMO/LUMO 与噻吩 LUMO 分别达到 $R = 0.9999 / 0.9420 / 0.9977$；(2) 增加显式氢键合计数，按总配位数 `tot_deg >= 4` 严格剔除饱和 `sp3` 烷基侧链碳（保留端基 `=CH2` `sp2` 碳）。
+* **防复发回归测试**：`crates/dynamol-transport/src/fmo_coupling.rs`（`fmo_excludes_explicit_aliphatic_alkyl_side_chains_from_pi_backbone`）、`verification/verify_fmo_vs_dft.py`（已接入 GitHub Actions CI 永久门禁）。
+* **状态**：`RESOLVED`

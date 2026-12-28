@@ -3,7 +3,43 @@
 //! with 2D XY-periodic Parry/Ewald + conducting-electrode mirror image electrostatics.
 
 use super::*;
-use crate::electrostatics_2d::{planar_2d_electrode_pair_potential_ev, planar_electrode_self_image_ev};
+use crate::electrostatics_2d::{Parry2dLut, planar_electrode_self_image_ev};
+
+#[derive(Clone, Copy)]
+enum BipolarKmcAction {
+    HoleHop {
+        cid: usize,
+        from: usize,
+        to: usize,
+        dr: [f64; 3],
+        cum_k: f64,
+    },
+    InterfaceRecomb {
+        h_cid: usize,
+        h_site: usize,
+        e_cid: usize,
+        e_site: usize,
+        cum_k: f64,
+    },
+    ElecHop {
+        cid: usize,
+        from: usize,
+        to: usize,
+        dr: [f64; 3],
+        cum_k: f64,
+    },
+}
+
+impl BipolarKmcAction {
+    #[inline]
+    fn cum_k(self) -> f64 {
+        match self {
+            Self::HoleHop { cum_k, .. }
+            | Self::InterfaceRecomb { cum_k, .. }
+            | Self::ElecHop { cum_k, .. } => cum_k,
+        }
+    }
+}
 
 pub(super) fn run_bipolar_device_kmc(
     cell: Cell,
@@ -111,6 +147,7 @@ pub(super) fn run_bipolar_device_kmc(
     let e_adj = build_rates(a_net, a_site_e, lam_e, -1.0);
     let lz_collect = cell.diagonal[2].max(2.0);
     let use_img = cfg.electrode_images;
+    let parry_lut = cfg.dynamic_coulomb.then(|| Parry2dLut::build(cell));
     let dyn_coul_u = |pos: [f64; 3],
                       q_self: f64,
                       self_is_hole: bool,
@@ -118,6 +155,9 @@ pub(super) fn run_bipolar_device_kmc(
                       h_sites: &[Option<usize>],
                       e_sites: &[Option<usize>]|
      -> f64 {
+        let Some(lut) = parry_lut.as_ref() else {
+            return 0.0;
+        };
         let mut u = if use_img {
             planar_electrode_self_image_ev(pos[2], lz_collect, eps_r)
         } else {
@@ -129,7 +169,7 @@ pub(super) fn run_bipolar_device_kmc(
             }
             if let Some(os) = hs {
                 let op = d_net.centers[os];
-                u += planar_2d_electrode_pair_potential_ev(cell, pos, q_self, op, 1.0, eps_r, use_img);
+                u += lut.pair_potential_ev(pos, q_self, op, 1.0, eps_r, use_img);
             }
         }
         for (ocid, &es) in e_sites.iter().enumerate() {
@@ -138,15 +178,16 @@ pub(super) fn run_bipolar_device_kmc(
             }
             if let Some(os) = es {
                 let op = a_net.centers[os];
-                u += planar_2d_electrode_pair_potential_ev(cell, pos, q_self, op, -1.0, eps_r, use_img);
+                u += lut.pair_potential_ev(pos, q_self, op, -1.0, eps_r, use_img);
             }
         }
         u
     };
 
     // Build D->A interface recombination map with configurable non-Langevin reduction factor `langevin_zeta`
+    // and configurable attempt frequency `bipolar_k_rec0` (s^-1).
     let zeta_red = cfg.langevin_zeta.clamp(1e-5, 1.0);
-    let k_rec_0 = 2.0e10f64;
+    let k_rec_0 = cfg.bipolar_k_rec0.max(0.0);
     let mut da_rec_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nd];
     for &(di, aj, d_min) in da_pairs {
         let k_rec = zeta_red * k_rec_0 * (-d_min / 0.35).exp() * (r_coulomb_nm / 15.0).clamp(0.5, 2.0);
@@ -199,12 +240,15 @@ pub(super) fn run_bipolar_device_kmc(
     let max_events = cfg.kmc_steps * n_seeded.max(1) * 4;
     let use_dyn_coul = cfg.dynamic_coulomb;
 
+    let mut actions: Vec<BipolarKmcAction> = Vec::with_capacity(n_seeded.saturating_mul(16).max(32));
+    let mut h_u0 = vec![0.0f64; n_seeded];
+    let mut e_u0 = vec![0.0f64; n_seeded];
+
     for _ in 0..max_events {
         let mut k_sys = 0.0f64;
         let mut n_active_now = 0usize;
+        actions.clear();
         // Precompute current Coulomb potential for each active carrier when --dynamic-coulomb is enabled
-        let mut h_u0 = vec![0.0f64; n_seeded];
-        let mut e_u0 = vec![0.0f64; n_seeded];
         if use_dyn_coul {
             for cid in 0..n_seeded {
                 if let Some(s) = h_site[cid] {
@@ -215,11 +259,11 @@ pub(super) fn run_bipolar_device_kmc(
                 }
             }
         }
-        // Hole hops + bimolecular recombination with adjacent occupied electron sites
+        // Single-pass hole hops + bimolecular recombination (eliminates duplicate rate evaluation!)
         for (cid, &hs) in h_site.iter().enumerate() {
             if let Some(s) = hs {
                 n_active_now += 1;
-                for &(to, _, v_ij, base_dg, k_stat) in &h_adj[s] {
+                for &(to, dr, v_ij, base_dg, k_stat) in &h_adj[s] {
                     if occ_h[to].is_none() {
                         let k = if use_dyn_coul {
                             let u1 = dyn_coul_u(d_net.centers[to], 1.0, true, cid, &h_site, &e_site);
@@ -227,21 +271,39 @@ pub(super) fn run_bipolar_device_kmc(
                         } else {
                             k_stat
                         };
-                        k_sys += k;
+                        if k > 0.0 {
+                            k_sys += k;
+                            actions.push(BipolarKmcAction::HoleHop {
+                                cid,
+                                from: s,
+                                to,
+                                dr,
+                                cum_k: k_sys,
+                            });
+                        }
                     }
                 }
                 for &(aj, k_rec) in &da_rec_adj[s] {
-                    if occ_e[aj].is_some() {
+                    if let Some(ecid) = occ_e[aj]
+                        && k_rec > 0.0
+                    {
                         k_sys += k_rec;
+                        actions.push(BipolarKmcAction::InterfaceRecomb {
+                            h_cid: cid,
+                            h_site: s,
+                            e_cid: ecid,
+                            e_site: aj,
+                            cum_k: k_sys,
+                        });
                     }
                 }
             }
         }
-        // Electron hops
+        // Single-pass electron hops
         for (cid, &es) in e_site.iter().enumerate() {
             if let Some(s) = es {
                 n_active_now += 1;
-                for &(to, _, v_ij, base_dg, k_stat) in &e_adj[s] {
+                for &(to, dr, v_ij, base_dg, k_stat) in &e_adj[s] {
                     if occ_e[to].is_none() {
                         let k = if use_dyn_coul {
                             let u1 = dyn_coul_u(a_net.centers[to], -1.0, false, cid, &h_site, &e_site);
@@ -249,12 +311,21 @@ pub(super) fn run_bipolar_device_kmc(
                         } else {
                             k_stat
                         };
-                        k_sys += k;
+                        if k > 0.0 {
+                            k_sys += k;
+                            actions.push(BipolarKmcAction::ElecHop {
+                                cid,
+                                from: s,
+                                to,
+                                dr,
+                                cum_k: k_sys,
+                            });
+                        }
                     }
                 }
             }
         }
-        if k_sys <= 0.0 || n_active_now == 0 {
+        if k_sys <= 0.0 || n_active_now == 0 || actions.is_empty() {
             break;
         }
         // Exact Gillespie physical waiting time dt = -ln(u1) / k_sys
@@ -265,101 +336,58 @@ pub(super) fn run_bipolar_device_kmc(
         let t_ns = t_global_s * 1.0e9;
 
         let u2 = rng.next_f64() * k_sys;
-        let mut acc = 0.0f64;
-        let mut done = false;
-
-        // Try hole hop or recombination
-        for cid in 0..n_seeded {
-            if let Some(s) = h_site[cid] {
-                for &(to, dr, v_ij, base_dg, k_stat) in &h_adj[s] {
-                    if occ_h[to].is_none() {
-                        let k = if use_dyn_coul {
-                            let u1 = dyn_coul_u(d_net.centers[to], 1.0, true, cid, &h_site, &e_site);
-                            marcus_rate_s_inv(v_ij, lam_h, base_dg + (u1 - h_u0[cid]), cfg.temp_k)
-                        } else {
-                            k_stat
-                        };
-                        acc += k;
-                        if acc >= u2 {
-                            occ_h[s] = None;
-                            h_dz[cid] += dr[2];
-                            total_q_dz_nm += dr[2];
-                            if h_dz[cid].abs() >= lz_collect {
-                                h_site[cid] = None;
-                                collected += 1;
-                                transit_times_ns.push(t_ns);
-                            } else {
-                                occ_h[to] = Some(cid);
-                                h_site[cid] = Some(to);
-                            }
-                            tof_events.push((t_ns, dr[2], collected, recombined));
-                            done = true;
-                            break;
-                        }
-                    }
+        let pick_idx = actions
+            .partition_point(|a| a.cum_k() < u2)
+            .min(actions.len() - 1);
+        match actions[pick_idx] {
+            BipolarKmcAction::HoleHop { cid, from, to, dr, .. } => {
+                occ_h[from] = None;
+                h_dz[cid] += dr[2];
+                total_q_dz_nm += dr[2];
+                if h_dz[cid].abs() >= lz_collect {
+                    h_site[cid] = None;
+                    collected += 1;
+                    transit_times_ns.push(t_ns);
+                } else {
+                    occ_h[to] = Some(cid);
+                    h_site[cid] = Some(to);
                 }
-                if done {
-                    break;
-                }
-                for &(aj, k_rec) in &da_rec_adj[s] {
-                    if let Some(ecid) = occ_e[aj] {
-                        acc += k_rec;
-                        if acc >= u2 {
-                            occ_h[s] = None;
-                            occ_e[aj] = None;
-                            h_site[cid] = None;
-                            e_site[ecid] = None;
-                            recombined += 2;
-                            interface_recomb_events += 1;
-                            if ecid == cid {
-                                geminate_recomb_events += 1;
-                            } else {
-                                bimolecular_recomb_events += 1;
-                            }
-                            tof_events.push((t_ns, 0.0, collected, recombined));
-                            done = true;
-                            break;
-                        }
-                    }
-                }
-                if done {
-                    break;
-                }
+                tof_events.push((t_ns, dr[2], collected, recombined));
             }
-        }
-        if done {
-            continue;
-        }
-        // Try electron hop
-        'e_pick: for cid in 0..n_seeded {
-            if let Some(s) = e_site[cid] {
-                for &(to, dr, v_ij, base_dg, k_stat) in &e_adj[s] {
-                    if occ_e[to].is_none() {
-                        let k = if use_dyn_coul {
-                            let u1 = dyn_coul_u(a_net.centers[to], -1.0, false, cid, &h_site, &e_site);
-                            marcus_rate_s_inv(v_ij, lam_e, base_dg + (u1 - e_u0[cid]), cfg.temp_k)
-                        } else {
-                            k_stat
-                        };
-                        acc += k;
-                        if acc >= u2 {
-                            occ_e[s] = None;
-                            e_dz[cid] += dr[2];
-                            total_q_dz_nm -= dr[2];
-                            if e_dz[cid].abs() >= lz_collect {
-                                e_site[cid] = None;
-                                collected += 1;
-                                transit_times_ns.push(t_ns);
-                            } else {
-                                occ_e[to] = Some(cid);
-                                e_site[cid] = Some(to);
-                            }
-                            // Electron charge q = -1 -> Ramo-Shockley contribution -dr[2]
-                            tof_events.push((t_ns, -dr[2], collected, recombined));
-                            break 'e_pick;
-                        }
-                    }
+            BipolarKmcAction::InterfaceRecomb {
+                h_cid,
+                h_site: hs,
+                e_cid,
+                e_site: es,
+                ..
+            } => {
+                occ_h[hs] = None;
+                occ_e[es] = None;
+                h_site[h_cid] = None;
+                e_site[e_cid] = None;
+                recombined += 2;
+                interface_recomb_events += 1;
+                if e_cid == h_cid {
+                    geminate_recomb_events += 1;
+                } else {
+                    bimolecular_recomb_events += 1;
                 }
+                tof_events.push((t_ns, 0.0, collected, recombined));
+            }
+            BipolarKmcAction::ElecHop { cid, from, to, dr, .. } => {
+                occ_e[from] = None;
+                e_dz[cid] += dr[2];
+                total_q_dz_nm -= dr[2];
+                if e_dz[cid].abs() >= lz_collect {
+                    e_site[cid] = None;
+                    collected += 1;
+                    transit_times_ns.push(t_ns);
+                } else {
+                    occ_e[to] = Some(cid);
+                    e_site[cid] = Some(to);
+                }
+                // Electron charge q = -1 -> Ramo-Shockley contribution -dr[2]
+                tof_events.push((t_ns, -dr[2], collected, recombined));
             }
         }
     }

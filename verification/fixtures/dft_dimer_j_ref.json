@@ -1,0 +1,286 @@
+{
+  "schema": "dynamol.dft_dimer_j_ref.v1",
+  "method": "B3LYP/def2-SVP RIJCOSX TightSCF (Energy-Splitting-in-Dimer, ESD)",
+  "software": "ORCA 6.1.1",
+  "dz_angstrom": 3.5,
+  "dimers": {
+    "ethene": {
+      "monomer_xyz_angstrom": [
+        [
+          "C",
+          -0.6695,
+          0.0,
+          0.0
+        ],
+        [
+          "C",
+          0.6695,
+          0.0,
+          0.0
+        ],
+        [
+          "H",
+          -1.2342,
+          0.9288,
+          0.0
+        ],
+        [
+          "H",
+          -1.2342,
+          -0.9288,
+          0.0
+        ],
+        [
+          "H",
+          1.2342,
+          0.9288,
+          0.0
+        ],
+        [
+          "H",
+          1.2342,
+          -0.9288,
+          0.0
+        ]
+      ],
+      "monomer_orbitals": {
+        "homo_ev": -7.3859,
+        "homo_m1_ev": -9.6496,
+        "lumo_ev": 0.2069,
+        "lumo_p1_ev": 2.3408,
+        "j_hole_esd_ev": 1.13185,
+        "j_elec_esd_ev": 1.06695
+      },
+      "slip_scan": [
+        {
+          "homo_ev": -6.8142,
+          "homo_m1_ev": -7.6579,
+          "lumo_ev": -0.1435,
+          "lumo_p1_ev": 0.8186,
+          "j_hole_esd_ev": 0.42185,
+          "j_elec_esd_ev": 0.48105,
+          "dx_angstrom": 0.0,
+          "dx_nm": 0.0
+        },
+        {
+          "homo_ev": -6.8269,
+          "homo_m1_ev": -7.6532,
+          "lumo_ev": -0.1135,
+          "lumo_p1_ev": 0.7791,
+          "j_hole_esd_ev": 0.41315,
+          "j_elec_esd_ev": 0.4463,
+          "dx_angstrom": 0.35,
+          "dx_nm": 0.035
+        },
+        {
+          "homo_ev": -6.862,
+          "homo_m1_ev": -7.6382,
+          "lumo_ev": -0.0289,
+          "lumo_p1_ev": 0.6727,
+          "j_hole_esd_ev": 0.3881,
+          "j_elec_esd_ev": 0.3508,
+          "dx_angstrom": 0.7,
+          "dx_nm": 0.07
+        },
+        {
+          "homo_ev": -6.9178,
+          "homo_m1_ev": -7.6175,
+          "lumo_ev": 0.0897,
+          "lumo_p1_ev": 0.5243,
+          "j_hole_esd_ev": 0.34985,
+          "j_elec_esd_ev": 0.2173,
+          "dx_angstrom": 1.05,
+          "dx_nm": 0.105
+        },
+        {
+          "homo_ev": -6.9838,
+          "homo_m1_ev": -7.589,
+          "lumo_ev": 0.2225,
+          "lumo_p1_ev": 0.3699,
+          "j_hole_esd_ev": 0.3026,
+          "j_elec_esd_ev": 0.0737,
+          "dx_angstrom": 1.4,
+          "dx_nm": 0.14
+        },
+        {
+          "homo_ev": -7.0543,
+          "homo_m1_ev": -7.5563,
+          "lumo_ev": 0.2345,
+          "lumo_p1_ev": 0.3431,
+          "j_hole_esd_ev": 0.251,
+          "j_elec_esd_ev": 0.0543,
+          "dx_angstrom": 1.75,
+          "dx_nm": 0.175
+        },
+        {
+          "homo_ev": -7.1232,
+          "homo_m1_ev": -7.5222,
+          "lumo_ev": 0.1326,
+          "lumo_p1_ev": 0.4289,
+          "j_hole_esd_ev": 0.1995,
+          "j_elec_esd_ev": 0.14815,
+          "dx_angstrom": 2.1,
+          "dx_nm": 0.21
+        },
+        {
+          "homo_ev": -7.1858,
+          "homo_m1_ev": -7.4898,
+          "lumo_ev": 0.0677,
+          "lumo_p1_ev": 0.4684,
+          "j_hole_esd_ev": 0.152,
+          "j_elec_esd_ev": 0.20035,
+          "dx_angstrom": 2.45,
+          "dx_nm": 0.245
+        }
+      ]
+    },
+    "thiophene": {
+      "monomer_xyz_angstrom": [
+        [
+          "S",
+          0.0,
+          1.19,
+          0.0
+        ],
+        [
+          "C",
+          -1.24,
+          0.0,
+          0.0
+        ],
+        [
+          "C",
+          -0.712,
+          -1.268,
+          0.0
+        ],
+        [
+          "C",
+          0.712,
+          -1.268,
+          0.0
+        ],
+        [
+          "C",
+          1.24,
+          0.0,
+          0.0
+        ],
+        [
+          "H",
+          -2.275,
+          0.3,
+          0.0
+        ],
+        [
+          "H",
+          -1.32,
+          -2.16,
+          0.0
+        ],
+        [
+          "H",
+          1.32,
+          -2.16,
+          0.0
+        ],
+        [
+          "H",
+          2.275,
+          0.3,
+          0.0
+        ]
+      ],
+      "monomer_orbitals": {
+        "homo_ev": -6.4539,
+        "homo_m1_ev": -6.8217,
+        "lumo_ev": -0.3249,
+        "lumo_p1_ev": 1.5697,
+        "j_hole_esd_ev": 0.1839,
+        "j_elec_esd_ev": 0.9473
+      },
+      "slip_scan": [
+        {
+          "homo_ev": -5.9055,
+          "homo_m1_ev": -6.172,
+          "lumo_ev": -0.5762,
+          "lumo_p1_ev": 0.2487,
+          "j_hole_esd_ev": 0.13325,
+          "j_elec_esd_ev": 0.41245,
+          "dx_angstrom": 0.0,
+          "dx_nm": 0.0
+        },
+        {
+          "homo_ev": -5.9411,
+          "homo_m1_ev": -6.1953,
+          "lumo_ev": -0.5504,
+          "lumo_p1_ev": 0.2118,
+          "j_hole_esd_ev": 0.1271,
+          "j_elec_esd_ev": 0.3811,
+          "dx_angstrom": 0.4,
+          "dx_nm": 0.04
+        },
+        {
+          "homo_ev": -6.0372,
+          "homo_m1_ev": -6.2597,
+          "lumo_ev": -0.4845,
+          "lumo_p1_ev": 0.1157,
+          "j_hole_esd_ev": 0.11125,
+          "j_elec_esd_ev": 0.3001,
+          "dx_angstrom": 0.8,
+          "dx_nm": 0.08
+        },
+        {
+          "homo_ev": -6.1676,
+          "homo_m1_ev": -6.3499,
+          "lumo_ev": -0.4058,
+          "lumo_p1_ev": -0.0043,
+          "j_hole_esd_ev": 0.09115,
+          "j_elec_esd_ev": 0.20075,
+          "dx_angstrom": 1.2,
+          "dx_nm": 0.12
+        },
+        {
+          "homo_ev": -6.3017,
+          "homo_m1_ev": -6.3461,
+          "lumo_ev": -0.3411,
+          "lumo_p1_ev": -0.111,
+          "j_hole_esd_ev": 0.0222,
+          "j_elec_esd_ev": 0.11505,
+          "dx_angstrom": 1.6,
+          "dx_nm": 0.16
+        },
+        {
+          "homo_ev": -6.2619,
+          "homo_m1_ev": -6.415,
+          "lumo_ev": -0.3057,
+          "lumo_p1_ev": -0.1825,
+          "j_hole_esd_ev": 0.07655,
+          "j_elec_esd_ev": 0.0616,
+          "dx_angstrom": 2.0,
+          "dx_nm": 0.2
+        },
+        {
+          "homo_ev": -6.2151,
+          "homo_m1_ev": -6.4945,
+          "lumo_ev": -0.3018,
+          "lumo_p1_ev": -0.2175,
+          "j_hole_esd_ev": 0.1397,
+          "j_elec_esd_ev": 0.04215,
+          "dx_angstrom": 2.4,
+          "dx_nm": 0.24
+        },
+        {
+          "homo_ev": -6.2083,
+          "homo_m1_ev": -6.5386,
+          "lumo_ev": -0.3203,
+          "lumo_p1_ev": -0.2273,
+          "j_hole_esd_ev": 0.16515,
+          "j_elec_esd_ev": 0.0465,
+          "dx_angstrom": 2.8,
+          "dx_nm": 0.28
+        }
+      ]
+    }
+  }
+}

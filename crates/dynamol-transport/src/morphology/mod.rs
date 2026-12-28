@@ -100,6 +100,8 @@ pub struct MorphologyConfig {
     pub electrode_images: bool,
     /// Non-Langevin interfacial bimolecular recombination prefactor `zeta` (default `0.05`).
     pub langevin_zeta: f64,
+    /// Interfacial charge-transfer recombination attempt frequency `k_rec_0` (`s^-1`, default `2.0e10`).
+    pub bipolar_k_rec0: f64,
     /// Enable mode-specific quantum Holstein-Peierls polaron band narrowing (`hbar*omega > 2*kB*T`) in KPM-TLT.
     pub mode_specific_tlt: bool,
     pub seed: u64,
@@ -144,6 +146,7 @@ impl Default for MorphologyConfig {
             coupling_model: CouplingModel::FmoSlaterKoster,
             electrode_images: true,
             langevin_zeta: 0.05,
+            bipolar_k_rec0: 2.0e10,
             mode_specific_tlt: true,
             seed: 42,
         }

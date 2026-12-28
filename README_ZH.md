@@ -58,7 +58,8 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 | 自由能求解器（`dynamol wham` & `dynamol mbar`） | **`gmx_d wham`** 与 **`gmx_d bar`** | WHAM `RMSE = 0.0054 kJ/mol`；BAR 误差 **`7.45e-7 kJ/mol`** |
 | 运动体系 PME-ML/MM NVE 守恒与 $\Delta t^2$ 二阶收敛阶 | 辛积分步长减半测试（`dt`, `dt/2`, `dt/4`） | 收敛比 **`5.82× / 4.51×`**；CUDA `f64` 动量漂移 **`4.44e-14`** |
 | 10 万原子 LJ 与 83,930 原子 `PM6:NFA-A:NFA-B` GPU 吞吐（RTX 5060 Ti） | GROMACS 2026.3 CUDA (`sm_120`) | 100k LJ **`241 ns/day`**（领先 18–21.5%）；OPV 4 fs HMR **`145.70 ns/day`** |
-| `v1.18.0` OPV 共轭核心端到端实测（[`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)） | RTX 5060 Ti `sm_120`（无侧链核心、`1.0 ps` 加速挥发） | `rel_du = 2.00e-15`；挥发 `165.42 ns/day`（跳过 `77.5%` D2H）；`max \|Δq\| = 6.66e-16 e`；FMO `μ_h/μ_e = 0.1523`（经验基线 `0.0278`） |
+| `v1.18.0` OPV 共轭核心端到端实测（[`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)） | RTX 5060 Ti `sm_120`（无侧链核心、`1.0 ps` 加速挥发） | `rel_du = 2.00e-15`；挥发 `165.42 ns/day`（跳过 `77.5%` D2H）；`Parry2dLut` Stage 4 **`4.89 s`**（提速 **`28×`**） |
+| `v1.19.0` FMO 对标 DFT 与体相液体 L3（[`verify_fmo_vs_dft.py`](verification/verify_fmo_vs_dft.py)、[`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)） | **ORCA 6.1.1 B3LYP/def2-SVP** 与 **GROMACS 2026.3 CUDA** | 乙烯/噻吩 FMO **`R = 0.9999 / 0.9977`**（噻吩 `1.60 Å` 节面零点零偏差）；TIP3P **`0.18%`** 与 `CHCl3` **`1.26%`** NPT 密度对齐 |
 
 ---
 

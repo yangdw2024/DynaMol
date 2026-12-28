@@ -98,8 +98,8 @@ fn huckel_atom_params(z: u8, degree: usize) -> (f64, usize) {
                 (2.00, 2) // furan / ether O
             }
         }
-        16 => (0.45, 2), // thiophene S
-        34 => (0.35, 2), // selenophene Se
+        16 => (1.15, 2), // thiophene S (2-pi-e donor; Streitwieser h_S > 1.0 preserves true a2 HOMO ordering)
+        34 => (1.05, 2), // selenophene Se (2-pi-e donor)
         9 => (1.80, 2),  // aromatic C-F substituent
         17 => (1.20, 2), // aromatic C-Cl substituent
         _ => (0.0, 1),
@@ -359,10 +359,51 @@ pub fn build_fmo_molecule(
         }
     }
 
-    // Filter candidate sp2/aromatic backbone sites (heavy-atom degree 1..=3 and bond lengths <= 0.188 nm;
-    // exclude obvious sp3 quaternary carbons with heavy degree >= 4).
+    // Count explicitly bonded hydrogens (`mass < 2.5 amu`, `0.075 < r <= 0.132 nm`) on each heavy atom
+    // so full-atom aliphatic alkyl side chains (`-CH3`, `-CH2-`, branched `sp3` `-CH-`) are excluded from
+    // the conjugated pi-system while preserving united-atom / hydrogen-free conjugated-core fragments.
+    let mut h_pos: Vec<[f64; 3]> = Vec::new();
+    for off in 0..sp.len {
+        let m = sp.masses.get(off).copied().unwrap_or(12.011);
+        if m < 2.5 {
+            let p = positions[sp.start + off];
+            let d = mic_cell(cell, [p[0] - com_wrapped[0], p[1] - com_wrapped[1], p[2] - com_wrapped[2]]);
+            h_pos.push([com_wrapped[0] + d[0], com_wrapped[1] + d[1], com_wrapped[2] + d[2]]);
+        }
+    }
+    let mut h_deg = vec![0usize; nh];
+    if !h_pos.is_empty() {
+        for a in 0..nh {
+            let pa = heavy_pos[a];
+            for &ph in &h_pos {
+                let dx = ph[0] - pa[0];
+                let dy = ph[1] - pa[1];
+                let dz = ph[2] - pa[2];
+                let r2 = dx * dx + dy * dy + dz * dz;
+                if r2 > 0.075 * 0.075 && r2 <= 0.132 * 0.132 {
+                    h_deg[a] += 1;
+                }
+            }
+        }
+    }
+
+    // Filter candidate sp2/aromatic backbone sites:
+    // - exclude obvious sp3 quaternary carbons (`heavy_deg >= 4`)
+    // - when explicit hydrogens are present, exclude sp3 saturated carbons (`total_deg >= 4` or `C` with `>= 2 H`)
     let is_cand: Vec<bool> = (0..nh)
-        .map(|a| !cov_adj[a].is_empty() && cov_adj[a].len() <= 3)
+        .map(|a| {
+            let hd = cov_adj[a].len();
+            if hd == 0 || hd > 3 {
+                return false;
+            }
+            if !h_pos.is_empty() {
+                let tot_deg = hd + h_deg[a];
+                if matches!(heavy_z[a], 6..=8) && tot_deg >= 4 {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
 
     // Extract largest connected conjugated component (capped cleanly at 96 conjugated core atoms for fast O(N^3) QL).
@@ -621,5 +662,56 @@ mod tests {
             min_abs_j = min_abs_j.min(eval_at_slip(dx).abs());
         }
         assert!(min_abs_j < 0.003, "nodal zero crossing expected, min |J| = {min_abs_j}");
+    }
+
+    #[test]
+    fn fmo_excludes_explicit_aliphatic_alkyl_side_chains_from_pi_backbone() {
+        // Ethene pi-core (C0=C1) with an attached explicit ethyl side chain (-CH2-CH3 + 5 H atoms).
+        // Only the 2 sp2 carbons (C0, C1) must enter the Hückel pi-Hamiltonian.
+        let cell = Cell {
+            diagonal: [5.0, 5.0, 5.0],
+            tilt: [0.0; 3],
+        };
+        // 1-butene (`CH2=CH-CH2-CH3`): terminal `=CH2` (sp2, 2H, tot_deg=3) and `=CH-` (sp2, 1H, tot_deg=3)
+        // MUST stay in the pi-backbone, while aliphatic `-CH2-` (tot_deg=4) and `-CH3` (tot_deg=4) MUST be excluded.
+        let pos = vec![
+            [2.00, 2.00, 2.00],  // 0: C0 (=CH-, sp2: C1 + C2 + 1H = 3)
+            [2.134, 2.00, 2.00], // 1: C1 (=CH2, sp2: C0 + 2H = 3)
+            [1.92, 2.13, 2.00],  // 2: C2 (-CH2-, sp3: C0 + C3 + 2H = 4)
+            [1.92, 2.28, 2.00],  // 3: C3 (-CH3, sp3: C2 + 3H = 4)
+            [2.00, 1.90, 2.00],  // 4: H on C0
+            [2.20, 2.08, 2.00],  // 5: H1 on C1
+            [2.20, 1.92, 2.00],  // 6: H2 on C1
+            [1.83, 2.13, 2.06],  // 7: H1 on C2
+            [1.83, 2.13, 1.94],  // 8: H2 on C2
+            [1.92, 2.34, 2.08],  // 9: H1 on C3
+            [1.92, 2.34, 1.92],  // 10: H2 on C3
+            [2.01, 2.32, 2.00],  // 11: H3 on C3
+        ];
+        let sp = MolSpan {
+            template: "ALKYL_PI".into(),
+            start: 0,
+            len: pos.len(),
+            masses: vec![
+                12.011, 12.011, 12.011, 12.011,
+                1.008, 1.008, 1.008, 1.008, 1.008, 1.008, 1.008, 1.008,
+            ],
+            total_mass: 56.108,
+            heavy_offsets: vec![0, 1, 2, 3],
+        };
+        let mol = build_fmo_molecule(
+            &pos,
+            &sp,
+            cell,
+            [0.0, 0.0, 1.0],
+            [2.0, 2.1, 2.0],
+            FrontierOrbitalKind::Lumo,
+        );
+        assert_eq!(
+            mol.atom_pos.len(),
+            2,
+            "aliphatic -CH2-CH3 carbons must be excluded from conjugated pi-backbone, got {} atoms",
+            mol.atom_pos.len()
+        );
     }
 }

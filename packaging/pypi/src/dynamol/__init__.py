@@ -23,7 +23,7 @@ from dynamol.sdk import (
     ExternalForceSpec,
 )
 
-__version__ = "1.18.1"
+__version__ = "1.19.0"
 __all__ = [
     "AseCalculatorAdapter",
     "DynaMolEngine",
