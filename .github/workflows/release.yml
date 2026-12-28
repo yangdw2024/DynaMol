@@ -52,12 +52,12 @@ jobs:
             bin: dynamol
             cross: "false"
             cuda: "true"
-          - os: macos-15-intel
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset: dynamol-macos-arm64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
-            cross: "true"
+            cross: "false"
             cuda: "false"
           - os: macos-15-intel
             target: x86_64-apple-darwin
