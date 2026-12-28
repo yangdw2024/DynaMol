@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DynaMol · Rust + CUDA Molecular Dynamics Engine (v1.20.0)</title>
+  <title>DynaMol · Rust + CUDA Molecular Dynamics Engine (v1.21.0)</title>
   <meta name="description" content="Clean-room Rust + CUDA classical molecular dynamics engine for OPV thin-film evaporation, REMD/REST2/HREX -> MBAR free energy, hybrid PME-ML/MM, and KPM-TLT device transport." />
   <style>
     :root {
@@ -79,7 +79,7 @@
       margin: 0 auto 16px; max-width: 820px;
       font-size: clamp(34px, 5vw, 54px); line-height: 1.08; letter-spacing: -0.035em; font-weight: 800;
     }
-    .hero-sub { margin: 0 auto 28px; max-width: 720px; font-size: 17px; color: var(--ink-muted); }
+    .hero-sub { margin: 0 auto 28px; max-width: 740px; font-size: 17px; color: var(--ink-muted); }
     .cta-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 40px; }
     .btn-primary {
       display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px;
@@ -88,7 +88,7 @@
     }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-secondary {
-      display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px;
+      display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px;
       border-radius: 11px; background: var(--surface); border: 1px solid var(--border-strong);
       font-size: 15px; font-weight: 600;
     }
@@ -193,9 +193,11 @@
         <span class="badge" id="nav-ver"></span>
       </a>
       <nav class="nav-links">
+        <a href="./demo.html" data-i18n="nav_demo" style="color:var(--primary);font-weight:700;">Live OPV Sandbox ▶</a>
         <a href="#installer" data-i18n="nav_install">Install</a>
         <a href="#capabilities" data-i18n="nav_caps">Capabilities</a>
         <a href="#architecture" data-i18n="nav_arch">Workflow</a>
+        <a href="./manual.html" data-i18n="nav_manual">Manual</a>
         <a href="https://yangdw2024.github.io/agy-marketplace/" data-i18n="nav_hub">All 28 Sites ↗</a>
       </nav>
       <div class="nav-actions">
@@ -215,10 +217,11 @@
         <h1 id="hero-title"></h1>
         <p class="hero-sub" id="hero-sub"></p>
         <div class="cta-row">
-          <a class="btn-primary" href="#installer" data-i18n="cta_install">Quick Install ↓</a>
-          <a class="btn-secondary" href="https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb" target="_blank" rel="noopener">Open in Colab (Free T4 GPU)</a>
+          <a class="btn-primary" href="./demo.html" data-i18n="cta_demo">▶ Live OPV Sandbox &amp; Command Builder</a>
+          <a class="btn-secondary" href="./manual.html" data-i18n="cta_manual">中文使用手册</a>
+          <a class="btn-secondary" href="#installer" data-i18n="cta_install">Quick Install ↓</a>
+          <a class="btn-secondary" href="https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb" target="_blank" rel="noopener" data-i18n="cta_colab">Open in Colab (Free T4 GPU)</a>
           <a class="btn-secondary" id="cta-repo" target="_blank" rel="noopener" data-i18n="cta_repo">Source on GitHub ↗</a>
-          <a class="btn-secondary" href="https://yangdw2024.github.io/agy-marketplace/" data-i18n="cta_hub">Ecosystem Hub</a>
         </div>
 
         <div class="terminal-wrap" id="installer">
@@ -230,7 +233,7 @@
             <div class="term-tabs">
               <button class="term-tab active" data-tab="win" type="button">Windows PowerShell</button>
               <button class="term-tab" data-tab="unix" type="button">macOS / Linux</button>
-              <button class="term-tab" data-tab="verify" type="button">Verify / Test</button>
+              <button class="term-tab" data-tab="verify" type="button">Zero-File Quickstart</button>
             </div>
           </div>
           <div class="term-modules" id="term-modules"></div>
@@ -250,7 +253,7 @@
     <section id="capabilities">
       <div class="container">
         <h2 data-i18n="caps_h2">Core Capabilities</h2>
-        <p class="sec-p" data-i18n="caps_p">Verified architecture, deterministic execution, and reproducible engineering standards.</p>
+        <p class="sec-p" data-i18n="caps_p">Verified architecture, zero-threshold onboarding, and reproducible scientific standards.</p>
         <div class="grid-2" id="caps-grid"></div>
       </div>
     </section>
@@ -273,21 +276,21 @@
   </footer>
 
   <script>
-    const DATA = {"name": "DynaMol", "ver": "v1.20.0", "lic": "MIT", "cat": "Rust + CUDA MD Engine", "en_sub": "Clean-room Rust + CUDA molecular dynamics engine for OPV thin-film evaporation, REMD/REST2/HREX -> MBAR free energy, bidirectional PME-ML/MM (ONNX C-ABI & PyTorch), and KPM-TLT / bipolar ToF kMC device physics — verified against GROMACS 2026.3.", "zh_sub": "洁净室 Rust + CUDA 分子动力学引擎：面向 OPV 薄膜原位溶剂蒸发、REMD/REST2/HREX -> MBAR 自由能、双向 PME-ML/MM（ONNX C-ABI & PyTorch）与 KPM-TLT / 双极性 ToF kMC 器件物理，逐项对齐 GROMACS 2026.3 基准。", "modules": [{"id": "portable", "label": "GitHub Releases Portable (Win / Linux CUDA 12 & CPU / macOS)", "checked": true, "win": "Invoke-WebRequest https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol-windows-x86_64-cuda.zip -OutFile dynamol.zip; Expand-Archive dynamol.zip -DestinationPath dynamol; .\\dynamol\\dynamol.exe --version", "unix": "curl -fsSL https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol-linux-x86_64-cuda.tar.gz | tar -xz && ./dynamol --version", "verify": "dynamol point cpu examples/dimer.lj"}, {"id": "npx", "label": "npx @yangdw2024/dynamol (Auto-GPU SHA256 CLI)", "checked": false, "win": "npx @yangdw2024/dynamol --help", "unix": "npx @yangdw2024/dynamol --help", "verify": "npx @yangdw2024/dynamol --version"}, {"id": "pip", "label": "pip install dynamol (Auto-GPU CLI + Python ML/MM SDK)", "checked": false, "win": "pip install -U dynamol && dynamol --download-only", "unix": "pipx install dynamol && dynamol --download-only", "verify": "dynamol --version"}, {"id": "cuda", "label": "CUDA GPU Engine (Auto sm_80..sm_120 Source Build)", "checked": false, "win": "git clone https://github.com/yangdw2024/DynaMol.git; cd DynaMol; cargo build --release -p dynamol-cli --features cuda --locked", "unix": "git clone https://github.com/yangdw2024/DynaMol.git && cd DynaMol && cargo build --release -p dynamol-cli --features cuda --locked", "verify": "cargo test --release --workspace --all-features --locked"}], "caps": [["GPU-Resident CUDA Graph & 4 fs HMR", "241 ns/day on 100k LJ (+18-21.5% vs GROMACS 2026.3) & 145.7 ns/day on 84k OPV blends"], ["In-Situ OPV Solvent Evaporation", "Yeh-Berkowitz 3dc, 9-3 Z-walls, and transactional whole-molecule evaporation with zero topology drift"], ["REMD / REST2 / HREX / REUS -> MBAR & WHAM", "Polystate CUDA Graph slots, bit-exact checkpoint resume, 1D/2D WT-MetaD, and 7.45e-7 kJ/mol BAR parity"], ["Bidirectional PME-ML/MM & KPM-TLT OPV Loop", "Zero-dep ONNX C-ABI + PyTorch/ONIOM/ASE bridges, Thole P+/P-, KPM-TLT mobility, and Onsager-Braun IQE"]], "pipeline": [".gro / .top / .mdp Input", "f64 Dual-Oracle & CUDA Graph MD", "REMD / MBAR & PME-ML/MM", "Streaming Analyze & OPV KPM-TLT"], "media": [{"label": "docs/images/v1_20_0_fullatom_opv_benchmark.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_20_0_fullatom_opv_benchmark.png"}, {"label": "docs/images/v1_16_0_pme_guard_polystate_opv.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_16_0_pme_guard_polystate_opv.png"}, {"label": "docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png"}, {"label": "docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png"}], "topics": ["computational-chemistry", "cuda", "free-energy", "gromacs", "machine-learning-potentials", "molecular-dynamics", "organic-photovoltaics", "rust"], "doi": "", "repoUrl": "https://github.com/yangdw2024/DynaMol"};
+    const DATA = {"name": "DynaMol", "ver": "v1.21.0", "lic": "MIT", "cat": "Rust + CUDA MD Engine", "en_sub": "Clean-room Rust + CUDA molecular dynamics engine for OPV thin-film evaporation, REMD/REST2/HREX -> MBAR free energy, bidirectional PME-ML/MM (ONNX C-ABI & PyTorch), and KPM-TLT / bipolar ToF kMC device physics — verified against GROMACS 2026.3.", "zh_sub": "洁净室 Rust + CUDA 分子动力学引擎：面向 OPV 薄膜原位溶剂蒸发、REMD/REST2/HREX -> MBAR 自由能、双向 PME-ML/MM（ONNX C-ABI & PyTorch）与 KPM-TLT / 双极性 ToF kMC 器件物理，内置 doctor/demo/init 零文件一键上手。", "modules": [{"id": "portable", "label": "GitHub Releases Portable (Win / Linux CUDA 12 & CPU / macOS)", "checked": true, "win": "Invoke-WebRequest https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol-windows-x86_64-cuda.zip -OutFile dynamol.zip; Expand-Archive dynamol.zip -DestinationPath dynamol; .\\dynamol\\dynamol.exe doctor\n# Or double-click DynaMol_QuickStart.bat inside the extracted folder!", "unix": "curl -fsSL https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol-linux-x86_64-cuda.tar.gz | tar -xz && ./dynamol doctor", "verify": "dynamol doctor\ndynamol demo\ndynamol init my_first_md"}, {"id": "npx", "label": "npx @yangdw2024/dynamol (Auto-GPU SHA256 CLI)", "checked": false, "win": "npx @yangdw2024/dynamol doctor\nnpx @yangdw2024/dynamol demo", "unix": "npx @yangdw2024/dynamol doctor\nnpx @yangdw2024/dynamol demo", "verify": "npx @yangdw2024/dynamol doctor && npx @yangdw2024/dynamol demo"}, {"id": "pip", "label": "pip install dynamol (Auto-GPU CLI + Python OPV/ML-MM SDK)", "checked": false, "win": "pip install -U dynamol && dynamol doctor && dynamol demo", "unix": "pipx install dynamol && dynamol doctor && dynamol demo", "verify": "dynamol doctor && dynamol demo"}, {"id": "brew", "label": "Homebrew (macOS / Linux)", "checked": false, "win": "# Homebrew is available on macOS and Linux (WSL2)", "unix": "brew install --formula https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol.rb && dynamol doctor", "verify": "dynamol doctor"}, {"id": "cuda", "label": "CUDA GPU Source Build (Auto sm_80..sm_120)", "checked": false, "win": "git clone https://github.com/yangdw2024/DynaMol.git; cd DynaMol; cargo build --release -p dynamol-cli --features cuda --locked", "unix": "git clone https://github.com/yangdw2024/DynaMol.git && cd DynaMol && cargo build --release -p dynamol-cli --features cuda --locked", "verify": "cargo test --release --workspace --all-features --locked"}], "caps": [["Zero-Threshold Onboarding (doctor / demo / init)", "Works in any empty directory: `dynamol doctor` diagnoses CPU/CUDA, `dynamol demo` runs MD + CSV analytics in 5 s, and `dynamol init` scaffolds editable GROMACS templates."], ["GPU-Resident CUDA Graph & In-Situ Evaporation", "241 ns/day on 100k LJ (+18-21.5% vs GROMACS 2026.3), Yeh-Berkowitz 3dc, 9-3 Z-walls, and transactional whole-molecule `--evap-z` evaporation with zero topology drift."], ["REMD / REST2 / HREX / REUS -> MBAR & WHAM", "Polystate CUDA Graph slots, bit-exact checkpoint resume, 1D/2D WT-MetaD, and 7.45e-7 kJ/mol BAR parity against double-precision gmx_d."], ["Bidirectional PME-ML/MM & KPM-TLT OPV Loop", "Zero-dep ONNX C-ABI + PyTorch/ONIOM/ASE bridges, FMO Slater-Koster nodal phase, Parry2dLut electrode kMC (28x faster), and mode-specific quantum KPM-TLT mobility."]], "pipeline": ["dynamol init / .gro + .top", "f64 Dual-Oracle & CUDA Graph MD", "In-Situ Evap / REMD / PME-ML/MM", "CSV Analyze & OPV KPM-TLT"], "media": [{"label": "docs/images/v1_20_0_fullatom_opv_benchmark.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_20_0_fullatom_opv_benchmark.png"}, {"label": "docs/images/v1_16_0_pme_guard_polystate_opv.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_16_0_pme_guard_polystate_opv.png"}, {"label": "docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png"}, {"label": "docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png", "url": "https://raw.githubusercontent.com/yangdw2024/DynaMol/main/docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png"}], "topics": ["computational-chemistry", "cuda", "free-energy", "gromacs", "machine-learning-potentials", "molecular-dynamics", "organic-photovoltaics", "rust"], "doi": "", "repoUrl": "https://github.com/yangdw2024/DynaMol"};
     const I18N = {
       en: {
-        nav_install: "Install", nav_caps: "Capabilities", nav_arch: "Workflow", nav_hub: "All 28 Sites ↗",
-        cta_install: "Quick Install ↓", cta_repo: "Source on GitHub ↗", cta_hub: "Ecosystem Hub",
+        nav_demo: "Live OPV Sandbox ▶", nav_install: "Install", nav_caps: "Capabilities", nav_arch: "Workflow", nav_manual: "Manual", nav_hub: "All 28 Sites ↗",
+        cta_demo: "▶ Live OPV Sandbox & Command Builder", cta_manual: "Manual (中文)", cta_install: "Quick Install ↓", cta_colab: "Open in Colab (Free T4 GPU)", cta_repo: "Source on GitHub ↗",
         selected_lbl: "Selected:", caps_h2: "Core Capabilities",
-        caps_p: "Verified architecture, deterministic execution, and reproducible engineering standards.",
+        caps_p: "Verified architecture, zero-threshold onboarding, and reproducible engineering standards.",
         arch_h2: "Pipeline & Visuals", arch_p: "End-to-end execution flow and repository assets.",
         footer_hub: "← Back to 28-Project Ecosystem Hub"
       },
       zh: {
-        nav_install: "安装终端", nav_caps: "核心能力", nav_arch: "工作流与演示", nav_hub: "28 个项目总站 ↗",
-        cta_install: "一键配置安装 ↓", cta_repo: "GitHub 源码 ↗", cta_hub: "返回生态总站",
+        nav_demo: "在线交互沙盒 ▶", nav_install: "安装终端", nav_caps: "核心能力", nav_arch: "工作流与演示", nav_manual: "中文说明书", nav_hub: "28 个项目总站 ↗",
+        cta_demo: "▶ 在线薄膜蒸发沙盒与命令生成器（免安装）", cta_manual: "中文详细说明书", cta_install: "一键配置安装 ↓", cta_colab: "Google Colab 免费 T4 体验", cta_repo: "GitHub 源码 ↗",
         selected_lbl: "已选模块:", caps_h2: "核心特性与工程边界",
-        caps_p: "严格遵循可复现验证、零硬编码与安全隔离标准的开源实现。",
+        caps_p: "零门槛上手（doctor / demo / init）、严格对齐 GROMACS 2026.3 双精度基准与洁净室开源实现。",
         arch_h2: "架构流水线与实机演示", arch_p: "端到端运行链路与仓库真实演示素材。",
         footer_hub: "← 返回 28 个自建项目官网总览"
       }

@@ -14,14 +14,16 @@
 [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/DynaMol/)
 [![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux_%7C_CUDA-475569?style=flat-square)](https://github.com/yangdw2024/DynaMol/releases)
 
-English | [简体中文](README_ZH.md) | [Practical Tutorial (中文实战教程)](docs/TUTORIAL.md) | [Scientific Validation Report](docs/VALIDATION.md)
+English | [简体中文](README_ZH.md) | [**Live OPV Sandbox & Command Builder (No Install)**](https://yangdw2024.github.io/DynaMol/demo.html) | [**User Manual (中文详细说明书)**](https://yangdw2024.github.io/DynaMol/manual.html) | [Step-by-Step Tutorial](docs/TUTORIAL.md) | [Scientific Validation](docs/VALIDATION.md)
 
 </div>
 
 ---
 
-**DynaMol** is an MIT-licensed, clean-room molecular dynamics (MD) engine written from first principles in **Rust + CUDA**. Built to ingest native GROMACS topologies (`.gro` / `.top` / `.itp` / `.mdp` / `.xtc`) directly without Python glue, DynaMol pairs a strict double-precision (`f64`) dual-reference CPU core (`dynamol-cpu` + independent $O(N^2)$ `dynamol-oracle`) with a **GPU-resident CUDA Graph engine** (`dynamol-cuda`) featuring live non-equilibrium solvent evaporation, replica-exchange free energy (`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`), bidirectional PME-coupled **ML/MM**, and closed-loop **organic photovoltaic (OPV)** morphology-to-device transport (`KPM-TLT` + 3D bipolar ToF kMC).
+**DynaMol** is an MIT-licensed, clean-room molecular dynamics (MD) engine written from first principles in **Rust + CUDA**. Built to ingest native GROMACS topologies (`.gro` / `.top` / `.itp` / `.mdp` / `.ndx` / `.xtc`) directly without `.tpr` compilation or Python glue, DynaMol pairs a strict double-precision (`f64`) dual-reference CPU core (`dynamol-cpu` + independent $O(N^2)$ `dynamol-oracle`) with a **GPU-resident CUDA Graph engine** (`dynamol-cuda`) featuring live non-equilibrium solvent evaporation (`--evap-z`), replica-exchange free energy (`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`), bidirectional PME-coupled **ML/MM**, and closed-loop **organic photovoltaic (OPV)** morphology-to-device transport (`FMO Slater–Koster` + `KPM-TLT` + 3D bipolar ToF kMC).
 
+> **Zero-Threshold First Run (Works in Any Empty Folder)**: After installing via `pip`, `npx`, Homebrew, or extracting a Release bundle (double-click **`DynaMol_QuickStart.bat`** on Windows), run **`dynamol doctor`** (CPU/CUDA diagnostics & built-in `f64` force-field self-test) → **`dynamol demo`** (5-second zero-file MD + CSV analytics run) → **`dynamol init my_md`** (scaffolds editable `.gro` / `.top` / `.mdp` starter files). Every subcommand supports `--help` (`dynamol run --help`, `dynamol analyze --help`, `dynamol transport --help`).
+>
 > **Scientific Disambiguation**: **DynaMol** (`yangdw2024/DynaMol`) is a clean-room Rust + CUDA molecular dynamics and organic photovoltaic transport engine, unrelated to legacy C++ chemoinformatics descriptor libraries or music artists of the same name. See [`paper/paper.md`](paper/paper.md) for our methodological manuscript.
 
 ## Visual Showcase
@@ -36,11 +38,113 @@ English | [简体中文](README_ZH.md) | [Practical Tutorial (中文实战教程
 
 ---
 
+## 30-Second Quick Start
+
+### Option 1: GitHub Releases Portable Bundle (No Rust / Python / Node.js / CUDA Toolkit Required)
+
+Download the prebuilt archive for your OS from [GitHub Releases (Latest)](https://github.com/yangdw2024/DynaMol/releases/latest) and extract:
+
+| Platform | Archive | Quick Launch |
+| :--- | :--- | :--- |
+| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | Double-click **`DynaMol_QuickStart.bat`** or run `.\dynamol.exe doctor` *(bundled `cudart`/`cufft` DLLs)* |
+| **Windows (x64 · Multi-Core CPU)** | `dynamol-windows-x86_64-cpu.zip` | Double-click **`DynaMol_QuickStart.bat`** or run `.\dynamol.exe doctor` |
+| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./start_dynamol.sh` or `./dynamol doctor` *(self-contained `$ORIGIN/lib` CUDA libs)* |
+| **Linux (x64 · Multi-Core CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./start_dynamol.sh` or `./dynamol doctor` |
+| **macOS (Apple Silicon / Intel)** | `dynamol-macos-<arm64\|x86_64>-cpu.tar.gz` | `./start_dynamol.sh` or `./dynamol doctor` |
+
+Every release includes `SHA256SUMS.txt`, offline documentation (`docs/manual.html`, `docs/TUTORIAL.md`), and self-contained `examples/`.
+
+### Option 2: PyPI (Auto-GPU CLI Launcher + 5-Line Python OPV & ML/MM SDK)
+
+```bash
+pip install -U dynamol
+# On PEP 668 externally-managed environments (Debian 12 / Ubuntu 24.04 / Homebrew macOS):
+# pipx install dynamol   or   uv tool install dynamol
+
+dynamol doctor
+dynamol demo
+```
+
+```python
+from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
+
+sim = Simulation("examples/opv_pm6_y6_fullatom/wet_film.gro", "examples/opv_pm6_y6_fullatom/system.top", device="auto", fast=True)
+stages = sim.evaporate(EvaporationProtocol(evap_z_nm=5.6, evap_template="CF", evap_steps=1500, anneal_steps=600))
+report = OPVTransportPipeline(stages["evap"].top_out, ndx="examples/opv_pm6_y6_fullatom/index.ndx", donor_group="Donor", acceptor_group="Acceptor").run(stages["anneal"].traj_out)
+print(report.summary())
+```
+
+### Option 3: npm / `npx` (Zero-Setup Auto-GPU & SHA-256 Verified CLI)
+
+```bash
+npx @yangdw2024/dynamol doctor
+npx @yangdw2024/dynamol demo
+```
+
+`npx` and `pip` launchers automatically probe for NVIDIA GPUs (`DYNAMOL_VARIANT=auto|cuda|cpu` or `DYNAMOL_ACCEL`), verify `SHA-256` against `SHA256SUMS.txt`, and fall back cleanly to the multi-core CPU binary when host GPU drivers are absent.
+
+### Option 4: Homebrew & Zero-Install Browser Experiences
+
+```bash
+brew install --formula https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol.rb
+dynamol doctor
+```
+
+Or try in your browser without installing anything:
+- **[Live OPV Thin-Film Sandbox & Command Builder (`demo.html`)](https://yangdw2024.github.io/DynaMol/demo.html)**
+- **[Google Colab Free NVIDIA T4 GPU Notebook](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)**
+
+### Option 5: Build from Source (Custom Cluster Architectures or Development)
+
+```bash
+# CPU-only release build & test
+cargo test --release --workspace --exclude dynamol-cuda --locked
+cargo build --release -p dynamol-cli --locked
+
+# Full NVIDIA CUDA GPU build (auto-detects local GPU sm_80..sm_120 or DYNAMOL_CUDA_ARCH)
+cargo build --release -p dynamol-cli --features cuda --locked
+```
+
+---
+
+## Runnable 60-Second Walkthrough (Works from Any Empty Folder)
+
+```bash
+# 1. Diagnose CPU/CUDA runtime & run built-in f64 triclinic force-field self-test
+dynamol doctor
+
+# 2. Zero-file end-to-end MD + streaming CSV analytics demo (writes ./dynamol_demo_output/)
+dynamol demo
+
+# 3. Scaffold editable GROMACS starter files (.gro / .top / .mdp) into ./my_first_md/
+dynamol init my_first_md
+
+# 4. Run full-force-field charged molecular MD (auto-selects CUDA GPU if available, else multi-core CPU)
+dynamol run --device auto \
+  --gro my_first_md/frame.gro \
+  --top my_first_md/system.top \
+  --mdp my_first_md/md.mdp \
+  --steps 100 --stride 10 \
+  --traj-out my_first_md/out/quick.xtc \
+  --checkpoint-out my_first_md/out/quick.cpt
+
+# 5. Streaming trajectory analysis -> Origin/Excel CSVs + multi-frame PDB export for MolNova/VMD
+dynamol analyze my_first_md/out/quick.xtc --top my_first_md/system.top --csv-dir my_first_md/out/csv
+dynamol export my_first_md/out/quick.xtc --out my_first_md/out/vis --format pdb --gro my_first_md/frame.gro --top my_first_md/system.top
+
+# 6. Multi-threaded Temperature Replica Exchange (T-REMD, 3 replicas)
+dynamol remd --mode tremd --device cpu \
+  --gro my_first_md/frame.gro --top my_first_md/system.top \
+  --temps 300,330,360 --steps 50 --exchange-every 10 --threads 3
+```
+
+---
+
 ## Architecture & Module Guide (4 Core Pillars)
 
 ### 1. Universal GROMACS Force Fields & 2D Thin-Film Physics (`dynamol-core`, `dynamol-cpu`, `dynamol-oracle`)
 - **Non-bonded & Long-Range Electrostatics**: Full reduced triclinic PBC, combination rules `1/2/3`, `[ nonbond_params ]` pairwise overrides, `plain` / `shift` / `force-switch` modifiers, analytical `DispCorr = EnerPres`, 1-4 scaling (`[ pairs ]` / `[ pairtypes ]`), and 4th-order B-spline **3D SPME** (`ewald-rtol` aligned with GROMACS 2026.3).
-- **Bonded, Constraints & Ensembles**: Harmonic bonds, harmonic & Urey–Bradley angles, proper / Ryckaert–Bellemans / improper / multi-term (`funct = 9`) dihedrals, **CHARMM `[ cmap ]` bicubic splines**, **`[ virtual_sites2/3/4 ]`**, **`[ position_restraints ]`**, **LINCS** + analytical **SETTLE**, **4 fs HMR**, **V-rescale** thermostat, and **C-rescale** barostats (`isotropic`, `XY semi-isotropic`, `Z-only NPzT`, and full 3×3 `anisotropic`).
+- **Bonded, Constraints & Ensembles**: Harmonic bonds, harmonic & Urey–Bradley angles, proper / Ryckaert–Bellemans / improper / multi-term (`funct = 9`) dihedrals, **CHARMM `[ cmap ]` bicubic splines**, **`[ virtual_sites2/3/4 ]`**, **`[ position_restraints ]`**, **LINCS** + analytical **SETTLE**, **4 fs HMR**, **V-rescale** thermostat, and **C-rescale** barostats (`isotropic`, `XY semi-isotropic`, 2D slab-safe **`--anisotropic-xy`**, `Z-only NPzT`, and full 3×3 `anisotropic`).
 - **2D Thin-Film & Live Solvent Evaporation**: **Yeh–Berkowitz `3dc`** slab dipole correction, dual **9-3 Z-walls**, and **transactional whole-molecule absorption-zone evaporation** (`--evap-z`, `--evap-template`) with multi-segment topology tracking and checksummed atomic checkpoints.
 
 ### 2. GPU-Resident CUDA Graph Engine (`dynamol-cuda`, `--features cuda`)
@@ -53,7 +157,7 @@ English | [简体中文](README_ZH.md) | [Practical Tutorial (中文实战教程
 
 ### 4. Streaming Trajectory Analytics & OPV Device Physics (`dynamol analyze`, `dynamol transport`)
 - **Bounded-Memory Streaming `analyze`**: Chunked `.xtc` / `.dmtj` reader (`162.5 MiB` peak RSS on 210-frame 84k-atom trajectories) exporting Origin-ready CSVs for RDF, Z-density profiles, orientation tensors, interfacial fractions, and free-volume ratio.
-- **Multiscale OPV Transport**: 3D voxel Domain Purity, D/A interface `S/V`, $\pi$-$\pi$ Z-percolation, **VOTCA-XTP Thole polarizable environment ($P^\pm$)**, **Chebyshev KPM Transient Localization Theory (`KPM-TLT`)** $\mu_{\text{TLT}}(T)$ & optical conductivity $\sigma_1(\hbar\omega)$, multi-image $2R_0$ $\kappa^2$ Förster exciton $L_D$, **3D bipolar Time-of-Flight (ToF) kMC**, **Onsager–Braun IQE**, and closed-loop `CalChem` QC transfer-integral coupling.
+- **Multiscale OPV Transport**: 3D voxel Domain Purity, D/A interface `S/V`, $\pi$-$\pi$ Z-percolation, **frontier-orbital nodal-phase `FmoSlaterKoster` couplings**, **sub-molecular Thole polarizable environment ($P^\pm$)**, mode-specific quantum-classical **Chebyshev KPM Transient Localization Theory (`KPM-TLT`)** $\mu_{\text{TLT}}(T)$ & optical conductivity $\sigma_1(\hbar\omega)$, `Parry2dLut` mirror-electrode **3D bipolar Time-of-Flight (ToF) kMC**, **Onsager–Braun IQE**, and closed-loop `CalChem` QC transfer-integral coupling.
 
 ---
 
@@ -75,116 +179,16 @@ DynaMol separates **unit tests** from **three-tier deterministic scientific adju
 
 ---
 
-## Quick Start
-
-### Option 1: GitHub Releases Portable Bundle (No Rust / Python / Node.js Required)
-
-Download the prebuilt archive for your OS from [GitHub Releases (Latest)](https://github.com/yangdw2024/DynaMol/releases/latest) and extract:
-
-| Platform | Archive | Executable |
-| :--- | :--- | :--- |
-| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | `dynamol.exe --version` *(bundled `cudart`/`cufft` DLLs)* |
-| **Windows (x64 · Multi-Core CPU)** | `dynamol-windows-x86_64-cpu.zip` | `dynamol.exe --version` |
-| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./dynamol --version` *(self-contained `$ORIGIN/lib` CUDA libs)* |
-| **Linux (x64 · Multi-Core CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
-| **macOS (Apple Silicon)** | `dynamol-macos-arm64-cpu.tar.gz` | `./dynamol --version` |
-| **macOS (Intel)** | `dynamol-macos-x86_64-cpu.tar.gz` | `./dynamol --version` |
-
-Every release includes `SHA256SUMS.txt` and self-contained `examples/` inputs. `npx` and `pip` launchers automatically detect NVIDIA GPUs (`DYNAMOL_VARIANT=auto|cuda|cpu` or `DYNAMOL_ACCEL`) and cleanly fall back to the multi-core CPU build if host GPU drivers are absent.
-
-### Option 2: npm / npx (Zero-Setup Auto-Verified CLI)
-
-```bash
-npx @yangdw2024/dynamol --version
-npx @yangdw2024/dynamol --help
-```
-
-Automatically downloads, verifies (`SHA-256` against `SHA256SUMS.txt`), and caches the native prebuilt binary for your OS.
-
-### Option 3: PyPI (CLI Launcher + High-Level Python OPV & ML/MM SDK)
-
-```bash
-pip install -U dynamol
-dynamol --version
-```
-
-```python
-from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
-
-sim = Simulation("examples/opv_pm6_y6_fullatom/wet_film.gro", "examples/opv_pm6_y6_fullatom/system.top", device="auto", fast=True)
-stages = sim.evaporate(EvaporationProtocol(evap_z_nm=5.6, evap_template="CF", evap_steps=1500, anneal_steps=600))
-report = OPVTransportPipeline(stages["evap"].top_out, ndx="examples/opv_pm6_y6_fullatom/index.ndx", donor_group="Donor", acceptor_group="Acceptor").run(stages["anneal"].traj_out)
-print(report.summary())
-```
-
-Or run zero-install in your browser on a free NVIDIA T4 GPU: **[Open in Google Colab](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)** (see [`docs/JOSS_CHECKLIST.md`](docs/JOSS_CHECKLIST.md) for full JOSS reproducibility readiness).
-
-*(On PEP 668 externally-managed Python environments such as Debian 12 / Ubuntu 24.04 / Homebrew macOS, use `pipx install dynamol` or `uv tool install dynamol`.)*
-
-### Option 4: Build from Source (Custom Architectures or Local Development)
-
-```bash
-# CPU-only release build & test
-cargo test --release --workspace --exclude dynamol-cuda --locked
-cargo build --release -p dynamol-cli --locked
-
-# Full NVIDIA CUDA GPU build (auto-detects local GPU sm_* or DYNAMOL_CUDA_ARCH=sm_89)
-cargo build --release -p dynamol-cli --features cuda --locked
-```
-
----
-
-## Runnable 60-Second Examples (Self-Contained in `examples/`)
-
-Every command below runs out-of-the-box from a fresh clone or extracted release archive:
-
-```bash
-# 1. Single-point triclinic force-switched Lennard-Jones evaluation (energy, forces & virial)
-dynamol point cpu examples/dimer.lj
-
-# 2. Full-force-field charged molecular MD (SPME +DispCorr + V-rescale + .xtc trajectory)
-dynamol run --device cpu \
-  --gro examples/quickstart/frame.gro \
-  --top examples/quickstart/system.top \
-  --mdp examples/quickstart/md.mdp \
-  --steps 50 --stride 10 \
-  --traj-out .cache/tmp/quick.xtc \
-  --checkpoint-out .cache/tmp/quick.cpt
-
-# 3. Streaming trajectory analysis -> Origin/CSV tables
-dynamol analyze .cache/tmp/quick.xtc \
-  --top examples/quickstart/system.top \
-  --z-bins 15 --rdf-rmax 1.0 --rdf-bins 40 \
-  --csv-dir .cache/tmp/quick_csv
-
-# 4. Temperature Replica Exchange (T-REMD, 3 replicas, multi-threaded)
-dynamol remd --mode tremd --device cpu \
-  --gro examples/quickstart/frame.gro \
-  --top examples/quickstart/system.top \
-  --temps 300,330,360 --steps 50 --exchange-every 10 --threads 3
-
-# 5. Portable OPV Ecosystem Bundle Verification & Execution (MolForge / GROMACS-Studio -> DynaMol)
-# dynamol inspect-bundle ./opv_bundle
-# dynamol run-bundle ./opv_bundle --device cuda --fast --analyze --transport
-
-# 5. Production GPU-resident 2D thin-film OPV evaporation template (requires --features cuda)
-# dynamol run --device cuda --fast --gro film.gro --top system.top \
-#   --cutoff 1.2 --lj-modifier shift --spme-grid 32,32,64 --3dc --ewald-zfac 3.0 \
-#   --z-walls --lincs --hmr 3.0 --dt 0.004 --temp 300 --pressure 1.0 --semiisotropic \
-#   --evap-z 4.8 --evap-template CF --steps 50000 --stride 500 --traj-out evap.xtc
-```
-
----
-
 ## Common Errors & Troubleshooting
 
-| Symptom | Cause & Solution |
+| Symptom | Cause & 10-Second Fix |
 | :--- | :--- |
-| `--device cuda` reports `requires building with --features cuda` | Prebuilt GitHub Release / `pip` / `npx` binaries ship the portable `f64` CPU engine (no CUDA runtime dependency). Compile locally with `cargo build --release -p dynamol-cli --features cuda` and set `DYNAMOL_BIN` or `PATH`. |
-| Building CUDA for a different GPU cluster node (e.g., A100 / H100 / RTX 4090) | Set `DYNAMOL_CUDA_ARCH=sm_80` (or comma-separated `sm_80,sm_89,sm_90`) before `cargo build --release --features cuda`. |
-| `pip install dynamol` fails with `externally-managed-environment` (PEP 668) | Use `npx @yangdw2024/dynamol`, `pipx install dynamol`, or `uv tool install dynamol`. |
+| Double-clicking `dynamol.exe` on Windows flashes and closes | `dynamol` is a CLI engine. Double-click **`DynaMol_QuickStart.bat`** in the extracted folder, or open PowerShell/Terminal and run `dynamol doctor`. |
+| Running in an empty folder after `pip` / `npx` install — where are the input files? | Run **`dynamol demo`** (zero-file self-contained MD + CSV demo) or **`dynamol init my_md`** to scaffold editable `.gro` / `.top` / `.mdp` templates into your folder. |
+| Unsure whether CUDA GPU acceleration is active | Official `-cuda` Release bundles and `pip` / `npx` launchers ship with CUDA 12 GPU support out of the box. Run **`dynamol doctor`** to inspect detected GPUs, or pass `--device auto`. |
+| Slab headspace (`Lz`) collapses during barostatted annealing | Default 3D isotropic barostatting scales Z against zero-pressure vacuum; pass **`--anisotropic-xy`** or **`--semiisotropic`** (relaxes XY film area while locking exact `Lz`). |
+| `pip install dynamol` fails with `externally-managed-environment` (PEP 668) | Use `pipx install dynamol`, `uv tool install dynamol`, or `npx @yangdw2024/dynamol`. |
 | `WARNING: non-zero classical charges remain inside ML subset` under `--external-force-pme` | Classical point charges inside the ML region would double-count electrostatics against PME-polarized MLIPs. Pass `--mlmm-zero-subset-charges` (or `--mlmm-strict-charges` if pre-zeroed). |
-| `--3dc` or `--z-walls` rejects a tilted triclinic box | 2D slab geometry requires the $\mathbf{c}$ box vector perpendicular to XY (`cx = cy = 0`; hexagonal XY tilt `bx != 0` is supported). |
 | macOS blocks `./dynamol` with Gatekeeper warning | Clear the quarantine attribute once: `xattr -d com.apple.quarantine ./dynamol`. |
 
 ---
@@ -193,10 +197,10 @@ dynamol remd --mode tremd --device cpu \
 
 - **DynaMol** (this repo): Native Rust + CUDA classical MD, free-energy, hybrid ML/MM, and OPV thin-film evaporation/transport engine.
 - [**GROMACS-Studio**](https://github.com/yangdw2024/GROMACS-Studio) / [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI): Desktop Tauri/PyQt5 orchestration, `dynamol.run_bundle.v1` packager, and live `dynamol.telemetry.v1` / `.xvg` workbench.
-- [**CalChem**](https://github.com/yangdw2024/CalChem): Native Rust/CUDA quantum chemistry solver (connects to `DynaMolEngine.import_qc_couplings` for $V_{ij}$ transfer integrals).
+- [**CalChem**](https://github.com/yangdw2024/CalChem): Native Rust/CUDA quantum chemistry solver (connects to `dynamol transport --qc-couplings` for first-principles $J_{ij}$ transfer integrals).
 - [**MolForge**](https://github.com/yangdw2024/MolForge): AI-native 2D/3D molecular preparation and workflow workbench.
-- [**MolNova**](https://github.com/yangdw2024/MolNova): Native `wgpu` 3D molecular and `.gro` / `.pdb` / `.xtc` trajectory visualizer.
-- [**WaveCraft**](https://github.com/yangdw2024/WaveCraft): Multiwfn 3.8 wavefunction, ESP, and weak-interaction analysis workbench.
+- [**MolNova**](https://github.com/yangdw2024/MolNova): Native `wgpu` 3D molecular and `.gro` / `.pdb` / `.xtc` 600 DPI trajectory visualizer.
+- [**WaveCraft**](https://github.com/yangdw2024/WaveCraft): Multiwfn 3.8 / 2026.12 wavefunction, ESP, atomic charge, and weak-interaction analysis workbench.
 
 ## Module Boundaries & Known Limitations
 

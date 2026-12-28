@@ -14,14 +14,16 @@
 [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/DynaMol/)
 [![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux_%7C_CUDA-475569?style=flat-square)](https://github.com/yangdw2024/DynaMol/releases)
 
-[English](README.md) | 简体中文 | [完整实战教程](docs/TUTORIAL.md) | [科学验证报告](docs/VALIDATION.md)
+[English](README.md) | 简体中文 | [**在线薄膜蒸发沙盒与命令生成器（免安装）**](https://yangdw2024.github.io/DynaMol/demo.html) | [**中文详细说明书 (`manual.html`)**](https://yangdw2024.github.io/DynaMol/manual.html) | [零基础实战教程](docs/TUTORIAL.md) | [科学验证报告](docs/VALIDATION.md)
 
 </div>
 
 ---
 
-**DynaMol** 是一款基于 MIT 协议、从第一性原理洁净室独立实现的 **Rust + CUDA** 分子动力学（MD）引擎。它无需任何外部胶水脚本即可原生直读 GROMACS 拓扑与轨迹文件（`.gro` / `.top` / `.itp` / `.mdp` / `.xtc`），采用 **双精度 `f64` 双层独立参考核**（`dynamol-cpu` 邻居表核 + `dynamol-oracle` 独立 $O(N^2)$ 27 镜像暴力核）与 **全 GPU 驻留 CUDA Graph 加速后端**（`dynamol-cuda`）双轨设计，原生支持不停机非平衡溶剂蒸发、副本交换与炼金术自由能（`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`）、双向 PME 极化耦合 **ML/MM**，以及从共混形貌到器件内量子效率的 **OPV 多尺度电荷/激子输运闭环**（`KPM-TLT` + 3D 双极性 ToF kMC + `Onsager–Braun`）。
+**DynaMol** 是一款基于 MIT 协议、从第一性原理洁净室独立实现的 **Rust + CUDA** 分子动力学（MD）引擎。它无需预编译二进制 `.tpr` 或外部胶水脚本即可原生直读 GROMACS 拓扑与轨迹文件（`.gro` / `.top` / `.itp` / `.mdp` / `.ndx` / `.xtc`），采用 **双精度 `f64` 双层独立参考核**（`dynamol-cpu` 多核 AVX2 邻居表核 + `dynamol-oracle` 独立 $O(N^2)$ 27 镜像暴力核）与 **全 GPU 驻留 CUDA Graph 加速后端**（`dynamol-cuda`）双轨设计，原生支持不停机原位溶剂挥发（`--evap-z`）、副本交换与炼金术自由能（`T-REMD` / `REST2` / `HREX` / `REUS` → `MBAR` / `WHAM`）、双向 PME 极化耦合 **ML/MM**，以及从共混形貌到器件内量子效率的 **OPV 多尺度电荷/激子输运闭环**（`FMO Slater–Koster` + `KPM-TLT` + 3D 双极性 ToF kMC + `Onsager–Braun`）。
 
+> **新手零门槛上手承诺**：无论你是解压便携包（Windows 双击 **`DynaMol_QuickStart.bat`**）还是通过 `pip` / `npx` 安装，在**任何空文件夹**下只需输入 **`dynamol doctor`**（体检 CPU/CUDA）→ **`dynamol demo`**（5 秒免文件跑通真实 MD + 导出 Origin CSV）→ **`dynamol init my_md`**（一键生成可编辑的 `.gro`/`.top`/`.mdp` 中文起步模板），无需提前准备任何文件即可跑通全链路！
+>
 > **学术消歧说明**：**DynaMol**（`yangdw2024/DynaMol`）是从零洁净室实现的 Rust + CUDA 分子动力学与有机光伏多尺度输运引擎，与早期同名 C++ 化学信息学分子描述符库及同名音乐人无任何关联。方法学论文手稿详见 [`paper/paper.md`](paper/paper.md)。
 
 ## 基准验证与实测图览
@@ -36,14 +38,109 @@
 
 ---
 
+## 30 秒零门槛快速开始（五种安装渠道任选）
+
+### 渠道一：GitHub Releases 绿色便携包（免安装 Rust / Python / Node.js / CUDA Toolkit）
+
+前往 [GitHub Releases（最新版）](https://github.com/yangdw2024/DynaMol/releases/latest) 下载对应操作系统的压缩包并解压（内置 `examples/` 示例体系、`docs/manual.html` 离线中文说明书与一键启动脚本）：
+
+| 系统平台 | 预编译包文件名 | 开箱启动方式 |
+| :--- | :--- | :--- |
+| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | 解压后双击 **`DynaMol_QuickStart.bat`**，或在终端运行 `.\dynamol.exe doctor` *(已内置 `cudart`/`cufft` DLL)* |
+| **Windows (x64 · 多核 CPU)** | `dynamol-windows-x86_64-cpu.zip` | 解压后双击 **`DynaMol_QuickStart.bat`**，或在终端运行 `.\dynamol.exe doctor` |
+| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./start_dynamol.sh` 或 `./dynamol doctor` *(已内置 `$ORIGIN/lib` CUDA 运行库)* |
+| **Linux (x64 · 多核 CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./start_dynamol.sh` 或 `./dynamol doctor` |
+| **macOS (Apple Silicon / Intel)** | `dynamol-macos-<arm64\|x86_64>-cpu.tar.gz` | `./start_dynamol.sh` 或 `./dynamol doctor` |
+
+### 渠道二：PyPI 安装（命令行启动器 + 5 行高阶 Python OPV / ML-MM SDK）
+
+```bash
+pip install -U dynamol
+# Ubuntu 24.04 / Debian 12 / macOS Homebrew 等 PEP 668 受保护环境请用：
+# pipx install dynamol   或   uv tool install dynamol
+
+dynamol doctor
+dynamol demo
+```
+
+安装后即可直接使用 5 行面向对象 Python SDK 串联“能量最小化 → 原位氯仿挥发 → 2D 锁定真空层退火 → FMO `KPM-TLT` 迁移率与双极性 ToF kMC”：
+
+```python
+from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
+
+sim = Simulation("examples/opv_pm6_y6_fullatom/wet_film.gro", "examples/opv_pm6_y6_fullatom/system.top", device="auto", fast=True)
+stages = sim.evaporate(EvaporationProtocol(evap_z_nm=5.6, evap_template="CF", evap_steps=1500, anneal_steps=600))
+report = OPVTransportPipeline(stages["evap"].top_out, ndx="examples/opv_pm6_y6_fullatom/index.ndx", donor_group="Donor", acceptor_group="Acceptor").run(stages["anneal"].traj_out)
+print(report.summary())
+```
+
+### 渠道三：npm / `npx` 免配置即跑（自动探测 NVIDIA GPU + SHA-256 校验）
+
+```bash
+npx @yangdw2024/dynamol doctor
+npx @yangdw2024/dynamol demo
+```
+
+### 渠道四：Homebrew（macOS / Linux）与浏览器零安装体验
+
+```bash
+brew install --formula https://github.com/yangdw2024/DynaMol/releases/latest/download/dynamol.rb
+dynamol doctor
+```
+
+不想在本地装任何软件？直接点开 **[在线薄膜蒸发沙盒与命令生成器](https://yangdw2024.github.io/DynaMol/demo.html)** 或 **[Google Colab 免费 T4 GPU Notebook](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)** 即可在浏览器体验。
+
+### 渠道五：源码编译（超算集群特定架构或二次开发）
+
+```bash
+# 纯 CPU 双精度参考版编译与测试
+cargo test --release --workspace --exclude dynamol-cuda --locked
+cargo build --release -p dynamol-cli --locked
+
+# 开启 NVIDIA CUDA GPU 加速（自动识别本机 sm_80..sm_120 架构，Windows 自动通过 vswhere 定位 cl.exe）
+cargo build --release -p dynamol-cli --features cuda --locked
+```
+
+---
+
+## 空文件夹 60 秒实操五步曲（任意目录下直接复制可跑）
+
+```bash
+# 1. 环境体检 + 内置双精度三斜盒力场自检
+dynamol doctor
+
+# 2. 免文件一键演示：在 ./dynamol_demo_output/ 跑完 MD 并导出 9 张 Origin 绘图 CSV
+dynamol demo
+
+# 3. 释放可修改的 GROMACS 起步模板（.gro / .top / .mdp + 中文说明）到 ./my_first_md/
+dynamol init my_first_md
+
+# 4. 运行分子动力学（--device auto 有 N 卡自动用 CUDA GPU，无卡自动用多核 CPU）
+dynamol run --device auto \
+  --gro my_first_md/frame.gro \
+  --top my_first_md/system.top \
+  --mdp my_first_md/md.mdp \
+  --steps 100 --stride 10 \
+  --traj-out my_first_md/out/quick.xtc \
+  --checkpoint-out my_first_md/out/quick.cpt
+
+# 5. 流式轨迹分析（导出 RDF / Z 密度 CSV）并转换为三维可视化 PDB（供 MolNova / VMD 播放）
+dynamol analyze my_first_md/out/quick.xtc --top my_first_md/system.top --csv-dir my_first_md/out/csv
+dynamol export my_first_md/out/quick.xtc --out my_first_md/out/vis --format pdb --gro my_first_md/frame.gro --top my_first_md/system.top
+```
+
+*(所有子命令均支持 `--help` 查看详细分类参数与示例，例如 `dynamol run --help`、`dynamol analyze --help`、`dynamol transport --help`；完整入门与自有分子准备流程请查阅 [**中文详细说明书 `manual.html`**](https://yangdw2024.github.io/DynaMol/manual.html) 或 [**`docs/TUTORIAL.md`**](docs/TUTORIAL.md)。)*
+
+---
+
 ## 核心模块全景导览（四大引擎支柱）
 
 | 模块支柱 | 核心能力与工程亮点 |
 | :--- | :--- |
-| **① 通用 GROMACS 力场与 2D 薄膜物理**<br>(`dynamol-core`, `dynamol-cpu`, `dynamol-oracle`) | 完整三斜周期边界、组合规则 `1/2/3`、`[ nonbond_params ]` 成对覆盖、`plain`/`shift`/`force-switch` 截断、解析长程色散修正 `DispCorr = EnerPres`、1-4 缩放与 4 阶 B 样条 **3D SPME**（逐字对齐 GROMACS 2026.3）；谐振键、Urey–Bradley 角、正常/RB/不当/多项式(`funct=9`)二面角、**CHARMM `[ cmap ]` 双三次样条**、**`[ virtual_sites2/3/4 ]`**、位置限制、**LINCS + 解析 SETTLE**、**4 fs HMR**、V-rescale 控温与全模式 C-rescale 控压（各向同性 / XY 半各向同性 / Z 向 NPzT / 3×3 各向异性）；**Yeh–Berkowitz `3dc`** 二维偶极修正、双侧 **9-3 Z-墙** 与**事务级整分子吸收区动态溶剂蒸发**（彻底根治多段同名溶剂拓扑错位）。 |
+| **① 通用 GROMACS 力场与 2D 薄膜物理**<br>(`dynamol-core`, `dynamol-cpu`, `dynamol-oracle`) | 完整三斜周期边界、组合规则 `1/2/3`、`[ nonbond_params ]` 成对覆盖、`plain`/`shift`/`force-switch` 截断、解析长程色散修正 `DispCorr = EnerPres`、1-4 缩放与 4 阶 B 样条 **3D SPME**（对齐 GROMACS 2026.3）；谐振键、Urey–Bradley 角、正常/RB/不当/多项式(`funct=9`)二面角、**CHARMM `[ cmap ]` 双三次样条**、**`[ virtual_sites2/3/4 ]`**、位置限制、**LINCS + 解析 SETTLE**、**4 fs HMR**、V-rescale 控温与全模式 C-rescale 控压（含锁定 $L_z$ 的二维面内 **`--anisotropic-xy`**）；**Yeh–Berkowitz `3dc`** 二维偶极修正、双侧 **9-3 Z-墙** 与**事务级整分子吸收区动态溶剂蒸发**（彻底根治多段同名溶剂拓扑错位）。 |
 | **② 全 GPU 驻留 CUDA Graph 后端**<br>(`dynamol-cuda`, `--features cuda`) | 8×8 棋盘格空间分簇邻居表、**CUDA Graph 批捕获/零同步重放**、`cuFFT` 倒空间、寄存器星型 + CSR 耦合 GPU LINCS、GPU SETTLE、双缓冲锁页内存异步 `.xtc`/`.dmtj` 轨迹落盘；`build.rs` 支持跨代 NVIDIA 显卡架构自动识别（`sm_80` A100、`sm_86` RTX 30系、`sm_89` RTX 40系、`sm_90` H100、`sm_120` RTX 50系）及 Windows `vswhere` 自动发现 `cl.exe`。 |
 | **③ 增强采样、自由能与混合 ML/MM**<br>(`dynamol-cli`, `packaging/pypi`) | CPU 多线程与 CUDA 非阻塞多流 **`dynamol remd`**（`tremd` / `rest2` / `hrex` / `reus`）+ GPU 多态参数槽位（零重捕获 Graph 切换）+ 逐位精确断点续跑 + 轨迹解复用（`--demux-out`）；CPU/CUDA **1D & 2D 良温元动力学（WT-MetaD）**；**`dynamol wham`** 与 **`dynamol mbar`**（`MBAR`/`BAR`/`TI` 及重叠矩阵 $O_{ij}$）；**SHM ABI v3 + 进程内零依赖 ONNX C-ABI (`--external-force-onnx`)** 混合 ML/MM（GPU 环境截断球减少 `95.3%` D2H 拷贝、防双计护栏、SPME 双向极化反作用力与交叉维里、PyTorch / ONNX / Subtractive ONIOM / Link-Atom / ASE 适配器）。 |
-| **④ 有界内存流式分析与 OPV 器件输运**<br>(`dynamol analyze`, `dynamol transport`) | 分块流式读取超大 `.xtc`/`.dmtj`（210 帧 8.4 万原子峰值内存从 `545.8 MiB` 降至 **`162.5 MiB`**），一键导出 Origin 可直接绘图的 9 类 CSV；内置 3D 体素相纯度、给受体界面比表面积 `S/V`、$\pi$-$\pi$ 三维贯通率、**VOTCA-XTP 亚分子 Thole 极化环境 ($P^\pm$)**、线性标度 **Chebyshev KPM 瞬态局域化理论 (`KPM-TLT`)** $\mu_{\text{TLT}}(T)$ 与光学电导率 $\sigma_1(\hbar\omega)$、多镜像 $2R_0$ $\kappa^2$ 激子扩散 $L_D$、**3D 双极性渡越时间 (ToF) kMC**、**Onsager–Braun 器件 IQE** 及 `CalChem` 量化电子耦合无缝桥接。 |
+| **④ 有界内存流式分析与 OPV 器件输运**<br>(`dynamol analyze`, `dynamol transport`) | 分块流式读取超大 `.xtc`/`.dmtj`（210 帧 8.4 万原子峰值内存仅 **`162.5 MiB`**），一键导出 Origin 可直接绘图的 9 类 CSV；内置 3D 体素相纯度、给受体界面比表面积 `S/V`、$\pi$-$\pi$ 贯通率、**前线轨道节面相位耦合 (`FmoSlaterKoster`)**、**亚分子 Thole 极化环境 ($P^\pm$)**、分频量子-经典 **Chebyshev KPM 瞬态局域化理论 (`KPM-TLT`)** $\mu_{\text{TLT}}(T)$ 与光学电导率 $\sigma_1(\hbar\omega)$、`Parry2dLut` 阴阳极镜像电荷 **3D 双极性 ToF kMC**、**Onsager–Braun 器件 IQE** 及 `CalChem` 量化电子耦合无缝桥接。 |
 
 ---
 
@@ -65,99 +162,16 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 
 ---
 
-## 快速开始
+## 新手高频问题与排错速查
 
-### 方式一：GitHub Releases 绿色预编译包（免安装 Rust / Python / Node.js）
-
-前往 [GitHub Releases（最新版）](https://github.com/yangdw2024/DynaMol/releases/latest) 下载对应操作系统的压缩包，解压即用（内置 `examples/` 示例体系与 `SHA256SUMS.txt`）：
-
-| 系统平台 | 预编译包文件名 | 启动验证 |
-| :--- | :--- | :--- |
-| **Windows (x64 · CUDA 12 GPU)** | `dynamol-windows-x86_64-cuda.zip` | `.\dynamol.exe --version` *(内置 `cudart`/`cufft` DLL，免装 CUDA Toolkit)* |
-| **Windows (x64 · 多核 CPU)** | `dynamol-windows-x86_64-cpu.zip` | `.\dynamol.exe --version` |
-| **Linux (x64 · CUDA 12 GPU)** | `dynamol-linux-x86_64-cuda.tar.gz` | `./dynamol --version` *(内置 `$ORIGIN/lib` CUDA 运行库)* |
-| **Linux (x64 · 多核 CPU)** | `dynamol-linux-x86_64-cpu.tar.gz` | `./dynamol --version` |
-| **macOS (Apple Silicon)** | `dynamol-macos-arm64-cpu.tar.gz` | `./dynamol --version` |
-| **macOS (Intel)** | `dynamol-macos-x86_64-cpu.tar.gz` | `./dynamol --version` |
-
-> **自动 GPU 探测与国内加速提示**：使用下面 `npx` / `pip` 启动器时，会自动检测本机 NVIDIA 显卡优先拉取 `-cuda` 包，缺失驱动时自动清理并平滑降级至多核 `-cpu` 版（支持 `DYNAMOL_VARIANT=auto|cuda|cpu` 或 `DYNAMOL_ACCEL` 显式覆写）；直连 GitHub 较慢可在下载链接前加社区镜像前缀（如 `https://ghfast.top/`）。
-
-### 方式二：npm / npx 一键运行（自动 SHA-256 校验拉取原生二进制）
-
-```bash
-npx @yangdw2024/dynamol --version
-npx @yangdw2024/dynamol --help
-```
-
-### 方式三：PyPI 安装（命令行启动器 + 高阶 Python OPV 与 ML/MM SDK）
-
-```bash
-pip install -U dynamol
-dynamol --version
-```
-
-或直接在浏览器零安装运行（Google Colab 免费 T4 GPU，3 分钟跑通全原子蒸发与输运闭环）：**[一键打开 Colab Notebook](https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb)**。
-
-*(Debian 12 / Ubuntu 24.04 / Homebrew macOS 等受 PEP 668 保护的系统，请使用 `pipx install dynamol` 或 `uv tool install dynamol`)*
-
-### 方式四：源码编译（自定义架构或本地开发）
-
-```bash
-# 纯 CPU 双精度参考版编译与全套测试
-cargo test --release --workspace --exclude dynamol-cuda --locked
-cargo build --release -p dynamol-cli --locked
-
-# 开启 NVIDIA CUDA GPU 加速（自动识别本机 GPU sm_* 架构，无需手动进入 vcvars64 终端）
-cargo build --release -p dynamol-cli --features cuda --locked
-```
-
----
-
-## 60 秒开箱实测（均基于仓库自带 `examples/`，直接复制可跑）
-
-```bash
-# 1. 高倾斜三斜盒单点力场求值（输出势能、逐原子力与维里张量）
-dynamol point cpu examples/dimer.lj
-
-# 2. 带电荷柔性分子混合体系全力场 MD（SPME + 色散修正 + V-rescale 控温 + 导出 .xtc 轨迹与检查点）
-dynamol run --device cpu \
-  --gro examples/quickstart/frame.gro \
-  --top examples/quickstart/system.top \
-  --mdp examples/quickstart/md.mdp \
-  --steps 50 --stride 10 \
-  --traj-out .cache/tmp/quick.xtc \
-  --checkpoint-out .cache/tmp/quick.cpt
-
-# 3. 流式轨迹分析并导出 Origin 科研绘图 CSV 表
-dynamol analyze .cache/tmp/quick.xtc \
-  --top examples/quickstart/system.top \
-  --z-bins 15 --rdf-rmax 1.0 --rdf-bins 40 \
-  --csv-dir .cache/tmp/quick_csv
-
-# 4. 多线程温度副本交换（T-REMD，3 温度副本并发采样）
-dynamol remd --mode tremd --device cpu \
-  --gro examples/quickstart/frame.gro \
-  --top examples/quickstart/system.top \
-  --temps 300,330,360 --steps 50 --exchange-every 10 --threads 3
-
-# 5. 跨仓标准包校验与一键执行（无缝消费 MolForge v0.12+ / GROMACS-Studio v0.4+ 导出的 dynamol.run_bundle.v1）
-# dynamol inspect-bundle ./opv_bundle
-# dynamol run-bundle ./opv_bundle --device cuda --fast --analyze --transport
-```
-
-进阶 OPV 薄膜动态溶剂蒸发、REST2/HREX → MBAR 自由能与 PyTorch/ONNX 混合 ML/MM 完整流程请阅读 [**`docs/TUTORIAL.md`**](docs/TUTORIAL.md)。
-
----
-
-## 常见错误与排错速查
-
-| 现象 / 报错 | 原因与解决方法 |
+| 现象 / 报错 | 原因与一秒解决方法 |
 | :--- | :--- |
-| 运行 `--device cuda` 提示 `requires building with --features cuda` | GitHub Releases / `pip` / `npx` 预编译包为免 CUDA 驱动依赖的通用 `f64` CPU 版。请在本机或超算节点安装 CUDA Toolkit 后执行 `cargo build --release -p dynamol-cli --features cuda`，并将生成的可执行文件路径设入 `DYNAMOL_BIN` 或 `PATH`。 |
-| 在登录节点为其他型号 GPU 计算节点交叉编译 CUDA | 编译前设置目标架构环境变量，例如 `DYNAMOL_CUDA_ARCH=sm_80,sm_89,sm_90`。 |
-| Linux/macOS 执行 `pip install` 报 `externally-managed-environment` | 触发系统 Python PEP 668 保护；请使用 `npx @yangdw2024/dynamol`、`pipx install dynamol` 或 `uv tool install dynamol`。 |
-| 开启 `--external-force-pme` 时提示子集残留经典电荷警告 | ML 区域若保留经典点电荷会与 PME 极化场产生静电双计；请加上 `--mlmm-zero-subset-charges` 自动清零并重算 `e_self`。 |
-| 开启 `--3dc` 或 `--z-walls` 时三斜盒报错 | 二维薄膜几何要求 $\mathbf{c}$ 轴垂直于 XY 平面（`cx = cy = 0`，允许六方平面倾斜 `bx != 0`），且不可同时开启 `--anisotropic`。 |
+| Windows 直接双击 `dynamol.exe` 窗口一闪而过 | `dynamol` 是命令行计算引擎；请双击解压目录中的 **`DynaMol_QuickStart.bat`**，或在终端中运行 `dynamol doctor` / `dynamol --help`。 |
+| 用 `pip` / `npx` 安装后当前空目录没有输入文件 | 直接运行 **`dynamol demo`**（内置零文件自包含 MD + CSV 演示）或 **`dynamol init my_md`**（一键生成可编辑的 `.gro`/`.top`/`.mdp` 起步模板）。 |
+| 自建 CPU 编译版运行 `--device cuda` 报错 | 官方 `-cuda` 预编译包与 `pip` / `npx` 自动下载器已自带 CUDA GPU 支持；若不确定当前二进制版本，运行 **`dynamol doctor`** 查看 `CUDA Compiled` 状态，或用 `--device auto` 自动选择。 |
+| 薄膜有真空层时控压把盒子 Z 轴压扁了 | 默认 3D 各向同性控压会压缩真空层；有顶部真空层（`--z-walls --3dc`）做退火时，请加上 **`--anisotropic-xy`** 或 **`--semiisotropic`**（仅弛豫 XY 面积并严格锁定 $L_z$）。 |
+| Linux / macOS 执行 `pip install` 报 `externally-managed-environment` | 系统 Python 启用了 PEP 668 保护；请使用 `pipx install dynamol`、`uv tool install dynamol` 或 `npx @yangdw2024/dynamol`。 |
+| 开启 `--external-force-pme` 提示子集残留经典电荷警告 | ML 区域若保留经典点电荷会与 PME 极化场产生静电双计；加上 `--mlmm-zero-subset-charges` 即可自动清零并重算自能。 |
 | macOS 首次运行 `./dynamol` 提示无法验证开发者 | 执行一次 `xattr -d com.apple.quarantine ./dynamol` 解除下载隔离标记即可。 |
 
 ---
@@ -165,16 +179,16 @@ dynamol remd --mode tremd --device cpu \
 ## 生态边界与分工
 
 - **DynaMol**（本仓库）：洁净室 Rust + CUDA 经典分子动力学、增强采样自由能、混合 ML/MM 与 OPV 薄膜蒸发/输运计算引擎。
-- [**GROMACS-Studio**](https://github.com/yangdw2024/GROMACS-Studio) / [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI)：桌面端 MD 编排工作台，原生支持 `dynamol.run_bundle.v1` 打包与 `dynamol.telemetry.v1` / `.xvg` 实时监控。
-- [**CalChem**](https://github.com/yangdw2024/CalChem)：原生 Rust/CUDA 量子化学求解器（可直接与 `DynaMolEngine.import_qc_couplings` 对接计算电子转移积分 $V_{ij}$）。
+- [**GROMACS-Studio**](https://github.com/yangdw2024/GROMACS-Studio) / [**GROMACS-GUI**](https://github.com/yangdw2024/GROMACS-GUI)：桌面端可视化 MD 编排工作台，原生支持 `dynamol.run_bundle.v1` 打包与 `dynamol.telemetry.v1` / `.xvg` 实时监控。
+- [**CalChem**](https://github.com/yangdw2024/CalChem)：原生 Rust/CUDA 量子化学求解器（可直接与 `dynamol transport --qc-couplings` 对接计算第一性原理电子转移积分 $J_{ij}$）。
 - [**MolForge**](https://github.com/yangdw2024/MolForge)：AI 原生 2D/3D 分子搭建与多引擎计算编排工作台。
-- [**MolNova**](https://github.com/yangdw2024/MolNova)：纯原生 `wgpu` 大体系三维分子与 `.gro` / `.pdb` / `.xtc` 轨迹渲染平台。
-- [**WaveCraft**](https://github.com/yangdw2024/WaveCraft)：面向 Multiwfn 3.8 的波函数、ESP 静电势与弱相互作用出版级分析工作台。
+- [**MolNova**](https://github.com/yangdw2024/MolNova)：纯原生 `wgpu` 大体系三维分子与 `.gro` / `.pdb` / `.xtc` 轨迹 600 DPI 渲染平台。
+- [**WaveCraft**](https://github.com/yangdw2024/WaveCraft)：面向 Multiwfn 3.8 / 2026.12 的波函数、ESP 静电势、原子电荷与弱相互作用出版级分析工作台。
 
 ## 已知边界与局限
 
 1. **单卡驻留与副本并行范围**：当前 `dynamol-cuda` 专注于单卡全驻留极速积分（16 GB 显存实测至 15.8 万原子）与单卡多流副本交换并行，暂未实现跨节点多卡 MPI 空间域分解。
-2. **二维平板盒几何约束**：完整三维约化三斜盒在 CPU 与 CUDA 上均全量支持；开启 `--3dc` 或 `--z-walls` 时要求 `cx = cy = 0`。
+2. **二维平板盒几何约束**：完整三维约化三斜盒在 CPU 与 CUDA 上均全量支持；开启 `--3dc` 或 `--z-walls` 时要求 $\mathbf{c}$ 轴垂直于 XY 平面（`cx = cy = 0`）。
 3. **力场模型边界**：暂不支持经典 Drude 振子极化力场与用户自定义表格样条势（体系极化环境效应在后处理 `transport --polarizable` 中通过亚分子 Thole 自洽偶极实现）。
 
 ## 洁净室合规、治理规范与引用

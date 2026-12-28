@@ -106,6 +106,14 @@ impl<'a> Outputs<'a> {
 }
 
 pub fn run(mut args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let usage = "usage: dynamol nve [--deterministic|--cuda-f64|--fast] [--clusters 4x4|8x4|8x8] [--rebuild-every N] [--frames-every N] [--thermo-every N] <geometry.lj> <mass-velocities> <dt_ps> <steps> <new-output-dir>";
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{usage}");
+        return Ok(());
+    }
     let mut mode = "";
     let mut clusters = None;
     let mut frames = None;

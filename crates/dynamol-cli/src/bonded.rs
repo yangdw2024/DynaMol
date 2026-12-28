@@ -32,6 +32,13 @@ pub(super) fn accumulate(
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let (mut gro, mut top) = (None, None);
     let mut args = args.iter();
     while let Some(flag) = args.next() {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.20.0';
+export const VERSION = '1.21.0';
 const REPO = 'yangdw2024/DynaMol';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -76,7 +76,7 @@ function isRunnableFile(filePath) {
 export function findBinary() {
   const exe = binaryName();
 
-  const rawExplicit = process.env.DYNAMOL_BIN?.trim();
+  const rawExplicit = (process.env.DYNAMOL_BIN || process.env.DYNAMOL_BINARY || '').trim();
   if (rawExplicit) {
     const explicit = path.resolve(rawExplicit);
     return isRunnableFile(explicit) ? explicit : null;

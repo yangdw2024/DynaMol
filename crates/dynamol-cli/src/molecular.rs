@@ -149,6 +149,13 @@ pub fn run(operation: Operation, args: &[String]) -> Result<(), String> {
             "usage: dynamol molecular-nve <cpu|oracle> --gro FRAME --top SYSTEM --cutoff NM --modifier <plain|shift|force-switch> [--switch NM] --dt PS --steps N [--stride N]"
         }
     };
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{usage}");
+        return Ok(());
+    }
     let (backend, rest) = args.split_first().ok_or(usage)?;
     let evaluator: Nonbonded = match backend.as_str() {
         "cpu" => Nonbonded::Point(dynamol_cpu::molecular::evaluate),

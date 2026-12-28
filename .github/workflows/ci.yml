@@ -41,6 +41,8 @@ jobs:
           cargo build --release -p dynamol-cli --locked
           $bin = if ($IsWindows) { ".cache/cargo_target/release/dynamol.exe" } else { ".cache/cargo_target/release/dynamol" }
           & $bin --version
+          & $bin doctor
+          & $bin run --help
           & $bin point cpu examples/dimer.lj
           & $bin run --device cpu --gro examples/quickstart/frame.gro --top examples/quickstart/system.top --cutoff 0.9 --lj-modifier force-switch --lj-rswitch 0.7 --steps 5 --dt 0.001
 
@@ -52,7 +54,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       CARGO_INCREMENTAL: "0"
-      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90
+      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
     steps:
       - uses: actions/checkout@v4
       - name: Prepare isolated .cache directories
@@ -99,7 +101,8 @@ jobs:
           python3 -B verification/check_lj_reference.py
           python3 -B verification/verify_fmo_vs_dft.py
           python3 -B verification/verify_ecosystem_e2e_contracts.py --binary .cache/cargo_target/release/dynamol
-          python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py
+          python3 -B -m py_compile verification/*.py packaging/pypi/src/dynamol/*.py scripts/*.py
+          python3 -B scripts/sync_distro_recipes.py --check
           python3 -B - <<'EOF'
           import json, pathlib, re, subprocess, sys
           sys.path.insert(0, "packaging/pypi/src")

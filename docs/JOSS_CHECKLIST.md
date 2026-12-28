@@ -1,4 +1,4 @@
-# JOSS Submission Pre-Flight Checklist — DynaMol (`v1.20.0`)
+# JOSS Submission Pre-Flight Checklist — DynaMol (`v1.21.0`)
 
 This checklist audits **DynaMol** against the official [Journal of Open Source Software (JOSS) Review Criteria](https://joss.readthedocs.io/en/latest/review_criteria.html) before formal submission.
 
@@ -6,7 +6,7 @@ This checklist audits **DynaMol** against the official [Journal of Open Source S
 - [x] **OSI-approved License**: Root [`LICENSE`](../LICENSE) (`MIT License`) + matching `license = "MIT"` across `Cargo.toml`, `packaging/pypi/pyproject.toml`, `npm/package.json`, and `CITATION.cff`.
 - [x] **Open Repository & Issue Tracker**: Public GitHub repository `https://github.com/yangdw2024/DynaMol` with transparent multi-commit engineering history and [`docs/FAILURE_LEDGER.md`](FAILURE_LEDGER.md).
 - [x] **Community Guidelines**: [`CONTRIBUTING.md`](../CONTRIBUTING.md) documenting bug reports, feature proposals, physics verification rules, and pull request workflow.
-- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `v1.20.0` and `paper/paper.md`.
+- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `v1.21.0` and `paper/paper.md`.
 - [x] **Zero Hardcoded Local Paths / Zero Secrets**: Continuously enforced by automated redline hygiene check in `.github/workflows/ci.yml`.
 
 ## 2. Functionality & Installation

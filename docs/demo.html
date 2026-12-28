@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DynaMol 在线交互沙盒 &amp; 零门槛命令生成器</title>
+  <meta name="description" content="免安装浏览器实时预览 OPV 薄膜原位溶剂挥发（--evap-z / 3dc / Z-walls）几何关系、实测 KPM-TLT 迁移率曲线，并点选生成零报错的 DynaMol CLI 命令与 Python SDK 脚本。" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162033;
+      --ink: #f1f5f9;
+      --muted: #94a3b8;
+      --border: #1e293b;
+      --border-hi: #334155;
+      --primary: #38bdf8;
+      --primary-solid: #2563eb;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
+    a { color: inherit; text-decoration: none; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 18px; background: #0b1120; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14.5px; }
+    .pill {
+      font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14); color: var(--primary); border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .hdr-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border-hi);
+      background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-2); border-color: var(--primary); }
+    .btn-primary { background: var(--primary-solid); border-color: #3b82f6; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .workspace {
+      max-width: 1360px; margin: 0 auto; padding: 18px;
+      display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(340px, 0.88fr); gap: 18px;
+    }
+    .panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .panel-title { font-size: 15px; font-weight: 700; margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin: 0; }
+    .canvas-box {
+      position: relative; background: #050811; border: 1px solid var(--border-hi); border-radius: 12px;
+      overflow: hidden; height: 340px;
+    }
+    canvas { width: 100%; height: 100%; display: block; }
+    .legend-bar {
+      display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted);
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+    .preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+    .preset-btn {
+      padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border-hi);
+      background: #0b1120; color: var(--ink); text-align: left; cursor: pointer; font-size: 12.5px;
+    }
+    .preset-btn strong { display: block; font-size: 13px; margin-bottom: 2px; }
+    .preset-btn span { font-size: 11px; color: var(--muted); }
+    .preset-btn.active { background: rgba(37, 99, 235, 0.24); border-color: var(--primary); }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .field input, .field select {
+      padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border-hi);
+      background: #0b1120; color: var(--ink); font-family: var(--font-mono); font-size: 12.5px;
+    }
+    .alert {
+      padding: 9px 12px; border-radius: 9px; font-size: 12.5px; line-height: 1.5;
+      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #a7f3d0;
+    }
+    .alert.warn {
+      background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.45); color: #fecdd3;
+    }
+    .code-wrap {
+      position: relative; background: #050811; border: 1px solid var(--border-hi); border-radius: 11px;
+      padding: 14px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; color: #a7f3d0;
+      overflow-x: auto;
+    }
+    .code-wrap pre { margin: 0; white-space: pre-wrap; word-break: break-word; padding-right: 72px; }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px; padding: 5px 11px; border-radius: 7px;
+      border: 1px solid var(--border-hi); background: var(--surface-2); color: #fff;
+      font-family: var(--font-mono); font-size: 11.5px; cursor: pointer;
+    }
+    .copy-btn.ok { background: #065f46; border-color: var(--emerald); }
+    .kpi-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .kpi { background: #0b1120; border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
+    .kpi .lbl { font-size: 11px; color: var(--muted); }
+    .kpi .val { font-family: var(--font-mono); font-size: 14px; font-weight: 700; color: var(--primary); margin-top: 2px; }
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+      .kpi-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <a href="./index.html" style="display:flex;align-items:center;gap:8px;">
+        <svg width="24" height="24" viewBox="0 0 28 28" fill="none"><rect width="28" height="28" rx="8" fill="#1E293B"/><path d="M9 14L13 10L19 16L15 20L9 14Z" fill="#38BDF8"/><circle cx="19" cy="9" r="2.2" fill="#2563EB"/></svg>
+        <span>DynaMol 交互沙盒 &amp; 零门槛命令生成器</span>
+      </a>
+      <span class="pill">免安装在线体验</span>
+    </div>
+    <div class="hdr-actions">
+      <a class="btn" href="./index.html">← 返回首页</a>
+      <a class="btn" href="./manual.html">中文完整说明书</a>
+      <a class="btn btn-primary" href="https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb" target="_blank" rel="noopener">在 Colab 免费 T4 GPU 实跑 ↗</a>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel">
+      <div class="panel-title">
+        <span>OPV 薄膜模拟盒实时截面图解（直观理解 <code>Lz</code>、<code>--evap-z</code> 与 <code>--z-walls</code>）</span>
+        <button class="btn" id="btn-reset-sim" type="button">重新填满氯仿溶剂</button>
+      </div>
+      <p class="sub">拖动右侧的「盒子总高度 Lz」或「蒸发吸收高度 evap_z」，观察下方给/受体湿膜（蓝/橙）与挥发氯仿分子（青色小球）：一旦氯仿热运动跨过红色虚线 <code>z ≥ evap_z</code>，即被事务级整分子移除并同步更新拓扑，绝不误删给/受体。</p>
+      <div class="canvas-box">
+        <canvas id="slab-canvas"></canvas>
+      </div>
+      <div class="legend-bar">
+        <span><i class="dot" style="background:#38bdf8;"></i>PM6 给体共轭链</span>
+        <span><i class="dot" style="background:#fb923c;"></i>Y6 受体核心</span>
+        <span><i class="dot" style="background:#34d399;"></i>CHCl₃ 溶剂（越过红线自动移除）</span>
+        <span><i class="dot" style="background:#f43f5e;"></i><code>--evap-z</code> 顶部真空吸收区</span>
+      </div>
+      <div class="kpi-strip">
+        <div class="kpi"><div class="lbl">剩余溶剂分子</div><div class="val" id="kpi-cf">160 / 160</div></div>
+        <div class="kpi"><div class="lbl">RTX 5060 Ti 实测速度</div><div class="val">176.8 ns/day</div></div>
+        <div class="kpi"><div class="lbl">蒸发过程最大电荷漂移</div><div class="val">6.1e-16 e</div></div>
+        <div class="kpi"><div class="lbl">300 K FMO μ_h / μ_e</div><div class="val">1.67 (均衡)</div></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title"><span>1. 选择你要做的任务（点选即生成零报错命令）</span></div>
+      <div class="preset-grid" id="preset-grid">
+        <button class="preset-btn active" data-preset="zero" type="button"><strong>新手零文件破冰</strong><span>刚装好，3 条命令自检+演示</span></button>
+        <button class="preset-btn" data-preset="evap" type="button"><strong>OPV 原位溶剂蒸发</strong><span>2D 平板 3dc + Z墙 + evap-z</span></button>
+        <button class="preset-btn" data-preset="anneal" type="button"><strong>OPV 干膜面内退火</strong><span>anisotropic-xy 锁 Lz 退火</span></button>
+        <button class="preset-btn" data-preset="transport" type="button"><strong>FMO KPM-TLT 输运</strong><span>相纯度 + 迁移率 + Origin CSV</span></button>
+        <button class="preset-btn" data-preset="npt" type="button"><strong>常规溶液/体相 NPT</strong><span>能量最小化 + 恒温恒压平衡</span></button>
+        <button class="preset-btn" data-preset="python" type="button"><strong>Python 5 行高阶 SDK</strong><span>全自动蒸发→退火→输运闭环</span></button>
+      </div>
+
+      <div class="panel-title"><span>2. 按你的体系微调参数（自动防呆校验）</span></div>
+      <div class="form-grid">
+        <label class="field">计算设备 (<code>--device</code>)
+          <select id="inp-device">
+            <option value="auto" selected>auto（有 N 卡自动用 GPU，否则多核 CPU）</option>
+            <option value="cuda">cuda（强制 NVIDIA GPU --fast）</option>
+            <option value="cpu">cpu（双精度 f64 多核参考核）</option>
+          </select>
+        </label>
+        <label class="field">溶剂残基名 (<code>--evap-template</code>)
+          <input id="inp-solv" type="text" value="CF" />
+        </label>
+        <label class="field">盒子 Z 轴总高 Lz (nm)
+          <input id="inp-lz" type="number" step="0.2" min="4.0" max="30.0" value="10.4" />
+        </label>
+        <label class="field">蒸发吸收线 <code>--evap-z</code> (nm)
+          <input id="inp-evapz" type="number" step="0.2" min="2.0" max="28.0" value="5.6" />
+        </label>
+        <label class="field">模拟温度 (K)
+          <input id="inp-temp" type="number" step="10" min="100" max="600" value="330" />
+        </label>
+        <label class="field">积分步数 (<code>--steps</code>)
+          <input id="inp-steps" type="number" step="500" min="100" max="5000000" value="5000" />
+        </label>
+      </div>
+
+      <div id="guard-msg" class="alert">✓ 参数几何校验通过：<code>evap_z = 5.6 nm</code> 位于湿膜表面上方，且距顶部 Z 墙（<code>10.4 nm</code>）留有 <code>4.8 nm</code> 充足真空缓冲带。</div>
+
+      <div class="panel-title"><span>3. 直接复制运行（已自动补齐防踩坑参数）</span></div>
+      <div class="code-wrap">
+        <button class="copy-btn" id="btn-copy" type="button">复制命令</button>
+        <pre id="code-out"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let activePreset = 'zero';
+    const canvas = document.getElementById('slab-canvas');
+    const ctx = canvas.getContext('2d');
+    const inpDevice = document.getElementById('inp-device');
+    const inpSolv = document.getElementById('inp-solv');
+    const inpLz = document.getElementById('inp-lz');
+    const inpEvapz = document.getElementById('inp-evapz');
+    const inpTemp = document.getElementById('inp-temp');
+    const inpSteps = document.getElementById('inp-steps');
+    const codeOut = document.getElementById('code-out');
+    const guardMsg = document.getElementById('guard-msg');
+    const kpiCf = document.getElementById('kpi-cf');
+
+    // Particle state in normalized XY [0..1] and physical Z [nm]
+    const FILM_TOP_NM = 3.6;
+    const polymers = [];
+    for (let i = 0; i < 48; i++) {
+      polymers.push({
+        x: 0.05 + 0.9 * Math.random(),
+        z: 0.35 + (FILM_TOP_NM - 0.5) * Math.random(),
+        donor: i % 2 === 0,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+    let solvents = [];
+    function resetSolvents() {
+      solvents = [];
+      for (let i = 0; i < 160; i++) {
+        solvents.push({
+          x: 0.04 + 0.92 * Math.random(),
+          z: 0.4 + 4.5 * Math.random(),
+          vx: (Math.random() - 0.5) * 0.004,
+          vz: 0.004 + Math.random() * 0.012,
+          alive: true
+        });
+      }
+    }
+    resetSolvents();
+    document.getElementById('btn-reset-sim').addEventListener('click', resetSolvents);
+
+    function buildCommand() {
+      const dev = inpDevice.value;
+      const fastFlag = dev === 'cpu' ? '' : ' --fast';
+      const solv = (inpSolv.value || 'CF').trim();
+      const lz = parseFloat(inpLz.value) || 10.4;
+      const ez = parseFloat(inpEvapz.value) || 5.6;
+      const temp = parseFloat(inpTemp.value) || 330;
+      const steps = parseInt(inpSteps.value, 10) || 5000;
+
+      if (ez >= lz - 0.4) {
+        guardMsg.className = 'alert warn';
+        guardMsg.textContent = `⚠ 警告：evap_z (${ez.toFixed(1)} nm) 太接近或超过了盒子顶墙 Lz (${lz.toFixed(1)} nm)，溶剂会被顶墙弹回而无法蒸发！建议设为 ${(lz * 0.55).toFixed(1)} nm 左右。`;
+      } else if (ez <= FILM_TOP_NM + 0.3) {
+        guardMsg.className = 'alert warn';
+        guardMsg.textContent = `⚠ 警告：evap_z (${ez.toFixed(1)} nm) 切入了下方湿膜内部（~${FILM_TOP_NM} nm），会导致液相溶剂瞬间被抽干！建议至少高于湿膜上表面 1.0 nm。`;
+      } else {
+        guardMsg.className = 'alert';
+        guardMsg.textContent = `✓ 参数几何校验通过：evap_z = ${ez.toFixed(1)} nm 位于湿膜上方，距顶部 Z 墙（Lz = ${lz.toFixed(1)} nm）留有 ${(lz - ez).toFixed(1)} nm 真空吸收区。`;
+      }
+
+      if (activePreset === 'zero') {
+        codeOut.textContent =
+`# 1. 安装（自动检测显卡下载预编译 CUDA 12 或多核 CPU 版）
+pip install -U dynamol
+
+# 2. 一键环境体检 + 3 项内置物理精度自检（无需任何输入文件！）
+dynamol doctor
+
+# 3. 一键实跑完整模拟与 CSV 分析（在任意空文件夹均可运行）
+dynamol demo --device ${dev}
+
+# 4. 释放一套 3,512 原子显式支链 PM6:Y6:CHCl3 真实薄膜工程到当前目录
+dynamol init my_opv_job --kit opv-fullatom`;
+      } else if (activePreset === 'evap') {
+        codeOut.textContent =
+`# OPV 旋涂湿膜原位溶剂挥发（注意：变原子数轨迹后缀必须用 .dmtj！）
+dynamol run --device ${dev}${fastFlag} \\
+  --gro my_opv_job/wet_film.gro --top my_opv_job/system.top \\
+  --minimize-steps 80 --cutoff 1.0 --dispcorr enerpres \\
+  --3dc --ewald-zfac 3.0 --z-walls \\
+  --lincs --temp ${temp} --tau-t 0.2 --no-barostat \\
+  --evap-z ${ez} --evap-every 25 --evap-template ${solv} \\
+  --dt 0.001 --steps ${steps} --stride 50 \\
+  --traj-out my_opv_job/out/evap.dmtj \\
+  --gro-out my_opv_job/out/dried.gro \\
+  --top-out my_opv_job/out/dried.top`;
+      } else if (activePreset === 'anneal') {
+        codeOut.textContent =
+`# 蒸发后干膜二维面内退火（--anisotropic-xy 严格锁定 Lz=${lz} nm，弛豫 XY 面内应力）
+dynamol run --device ${dev}${fastFlag} \\
+  --gro my_opv_job/out/dried.gro --top my_opv_job/out/dried.top -I my_opv_job/ff \\
+  --cutoff 1.0 --dispcorr enerpres --3dc --ewald-zfac 3.0 --z-walls \\
+  --anisotropic-xy --pressure 1.0 --tau-p 1.2 \\
+  --temp ${Math.max(temp, 350)} --temp-end 300 --tau-t 0.2 \\
+  --lincs --dt 0.001 --steps ${steps} --stride 50 \\
+  --traj-out my_opv_job/out/annealed.dmtj \\
+  --gro-out my_opv_job/out/final_300k.gro \\
+  --xvg-out my_opv_job/out/xvg --molnova-scene my_opv_job/out/molnova_scene.json`;
+      } else if (activePreset === 'transport') {
+        codeOut.textContent =
+`# 一键导出 20 张 Origin 绘图 CSV（相纯度、P2 取向、Thole 极化、FMO KPM-TLT 迁移率与双极性 ToF）
+dynamol transport my_opv_job/out/annealed.dmtj \\
+  --top my_opv_job/out/dried.top -I my_opv_job/ff \\
+  --ndx my_opv_job/index.ndx --donor-group Donor --acceptor-group Acceptor \\
+  --coupling-model fmo --polarizable --dynamic-coulomb --electrode-images \\
+  --dynamic-disorder --mode-specific-tlt --vib-spectrum \\
+  --kmc-mode all --csv-dir my_opv_job/out/transport_csv`;
+      } else if (activePreset === 'npt') {
+        codeOut.textContent =
+`# 常规三维周期溶液 / 体相聚合物：能量最小化 + 恒温恒压 NPT 平衡
+dynamol run --device ${dev}${fastFlag} \\
+  --gro system.gro --top topol.top \\
+  --minimize-steps 150 --cutoff 1.0 --lj-modifier shift --dispcorr enerpres \\
+  --lincs --dt 0.002 --steps ${steps} --stride 100 \\
+  --temp ${temp} --tau-t 0.2 --pressure 1.0 --tau-p 1.0 \\
+  --traj-out runs/npt.xtc --gro-out runs/npt_final.gro --checkpoint-out runs/npt.cpt`;
+      } else if (activePreset === 'python') {
+        codeOut.textContent =
+`from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
+
+sim = Simulation(
+    "my_opv_job/wet_film.gro",
+    "my_opv_job/system.top",
+    work_dir="opv_sdk_run",
+    device="${dev}",
+    fast=${dev !== 'cpu' ? 'True' : 'False'},
+)
+stages = sim.evaporate(
+    EvaporationProtocol(evap_z_nm=${ez}, evap_template="${solv}", evap_steps=${steps}, evap_temp_k=${temp})
+)
+report = OPVTransportPipeline(
+    stages["evap"].top_out,
+    ndx="my_opv_job/index.ndx",
+    donor_group="Donor",
+    acceptor_group="Acceptor",
+).run(stages["anneal"].traj_out, csv_dir="opv_sdk_run/transport_csv")
+print(report.summary())`;
+      }
+    }
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activePreset = btn.dataset.preset;
+        buildCommand();
+      });
+    });
+    [inpDevice, inpSolv, inpLz, inpEvapz, inpTemp, inpSteps].forEach((el) => {
+      el.addEventListener('input', buildCommand);
+      el.addEventListener('change', buildCommand);
+    });
+
+    document.getElementById('btn-copy').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-copy');
+      try {
+        await navigator.clipboard.writeText(codeOut.textContent);
+        btn.textContent = '已复制 ✓';
+        btn.classList.add('ok');
+        setTimeout(() => { btn.textContent = '复制命令'; btn.classList.remove('ok'); }, 1400);
+      } catch (_) {}
+    });
+
+    function drawFrame(ts) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const W = rect.width, H = rect.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const lz = Math.max(4.0, parseFloat(inpLz.value) || 10.4);
+      const ez = Math.min(lz, Math.max(1.0, parseFloat(inpEvapz.value) || 5.6));
+      const padL = 56, padR = 20, padT = 22, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const zToY = (z) => padT + plotH * (1 - z / lz);
+
+      // Top absorption zone shading
+      const yEvap = zToY(ez);
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.11)';
+      ctx.fillRect(padL, padT, plotW, Math.max(0, yEvap - padT));
+
+      // Wet film zone shading
+      const yFilm = zToY(Math.min(lz, FILM_TOP_NM));
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.07)';
+      ctx.fillRect(padL, yFilm, plotW, (padT + plotH) - yFilm);
+
+      // Z-walls at z=0 and z=Lz
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(padL, padT, plotW, plotH);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px monospace';
+      ctx.fillText(`z = Lz (${lz.toFixed(1)} nm) [顶部 9-3 Z-Wall]`, padL + 8, padT + 14);
+      ctx.fillText('z = 0.0 nm [底部基底 9-3 Z-Wall]', padL + 8, padT + plotH - 7);
+
+      // evap-z dashed line
+      ctx.save();
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(padL, yEvap);
+      ctx.lineTo(padL + plotW, yEvap);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = '#fda4af';
+      ctx.fillText(`--evap-z ${ez.toFixed(1)} nm (溶剂越过此线整分子移除)`, padL + 8, Math.max(padT + 28, yEvap - 6));
+
+      // Draw donor/acceptor conjugated segments
+      polymers.forEach((p) => {
+        const px = padL + p.x * plotW;
+        const pz = Math.min(lz - 0.3, p.z + Math.sin(ts * 0.002 + p.phase) * 0.04);
+        const py = zToY(pz);
+        ctx.strokeStyle = p.donor ? '#38bdf8' : '#fb923c';
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px - 11, py);
+        ctx.lineTo(px + 11, py);
+        ctx.stroke();
+      });
+
+      // Update & draw chloroform solvent molecules
+      let aliveCount = 0;
+      const tempFactor = Math.max(0.4, (parseFloat(inpTemp.value) || 330) / 330);
+      solvents.forEach((s) => {
+        if (!s.alive) return;
+        s.x += s.vx * tempFactor;
+        s.z += (s.vz * 0.45 + (Math.random() - 0.42) * 0.035) * tempFactor;
+        if (s.x < 0.02) s.x += 0.96;
+        if (s.x > 0.98) s.x -= 0.96;
+        if (s.z < 0.25) { s.z = 0.25; s.vz = Math.abs(s.vz); }
+        if (s.z >= lz - 0.15) { s.z = lz - 0.15; }
+        if (s.z >= ez && ez < lz - 0.2) {
+          s.alive = false;
+          return;
+        }
+        aliveCount++;
+        const sx = padL + s.x * plotW;
+        const sy = zToY(s.z);
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.1, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      kpiCf.textContent = `${aliveCount} / 160`;
+      requestAnimationFrame(drawFrame);
+    }
+
+    buildCommand();
+    requestAnimationFrame(drawFrame);
+  </script>
+</body>
+</html>

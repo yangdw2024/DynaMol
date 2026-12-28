@@ -1070,11 +1070,16 @@ impl BlockStats {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let usage = "usage: dynamol analyze <traj.dmtj|traj.xtc> [--top <system.top>] [--ndx <index.ndx>] [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--frame-stride 1] [--max-frames N] [--blocks 5] [--eq-skip 0.0] [--n-interfaces 2] [--thermo <run.json>] [--csv-dir <dir>]";
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{usage}\n\nEXAMPLE:\n  dynamol analyze traj.xtc --top system.top --eq-skip 0.2 --csv-dir analysis_csv");
+        return Ok(());
+    }
     if args.is_empty() {
-        return Err(
-            "usage: dynamol analyze <traj.dmtj|traj.xtc> [--z-bins 20] [--rdf-rmax 1.2] [--rdf-bins 60] [--rdf-atom-types ca,cc,cd] [--rdf-residues R1,R2] [--ie-cutoff 1.0] [--fvr-spacing 0.10] [--fvr-probe-nm 0.0] [--frame-stride 1] [--max-frames N] [--blocks 5] [--eq-skip 0.0] [--n-interfaces 2] [--thermo <run.json>] [--top <system.top>] [--csv-dir <dir>]"
-                .into(),
-        );
+        return Err(usage.into());
     }
     let path = PathBuf::from(&args[0]);
     let mut z_bins = 20usize;

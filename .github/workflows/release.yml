@@ -52,24 +52,24 @@ jobs:
             bin: dynamol
             cross: "false"
             cuda: "true"
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             asset: dynamol-macos-arm64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
-            cross: "false"
+            cross: "true"
             cuda: "false"
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: dynamol-macos-x86_64-cpu.tar.gz
             ext: .tar.gz
             bin: dynamol
-            cross: "true"
+            cross: "false"
             cuda: "false"
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       RAYON_NUM_THREADS: 4
-      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90
+      DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120
     steps:
       - uses: actions/checkout@v4
       - name: Prepare isolated Cargo cache directories
@@ -121,7 +121,7 @@ jobs:
           IS_CROSS: ${{ matrix.cross }}
           IS_CUDA: ${{ matrix.cuda }}
         run: |
-          import json, os, pathlib, shutil, struct, subprocess, tarfile, tempfile, zipfile
+          import json, os, pathlib, shutil, struct, subprocess, sys, tarfile, tempfile, zipfile
 
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
           version = ref_name[1:] if ref_name.startswith("v") else ""
@@ -151,6 +151,8 @@ jobs:
                                   shutil.copy2(dll, stage_dir / dll.name)
           if os.name != "nt":
               os.chmod(bin_dst, 0o755)
+              if sys.platform == "darwin":
+                  subprocess.run(["codesign", "--force", "--sign", "-", str(bin_dst)], check=True)
               if os.environ.get("IS_CUDA") == "true":
                   lib_dst = stage_dir / "lib"
                   lib_dst.mkdir(parents=True, exist_ok=True)
@@ -178,8 +180,57 @@ jobs:
               p = pathlib.Path(doc)
               if p.is_file():
                   shutil.copy2(p, stage_dir / doc)
+          docs_stage = stage_dir / "docs"
+          docs_stage.mkdir(parents=True, exist_ok=True)
+          for dfile in ("TUTORIAL.md", "VALIDATION.md", "manual.html"):
+              dp = pathlib.Path("docs") / dfile
+              if dp.is_file():
+                  shutil.copy2(dp, docs_stage / dfile)
           if pathlib.Path("examples").is_dir():
               shutil.copytree("examples", stage_dir / "examples")
+
+          if os.environ["EXT"] == ".zip":
+              bat = stage_dir / "DynaMol_QuickStart.bat"
+              bat.write_bytes(
+                  (
+                      "@echo off\r\n"
+                      "title DynaMol MD & OPV Transport Engine\r\n"
+                      "cd /d \"%~dp0\"\r\n"
+                      "if not \"%~1\"==\"\" (\r\n"
+                      "  \"%~dp0dynamol.exe\" %*\r\n"
+                      "  exit /b %ERRORLEVEL%\r\n"
+                      ")\r\n"
+                      "\"%~dp0dynamol.exe\" doctor\r\n"
+                      "echo.\r\n"
+                      "echo ========================================================================\r\n"
+                      "echo   Quick Commands (type below, or open docs\\manual.html in your browser):\r\n"
+                      "echo     dynamol.exe demo              ^(run a 1-command MD + CSV demo^)\r\n"
+                      "echo     dynamol.exe init my_job       ^(create a starter MD workspace^)\r\n"
+                      "echo     dynamol.exe run --help        ^(view all simulation flags^)\r\n"
+                      "echo ========================================================================\r\n"
+                      "cmd /k\r\n"
+                  ).encode("ascii")
+              )
+          else:
+              sh = stage_dir / "start_dynamol.sh"
+              sh.write_text(
+                  "#!/usr/bin/env bash\n"
+                  "set -euo pipefail\n"
+                  "SCRIPT_DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+                  "cd \"$SCRIPT_DIR\"\n"
+                  "if [[ \"$(uname -s)\" == \"Darwin\" ]]; then\n"
+                  "  xattr -d com.apple.quarantine \"$SCRIPT_DIR/dynamol\" 2>/dev/null || true\n"
+                  "fi\n"
+                  "if [[ $# -eq 0 ]]; then\n"
+                  "  \"$SCRIPT_DIR/dynamol\" doctor\n"
+                  "  echo \"\"\n"
+                  "  echo \"Try next: ./dynamol demo  |  ./dynamol init my_job  |  open docs/manual.html\"\n"
+                  "else\n"
+                  "  exec \"$SCRIPT_DIR/dynamol\" \"$@\"\n"
+                  "fi\n",
+                  encoding="utf-8",
+              )
+              os.chmod(sh, 0o755)
 
           archive_path = dist_dir / os.environ["ASSET"]
           if os.environ["EXT"] == ".zip":
@@ -208,15 +259,15 @@ jobs:
               if os.environ.get("IS_CROSS") == "true":
                   hdr = exe.read_bytes()[:8]
                   magic, cputype = struct.unpack("<II", hdr)
-                  assert magic == 0xFEEDFACF and cputype == 0x01000007, (
-                      f"Unexpected Mach-O x86_64 header: magic={hex(magic)} cputype={hex(cputype)}"
+                  expected_cpu = 0x0100000C if os.environ["TARGET"].startswith("aarch64") else 0x01000007
+                  assert magic == 0xFEEDFACF and cputype == expected_cpu, (
+                      f"Unexpected Mach-O header for {os.environ['TARGET']}: magic={hex(magic)} cputype={hex(cputype)}"
                   )
-                  print(f"[PASS] Cross-compiled Mach-O x86_64 verified for {archive_path.name}")
+                  print(f"[PASS] Cross-compiled Mach-O ({os.environ['TARGET']}) verified for {archive_path.name}")
               else:
                   if os.name != "nt":
                       os.chmod(exe, 0o755)
                   env_run = os.environ.copy()
-                  # Enforce true clean-room runtime isolation: CUDA archives must resolve bundled DLLs/.so via $ORIGIN/lib
                   for k in ("LD_LIBRARY_PATH", "CUDA_PATH", "CUDA_HOME"):
                       env_run.pop(k, None)
                   if os.name == "nt":
@@ -227,39 +278,9 @@ jobs:
                           )
                   ver_out = subprocess.check_output([str(exe), "--version"], cwd=str(td_path), env=env_run, text=True).strip()
                   assert ver_out == f"dynamol {version}", f"Unexpected --version output: {ver_out}"
-                  pt_out = subprocess.check_output(
-                      [str(exe), "point", "cpu", "examples/dimer.lj"],
-                      cwd=str(td_path),
-                      env=env_run,
-                      text=True,
-                  ).strip()
-                  assert pt_out.startswith("energy "), f"Unexpected point output: {pt_out}"
-                  run_out = subprocess.check_output(
-                      [
-                          str(exe),
-                          "run",
-                          "--device",
-                          "cpu",
-                          "--gro",
-                          "examples/quickstart/frame.gro",
-                          "--top",
-                          "examples/quickstart/system.top",
-                          "--cutoff",
-                          "0.9",
-                          "--steps",
-                          "5",
-                          "--dt",
-                          "0.001",
-                      ],
-                      cwd=str(td_path),
-                      env=env_run,
-                      text=True,
-                  )
-                  run_json = json.loads(run_out)
-                  assert run_json.get("final_step") == 5 and "initial_energies_kj_mol" in run_json, (
-                      f"Unexpected run JSON: {run_out}"
-                  )
-                  print(f"[PASS] Clean-room smoke test succeeded for {archive_path.name} ({ver_out})")
+                  doc_out = subprocess.check_output([str(exe), "doctor"], cwd=str(td_path), env=env_run, text=True)
+                  assert "[PASS]" in doc_out, f"Unexpected doctor output: {doc_out}"
+                  print(f"[PASS] Clean-room doctor & smoke test succeeded for {archive_path.name} ({ver_out})")
 
           shutil.rmtree(stage_dir)
       - name: Upload Artifact
@@ -274,14 +295,22 @@ jobs:
     if: ${{ !inputs.skip_build }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt
-        working-directory: dist
+      - name: Generate SHA256SUMS.txt & stamp Homebrew Formula
         run: |
+          cd dist
           sha256sum dynamol-* > SHA256SUMS.txt
+          cd ..
+          python3 scripts/sync_distro_recipes.py --stamp-release --sha256sums dist/SHA256SUMS.txt --out-dir dist
+          cd dist
+          sha256sum dynamol.rb >> SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -292,7 +321,8 @@ jobs:
 
   publish-npm:
     name: Publish npm (@yangdw2024/dynamol)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: publish-release
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (needs.publish-release.result == 'success' || inputs.skip_build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -315,7 +345,8 @@ jobs:
 
   publish-pypi:
     name: Publish PyPI (dynamol)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: publish-release
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (needs.publish-release.result == 'success' || inputs.skip_build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

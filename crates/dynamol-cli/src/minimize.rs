@@ -46,8 +46,16 @@ fn write_geometry(path: &Path, cell: Cell, positions: &[Vec3], lj: Lj) -> std::i
 }
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let usage = "usage: dynamol minimize --softcore <input.lj> <max-attempts> <new-output-dir> [alpha lambda]";
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{usage}");
+        return Ok(());
+    }
     let [mode, input, budget, destination, settings @ ..] = args else {
-        return Err("usage: dynamol minimize --softcore <input.lj> <max-attempts> <new-output-dir> [alpha lambda]".into());
+        return Err(usage.into());
     };
     if mode != "--softcore" {
         return Err("expected minimize --softcore".into());

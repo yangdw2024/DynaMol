@@ -2,6 +2,29 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [1.21.0] - 2026-12-28
+
+Zero-threshold onboarding, interactive WaveCraft-grade web manual/sandbox, Python SDK & Windows UTF-8 hardening, and Release-first registry gating.
+
+### Added
+- **Zero-Threshold Offline CLI Onboarding (`crates/dynamol-cli/src/onboarding.rs`, `DynaMol_QuickStart.bat`, `start_dynamol.sh`)**:
+  - Added `dynamol doctor` (`--self-test`), `dynamol demo`, and `dynamol init <dir> [--kit quickstart|opv-fullatom]` with embedded topologies so new users can diagnose CPU/CUDA, run a 5-second MD + CSV demo, and scaffold editable jobs from any empty folder without external files.
+  - Added double-click-safe Windows (`DynaMol_QuickStart.bat`) and Unix (`start_dynamol.sh`) release launchers.
+- **Interactive Web Documentation Suite (`docs/manual.html`, `docs/demo.html`, `docs/TUTORIAL.md`, `docs/index.html`)**:
+  - Added a searchable 12-chapter Chinese user manual (`docs/manual.html`, also bundled in every release archive) and a zero-install 2D OPV thin-film evaporation interactive sandbox & CLI/Python command builder (`docs/demo.html`).
+- **Conda-Forge & Homebrew Packaging Recipes (`packaging/conda-forge/recipe.yaml`, `packaging/homebrew/dynamol.rb`, `scripts/sync_distro_recipes.py`)**:
+  - Added CEP-13 `rattler-build` conda-forge recipe and auto-stamped Homebrew formula verified in CI.
+
+### Fixed
+- **Complete CLI Usability (`crates/dynamol-cli/src/*.rs`)**:
+  - Fixed `--help` (`exit 0`) across all 23 CLI subcommands, added native `--device auto` GPU-with-CPU-fallback routing in the CLI, and auto-created missing parent directories for nested output paths.
+- **High-Level Python SDK & Chinese Windows (`cp936`) Resilience (`packaging/pypi/src/dynamol/workflows.py`, `sdk.py`)**:
+  - Added default `work_dir` (`./dynamol_run`), automatic relative `.itp`/`ff/` mirroring for self-contained post-evaporation topologies, `Simulation.evaporate()`, `StageResults` aliases, `TransportReport.summary()`, and explicit UTF-8 subprocess decoding (`encoding="utf-8", errors="replace"`).
+- **Release Gate & CUDA `sm_120` Coverage (`.github/workflows/release.yml`, `ci.yml`)**:
+  - Gated `publish-npm` and `publish-pypi` on `publish-release` (`needs: publish-release`) to prevent orphaned registry releases, pinned `macos-15-intel` for deterministic macOS universal/Intel builds, and added Blackwell `sm_120` to `DYNAMOL_CUDA_ARCH`.
+- **Documentation & Author Metadata Alignment (`README*.md`, `examples/workflow_*.json`, `CITATION.cff`, `paper/paper.md`)**:
+  - Replaced placeholder paths in example workflow JSONs with working bundled kits, aligned prebuilt CUDA 12 documentation across all READMEs, and unified author metadata (`Dewu Yang`, ORCID `0009-0006-6247-4924`).
+
 ## [1.20.0] - 2026-12-28
 
 Phase 2 usability, full-atom OPV reproducibility, and JOSS submission-readiness release adding **native GROMACS `.ndx` index group support**, a **self-contained full-atom explicit-alkyl-side-chain PM6:Y6 + CHCl₃ benchmark kit (`3,512` atoms)**, a **high-level Python workflow SDK (`Simulation`, `EvaporationProtocol`, `OPVTransportPipeline`)**, an **8-repository ecosystem E2E contract gate**, and a **3-minute free-T4 Google Colab notebook**.

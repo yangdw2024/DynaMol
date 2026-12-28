@@ -64,13 +64,40 @@ class SimulationResult:
         return read_telemetry_jsonl(self.telemetry_jsonl)
 
 
+class StageResults(dict[str, SimulationResult]):
+    """Dictionary of multi-stage MD results supporting both canonical keys
+    (`minimize`, `evaporation`, `annealing`) and concise aliases (`em`, `evap`, `anneal`).
+    """
+
+    _ALIASES = {
+        "em": "minimize",
+        "min": "minimize",
+        "evap": "evaporation",
+        "anneal": "annealing",
+    }
+
+    def _canon(self, key: str) -> str:
+        return self._ALIASES.get(key, key)
+
+    def __getitem__(self, key: str) -> SimulationResult:
+        return super().__getitem__(self._canon(key))
+
+    def __contains__(self, key: object) -> bool:
+        if isinstance(key, str):
+            return super().__contains__(self._canon(key))
+        return super().__contains__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return super().get(self._canon(key), default)
+
+
 @dataclass
 class Simulation:
     """High-level object-oriented wrapper around `dynamol run`."""
 
-    gro: Path
-    top: Path
-    work_dir: Path
+    gro: Path | str
+    top: Path | str
+    work_dir: Path | str = Path("dynamol_run")
     device: str = "auto"
     fast: bool = True
     cutoff_nm: float = 1.0
@@ -81,10 +108,45 @@ class Simulation:
     binary: Path | str | None = None
 
     def __post_init__(self) -> None:
+        import re
+        import shutil
+
         self.gro = Path(self.gro).resolve()
         self.top = Path(self.top).resolve()
         self.work_dir = Path(self.work_dir).resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        # Mirror relative `.itp` includes and sibling `ff/` into `work_dir` so generated
+        # post-evaporation `.top` files inside `work_dir` remain 100% self-contained.
+        src_dir = self.top.parent
+        if src_dir != self.work_dir:
+            for itp in src_dir.glob("*.itp"):
+                dst = self.work_dir / itp.name
+                if not dst.exists():
+                    shutil.copy2(itp, dst)
+            ff_src = src_dir / "ff"
+            ff_dst = self.work_dir / "ff"
+            if ff_src.is_dir():
+                shutil.copytree(ff_src, ff_dst, dirs_exist_ok=True)
+            try:
+                top_txt = self.top.read_text(encoding="utf-8", errors="replace")
+                for rel_inc in re.findall(r'^\s*#include\s+"([^"]+)"', top_txt, flags=re.MULTILINE):
+                    inc_p = Path(rel_inc)
+                    if not inc_p.is_absolute() and ".." not in inc_p.parts:
+                        cand = src_dir / inc_p
+                        dst_inc = self.work_dir / inc_p
+                        if cand.is_file() and not dst_inc.exists():
+                            dst_inc.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(cand, dst_inc)
+            except OSError:
+                pass
+        # Automatically include sibling `ff/` force-field directory if present next to `top`
+        auto_incs: list[Path | str] = list(self.include_dirs)
+        ff_sibling = self.top.parent / "ff"
+        if ff_sibling.is_dir() and all(Path(p).resolve() != ff_sibling for p in auto_incs):
+            auto_incs.append(ff_sibling)
+        if all(Path(p).resolve() != self.top.parent for p in auto_incs):
+            auto_incs.append(self.top.parent)
+        self.include_dirs = tuple(auto_incs)
 
     def _exe(self) -> str:
         return str(Path(self.binary).resolve()) if self.binary else str(ensure_binary())
@@ -122,7 +184,7 @@ class Simulation:
         return args
 
     def minimize(self, steps: int = 80, step_nm: float = 0.005, gro_out: Path | str | None = None) -> SimulationResult:
-        out_gro = Path(gro_out).resolve() if gro_out else self.work_dir / "minimized.gro"
+        out_gro = Path(gro_out).resolve() if gro_out else Path(self.work_dir) / "minimized.gro"
         cmd = [
             *self._base_args(self._resolved_device()),
             "--minimize-steps",
@@ -134,10 +196,22 @@ class Simulation:
             "--gro-out",
             str(out_gro),
         ]
-        proc = subprocess.run(cmd, cwd=str(self.work_dir), capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(self.work_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         if proc.returncode != 0:
             raise RuntimeError(f"DynaMol minimize failed: {proc.stderr or proc.stdout}")
-        return SimulationResult(raw=json.loads(proc.stdout), gro_out=out_gro, top_out=self.top)
+        return SimulationResult(raw=json.loads(proc.stdout), gro_out=out_gro, top_out=Path(self.top))
+
+    def evaporate(self, protocol: EvaporationProtocol) -> StageResults:
+        """Execute a multi-stage `EvaporationProtocol` (EM -> In-Situ Evaporation -> 2D Annealing)."""
+        return protocol.execute(self)
 
     def run(
         self,
@@ -193,6 +267,8 @@ class Simulation:
                 cmd.append("--semiisotropic")
             elif barostat == "anisotropic":
                 cmd.append("--anisotropic")
+        else:
+            cmd.append("--no-barostat")
         if lincs:
             cmd.append("--lincs")
         if hmr is not None:
@@ -228,7 +304,15 @@ class Simulation:
         if scene_p:
             cmd.extend(["--molnova-scene", str(scene_p)])
 
-        proc = subprocess.run(cmd, cwd=str(self.work_dir), capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(self.work_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         if proc.returncode != 0:
             raise RuntimeError(f"DynaMol run ({stage_name}) failed: {proc.stderr or proc.stdout}")
         return SimulationResult(
@@ -247,7 +331,7 @@ class Simulation:
             from ase import Atoms  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ImportError("ase is required for to_ase_atoms(); install with `pip install ase`") from exc
-        atoms_list, box_nm = _parse_gro(self.gro)
+        atoms_list, box_nm = _parse_gro(Path(self.gro))
         symbols = [a["element"] for a in atoms_list]
         positions_ang = [[c * 10.0 for c in a["pos_nm"]] for a in atoms_list]
         cell_ang = [b * 10.0 for b in box_nm]
@@ -270,13 +354,14 @@ class EvaporationProtocol:
     ewald_zfac: float = 3.0
     lincs: bool = True
 
-    def execute(self, sim: Simulation) -> dict[str, SimulationResult]:
-        em = sim.minimize(steps=60, gro_out=sim.work_dir / "stage1_em.gro")
+    def execute(self, sim: Simulation) -> StageResults:
+        wdir = Path(sim.work_dir)
+        em = sim.minimize(steps=60, gro_out=wdir / "stage1_em.gro")
         assert em.gro_out is not None
         sim_evap = Simulation(
             gro=em.gro_out,
             top=sim.top,
-            work_dir=sim.work_dir,
+            work_dir=wdir,
             device=sim.device,
             fast=sim.fast,
             cutoff_nm=sim.cutoff_nm,
@@ -298,16 +383,16 @@ class EvaporationProtocol:
             evap_every=self.evap_every,
             evap_template=self.evap_template,
             stage_name="evaporation",
-            gro_out=sim.work_dir / "stage2_evap.gro",
-            top_out=sim.work_dir / "stage2_evap.top",
-            traj_out=sim.work_dir / "stage2_evap.dmtj",
-            telemetry_jsonl=sim.work_dir / "stage2_evap_telemetry.jsonl",
+            gro_out=wdir / "stage2_evap.gro",
+            top_out=wdir / "stage2_evap.top",
+            traj_out=wdir / "stage2_evap.dmtj",
+            telemetry_jsonl=wdir / "stage2_evap_telemetry.jsonl",
         )
         assert evap.gro_out is not None and evap.top_out is not None
         sim_ann = Simulation(
             gro=evap.gro_out,
             top=evap.top_out,
-            work_dir=sim.work_dir,
+            work_dir=wdir,
             device=sim.device,
             fast=sim.fast,
             cutoff_nm=sim.cutoff_nm,
@@ -329,13 +414,13 @@ class EvaporationProtocol:
             z_walls=True,
             ewald_zfac=self.ewald_zfac,
             stage_name="annealing_2d",
-            gro_out=sim.work_dir / "stage3_annealed.gro",
-            traj_out=sim.work_dir / "stage3_annealed.dmtj",
-            telemetry_jsonl=sim.work_dir / "stage3_anneal_telemetry.jsonl",
-            xvg_dir=sim.work_dir / "xvg",
-            molnova_scene=sim.work_dir / "molnova_scene.json",
+            gro_out=wdir / "stage3_annealed.gro",
+            traj_out=wdir / "stage3_annealed.dmtj",
+            telemetry_jsonl=wdir / "stage3_anneal_telemetry.jsonl",
+            xvg_dir=wdir / "xvg",
+            molnova_scene=wdir / "molnova_scene.json",
         )
-        return {"minimize": em, "evaporation": evap, "annealing": anneal}
+        return StageResults({"minimize": em, "evaporation": evap, "annealing": anneal})
 
 
 @dataclass
@@ -366,19 +451,51 @@ class TransportReport:
         e = self.elec_mu_tlt_iso
         return self.hole_mu_tlt_iso / e if e > 0.0 else 0.0
 
+    def summary(self) -> str:
+        """Return a human-readable scientific summary of morphology and transport observables."""
+        dp = self.morphology_adv.get("domain_purity", {})
+        ed = self.morphology_adv.get("energetic_disorder", {})
+        ex = self.morphology_adv.get("exciton_dynamics", {})
+        bp = self.morphology_adv.get("bipolar_device_proxy", {})
+        tlt = self.tlt
+        lines = [
+            "=== DynaMol OPV Morphology & Quantum Transport Summary ===",
+            f"  Domain Purity / Interface : purity={dp.get('mean_domain_purity', 0.0):.4f}, "
+            f"D/A area={dp.get('da_interface_area_nm2', 0.0):.3f} nm^2",
+            f"  Polarizable Disorder (eV) : donor_sigma={ed.get('donor_sigma_e_pol_ev', ed.get('donor_sigma_e_ev', 0.0)):.4f}, "
+            f"acceptor_sigma={ed.get('acceptor_sigma_e_pol_ev', ed.get('acceptor_sigma_e_ev', 0.0)):.4f}",
+            f"  300 K KPM-TLT mu_iso      : hole={self.hole_mu_tlt_iso:.3e} cm^2/Vs, "
+            f"electron={self.elec_mu_tlt_iso:.3e} cm^2/Vs (mu_h/mu_e={self.mobility_ratio_h_over_e:.3f})",
+            f"  300 K KPM-TLT mu_z        : hole={float(tlt.get('hole_mu_tlt_z_cm2_vs', 0.0)):.3e} cm^2/Vs, "
+            f"electron={float(tlt.get('elec_mu_tlt_z_cm2_vs', 0.0)):.3e} cm^2/Vs",
+        ]
+        if ex:
+            lines.append(
+                f"  Exciton Diffusion         : L_D={float(ex.get('exciton_diffusion_length_nm', 0.0)):.3f} nm, "
+                f"eta_CT={float(ex.get('ct_dissociation_yield', ex.get('eta_ct', 0.0))):.4f}"
+            )
+        if bp:
+            lines.append(
+                f"  3D Bipolar ToF kMC        : t_transit={float(bp.get('mean_transit_time_ns', bp.get('t_transit_ns', 0.0))):.3f} ns, "
+                f"recombined_frac={float(bp.get('recombined_fraction', bp.get('recombined_frac', 0.0))):.4f}"
+            )
+        if self.csv_dir:
+            lines.append(f"  Origin CSV Directory      : {self.csv_dir}")
+        return "\n".join(lines)
+
 
 @dataclass
 class OPVTransportPipeline:
     """High-level wrapper around `dynamol transport` supporting `.ndx` groups and CalChem couplings."""
 
-    top: Path
+    top: Path | str
     donor_templates: Sequence[str] = field(default_factory=tuple)
     acceptor_templates: Sequence[str] = field(default_factory=tuple)
-    ndx: Path | None = None
+    ndx: Path | str | None = None
     donor_group: str | None = None
     acceptor_group: str | None = None
     coupling_model: str = "fmo"
-    coupling_json: Path | None = None
+    coupling_json: Path | str | None = None
     polarizable: bool = True
     dynamic_coulomb: bool = True
     electrode_images: bool = True
@@ -394,12 +511,13 @@ class OPVTransportPipeline:
 
     def run(self, traj: Path | str, csv_dir: Path | str | None = None) -> TransportReport:
         exe = str(Path(self.binary).resolve()) if self.binary else str(ensure_binary())
+        top_resolved = Path(self.top).resolve()
         cmd = [
             exe,
             "transport",
             str(Path(traj).resolve()),
             "--top",
-            str(Path(self.top).resolve()),
+            str(top_resolved),
             "--coupling-model",
             self.coupling_model,
             "--kmc-mode",
@@ -433,14 +551,24 @@ class OPVTransportPipeline:
         cmd.append("--mode-specific-tlt" if self.mode_specific_tlt else "--no-mode-specific-tlt")
         if self.vib_spectrum:
             cmd.append("--vib-spectrum")
-        for inc in self.include_dirs:
+        incs = list(self.include_dirs)
+        if (top_resolved.parent / "ff").is_dir():
+            incs.append(top_resolved.parent / "ff")
+        for inc in incs:
             cmd.extend(["--include-dir", str(Path(inc).resolve())])
         csv_p = Path(csv_dir).resolve() if csv_dir else None
         if csv_p:
             csv_p.mkdir(parents=True, exist_ok=True)
             cmd.extend(["--csv-dir", str(csv_p)])
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         if proc.returncode != 0:
             raise RuntimeError(f"DynaMol transport failed: {proc.stderr or proc.stdout}")
         return TransportReport(raw=json.loads(proc.stdout), csv_dir=csv_p)

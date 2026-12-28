@@ -8,7 +8,8 @@ tags:
   - machine-learning potentials
   - transient localization theory
 authors:
-  - name: Dewei Yang
+  - name: Dewu Yang
+    orcid: 0009-0006-6247-4924
     affiliation: 1
 affiliations:
   - name: Independent Researcher

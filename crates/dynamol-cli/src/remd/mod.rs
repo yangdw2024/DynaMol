@@ -230,7 +230,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 device = match d.as_str() {
                     "cpu" => DeviceKind::Cpu,
                     "cuda" | "gpu" => DeviceKind::Cuda,
-                    _ => return Err(format!("unknown --device '{d}' (expected cpu|cuda)")),
+                    "auto" => {
+                        if crate::onboarding::resolve_auto_device(None) == "cuda" {
+                            DeviceKind::Cuda
+                        } else {
+                            DeviceKind::Cpu
+                        }
+                    }
+                    _ => return Err(format!("unknown --device '{d}' (expected auto|cpu|cuda)")),
                 };
             }
             "--fast" => fast_mode = true,

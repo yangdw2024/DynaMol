@@ -197,11 +197,18 @@ fn write_xtc_frames(path: &Path, frames: &[&TrajFrame]) -> Result<(), String> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.is_empty() {
-        return Err(
-            "usage: dynamol export <traj.dmtj|traj.xtc> --out <prefix> --format gro|pdb|xtc [--top <system.top>] [--gro <frame.gro>] [--frame-stride 1] [--max-frames N]"
-                .into(),
+    let usage = "usage: dynamol export <traj.dmtj|traj.xtc> --out <prefix> --format gro|pdb|xtc [--top <system.top>] [--gro <frame.gro>] [--frame-stride 1] [--max-frames N]";
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.as_str(), "-h" | "--help" | "help"))
+    {
+        println!(
+            "{usage}\n\nEXAMPLE:\n  dynamol export traj.xtc --out exported/vis --format pdb --gro frame.gro --top system.top"
         );
+        return Ok(());
+    }
+    if args.is_empty() {
+        return Err(usage.into());
     }
     let traj_path = PathBuf::from(&args[0]);
     let mut out_prefix: Option<PathBuf> = None;
@@ -241,6 +248,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     let prefix = out_prefix.ok_or("missing --out <prefix>")?;
+    crate::onboarding::ensure_parent_dir(&prefix)?;
     let frames = read_trajectory_strided(&traj_path, frame_stride, max_frames)?;
     if frames.is_empty() {
         return Err("trajectory contains zero frames".into());

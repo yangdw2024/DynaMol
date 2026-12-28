@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DynaMol 中文完整使用手册 · 从零上手分子动力学与 OPV 薄膜输运</title>
+  <meta name="description" content="DynaMol 零门槛中文完整使用手册：安装与一键体检、GROMACS 输入文件白话图解、如何准备自己的分子、OPV 薄膜原位溶剂蒸发配方、20 张 Origin CSV 字典、自由能 REMD/MBAR、混合 ML/MM 与常见报错急救 FAQ。" />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-subtle: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --term-bg: #0b1120;
+      --term-text: #e2e8f0;
+      --radius: 14px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.72;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--font-mono); font-size: 0.89em; background: var(--surface-muted); padding: 1px 6px; border-radius: 5px; }
+    pre { margin: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(255,255,255,0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1200px; margin: 0 auto; padding: 0 20px; height: 60px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; }
+    .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); border: 1px solid rgba(37,99,235,0.2); }
+    .top-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 9px;
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+      font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-muted); text-decoration: none; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); color: #fff; }
+    .layout { max-width: 1200px; margin: 0 auto; padding: 26px 20px 80px; display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 30px; }
+    aside { position: sticky; top: 80px; align-self: start; max-height: calc(100vh - 100px); overflow-y: auto; }
+    .search-box { width: 100%; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 13px; margin-bottom: 12px; background: #fff; }
+    .search-box:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+    .toc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+    .toc a {
+      display: block; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; color: var(--ink-muted); text-decoration: none;
+      border-left: 2px solid transparent;
+    }
+    .toc a:hover { background: var(--surface-muted); color: var(--ink); }
+    .toc a.active { background: var(--primary-soft); color: var(--primary); border-left-color: var(--primary); font-weight: 600; }
+    article { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 30px 34px; box-shadow: var(--shadow-sm); min-width: 0; }
+    .hero h1 { margin: 0 0 8px; font-size: 29px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--ink-muted); font-size: 14.5px; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .chip { font-family: var(--font-mono); font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--surface-muted); border: 1px solid var(--border); color: var(--ink-muted); }
+    section.doc-section { border-top: 1px solid var(--border); margin-top: 30px; padding-top: 24px; }
+    section.doc-section h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    section.doc-section h3 { margin: 18px 0 6px; font-size: 15.5px; }
+    .tag { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); border: 1px solid rgba(37,99,235,0.2); white-space: nowrap; }
+    .summary { color: var(--ink-muted); font-size: 14px; margin: 0 0 14px; }
+    ol.steps, ul.bullets { margin: 0 0 14px; padding-left: 20px; }
+    ol.steps li, ul.bullets li { margin-bottom: 7px; font-size: 14px; }
+    .codeblock { position: relative; background: var(--term-bg); color: var(--term-text); border-radius: 11px; padding: 14px 16px; margin: 12px 0; overflow-x: auto; }
+    .codeblock pre { color: #a7f3d0; padding-right: 64px; }
+    .copy-code {
+      position: absolute; top: 10px; right: 10px; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-family: var(--font-mono);
+      font-size: 11.5px; cursor: pointer;
+    }
+    .copy-code.ok { background: #065f46; border-color: #10b981; }
+    .tip { background: var(--amber-soft); border: 1px solid #fde68a; color: #78350f; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .note { background: var(--primary-soft); border: 1px solid rgba(37,99,235,0.2); color: #1e3a8a; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .warn { background: var(--red-soft); border: 1px solid #fecaca; color: #7f1d1d; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; margin: 14px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 680px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--surface-muted); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+    td.ok { color: var(--green); font-weight: 600; white-space: nowrap; }
+    td.no { color: var(--red); white-space: nowrap; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
+    .mini-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: #fff; }
+    .mini-card h3 { margin: 0 0 5px; font-size: 14px; }
+    .mini-card p { margin: 0; font-size: 12.5px; color: var(--ink-muted); }
+    details.faq { border: 1px solid var(--border); border-radius: 11px; padding: 10px 14px; margin-bottom: 8px; background: #fff; }
+    details.faq summary { cursor: pointer; font-size: 13.5px; font-weight: 600; }
+    details.faq p { margin: 8px 0 0; font-size: 13px; color: var(--ink-muted); }
+    .hidden-by-search { display: none !important; }
+    footer.site-foot { max-width: 1200px; margin: 0 auto; padding: 0 20px 40px; color: var(--ink-subtle); font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { position: static; max-height: none; }
+      .toc { flex-direction: row; flex-wrap: wrap; }
+      article { padding: 22px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html">
+        <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="8" fill="#0F172A"/>
+          <path d="M9 14L13 10L19 16L15 20L9 14Z" fill="#38BDF8"/>
+          <circle cx="19" cy="9" r="2.2" fill="#2563EB"/>
+        </svg>
+        <span>DynaMol</span>
+        <span class="badge">零门槛中文使用手册</span>
+      </a>
+      <div class="top-links">
+        <a class="btn" href="./index.html">← 项目首页</a>
+        <a class="btn btn-primary" href="./demo.html">▶ 在线交互沙盒 &amp; 命令生成器</a>
+        <a class="btn" href="https://colab.research.google.com/github/yangdw2024/DynaMol/blob/main/notebooks/DynaMol_OPV_Quickstart_Colab.ipynb" target="_blank" rel="noopener">Colab 免费 GPU ↗</a>
+        <a class="btn" href="https://github.com/yangdw2024/DynaMol/releases/latest" target="_blank" rel="noopener">下载预编译包 ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <input id="manual-search" class="search-box" type="search" placeholder="搜索关键词（如 evap-z / ndx / 报错 / CSV）..." autocomplete="off" />
+      <ul class="toc" id="toc">
+        <li><a href="#quickstart">01 · 30 秒零文件极速上手</a></li>
+        <li><a href="#files">02 · 输入文件白话图解</a></li>
+        <li><a href="#my-molecule">03 · 如何准备你自己的分子？</a></li>
+        <li><a href="#recipes">04 · 四大场景复制粘贴配方</a></li>
+        <li><a href="#opv-transport">05 · 轨迹分析与 OPV 量子输运</a></li>
+        <li><a href="#csv-dict">06 · 输出文件与 20 张 CSV 字典</a></li>
+        <li><a href="#free-energy">07 · 副本交换与自由能 MBAR</a></li>
+        <li><a href="#mlmm">08 · 混合机器学习势 PME-ML/MM</a></li>
+        <li><a href="#cli-ref">09 · 子命令与高频参数速查</a></li>
+        <li><a href="#gpu-hpc">10 · GPU 加速与超算 Slurm 部署</a></li>
+        <li><a href="#ecosystem">11 · OPV 科研生态软件联动</a></li>
+        <li><a href="#faq">12 · 新手高频报错 Top 12 急救</a></li>
+      </ul>
+    </aside>
+
+    <article>
+      <div class="hero">
+        <h1>DynaMol 零门槛中文使用手册</h1>
+        <p>不必先背几十个命令行参数，也不必手工配置 Rust 或 CUDA 编译环境。本手册从「我刚下载下来，手里连输入文件都没有」出发，带你 1 分钟完成自检与首次分子动力学模拟，再逐步掌握 OPV 旋涂薄膜原位溶剂蒸发、KPM-TLT 电荷输运、自由能与 Origin 论文作图。</p>
+        <div class="meta-row">
+          <span class="chip">Windows / Linux 自带 CUDA 12 GPU 预编译包</span>
+          <span class="chip">零文件可跑：dynamol doctor / demo / init</span>
+          <span class="chip">100% 兼容 GROMACS .gro / .top / .mdp / .ndx / .xtc</span>
+        </div>
+      </div>
+
+      <section class="doc-section" id="quickstart">
+        <h2><span class="tag">01 · 30 秒入门</span> 安装方式选择与「三句命令」极速破冰</h2>
+        <p class="summary">DynaMol 是一个<strong>命令行与 Python 双驱动的科学计算引擎</strong>（类似 GROMACS 的 <code>gmx</code> 或 ORCA）。注意：在 Windows 下<strong>请勿直接双击 <code>dynamol.exe</code></strong>（命令行程序无参数打印帮助后窗口会立刻关闭），请双击压缩包里的 <strong><code>DynaMol_QuickStart.bat</code></strong>，或在 PowerShell / 终端中运行。</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>你的使用习惯</th><th>最省心的安装/启动方式</th><th>是否自带 NVIDIA GPU 加速？</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>科研 Python 用户（最推荐）</strong></td>
+                <td><code>pip install -U dynamol</code>（Ubuntu 24 / macOS 受 PEP 668 保护时用 <code>pipx install dynamol</code> 或 <code>uv tool install dynamol</code>）</td>
+                <td class="ok">✓ 自动探测显卡并下载 <code>-cuda</code> 版（无独显自动降级多核 CPU）</td>
+              </tr>
+              <tr>
+                <td><strong>Windows / Linux 免环境便携党</strong></td>
+                <td>前往 GitHub Releases 下载 <code>dynamol-windows-x86_64-cuda.zip</code> 解压，双击 <strong><code>DynaMol_QuickStart.bat</code></strong></td>
+                <td class="ok">✓ 内置 <code>cudart</code>/<code>cufft</code> 运行库，无需安装庞大 CUDA Toolkit</td>
+              </tr>
+              <tr>
+                <td><strong>Node.js 一键免安装</strong></td>
+                <td><code>npx @yangdw2024/dynamol doctor</code></td>
+                <td class="ok">✓ SHA-256 校验自动拉取并缓存原生 GPU/CPU 二进制</td>
+              </tr>
+              <tr>
+                <td><strong>电脑没独显 / 想在网页直接试</strong></td>
+                <td>点击顶部「Colab 免费 GPU」打开官方 Notebook，点 Play 按钮即可在免费 T4 显卡跑完 3,512 原子全流程</td>
+                <td class="ok">✓ Google 云端免费 NVIDIA T4 GPU</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>装好之后第一步做什么？（在任意空文件夹都能直接跑！）</h3>
+        <p class="summary">很多新用户用 <code>pip</code> 装好后，在一个空目录里照抄老教程跑 <code>examples/...</code> 会报找不到文件。现在只需依次执行下面 <strong>3 条零依赖内置命令</strong>：</p>
+        <div class="codeblock"><pre># 第 1 步：一键环境体检（检查显卡驱动、CPU 线程，并自动跑 3 项内置物理精度自检）
+dynamol doctor
+
+# 第 2 步：一键实跑完整演示（无需准备任何输入文件！3 秒内在 ./dynamol_demo_output 生成轨迹与 CSV 表）
+dynamol demo
+
+# 第 3 步：在当前目录生成一套可自由修改的模板工程（含 .gro / .top / .mdp / workflow.json 与说明）
+dynamol init my_first_md
+# 若想直接释放 3,512 原子显式支链 PM6:Y6 + 氯仿 OPV 薄膜全套基准文件：
+dynamol init my_opv_film --kit opv-fullatom</pre></div>
+        <div class="tip"><strong>国内网络下载慢？</strong> <code>pip</code> 或 <code>npx</code> 首次运行会从 GitHub Releases 拉取约 15–45 MB 的预编译包。若校园网直连较慢，可直接用浏览器通过镜像（在 Release 压缩包链接前加 <code>https://ghfast.top/</code>）下载解压，然后把解压出的 <code>dynamol.exe</code> 路径设入环境变量 <code>DYNAMOL_BIN</code> 即可永久免下载。</div>
+      </section>
+
+      <section class="doc-section" id="files">
+        <h2><span class="tag">02 · 文件图解</span> 从未用过 GROMACS？3 分钟读懂 6 种输入/输出文件</h2>
+        <p class="summary">DynaMol 原生兼容分子动力学界最通用的 GROMACS 文件标准。你只需要准备最核心的<strong>前两个文件（<code>.gro</code> + <code>.top</code>）</strong>就能启动模拟：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>后缀名</th><th>大白话解释</th><th>是否必填</th><th>常见获取方式与注意事项</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>.gro</code></td>
+                <td><strong>原子三维坐标 + 模拟盒子尺寸</strong>（单位：<strong>纳米 nm</strong>，注意 1 nm = 10 Å！）</td>
+                <td class="ok">必填</td>
+                <td>由 MolForge、Packmol、GROMACS <code>gmx editconf/solvate</code> 或 Sobtop 生成。最后一行是盒子长宽高 <code>Lx Ly Lz</code>。</td>
+              </tr>
+              <tr>
+                <td><code>.top</code> / <code>.itp</code></td>
+                <td><strong>力场拓扑说明书</strong>：定义每个原子的电荷、质量、LJ 参数、哪些原子间有化学键/键角/二面角，以及体系里每种分子有几个（<code>[ molecules ]</code>）</td>
+                <td class="ok">必填</td>
+                <td><code>.top</code> 常通过 <code>#include "xxx.itp"</code> 引用子文件。<strong>铁律：</strong><code>[ molecules ]</code> 里分子排列顺序和总原子数必须与 <code>.gro</code> 严格一一对应！</td>
+              </tr>
+              <tr>
+                <td><code>.mdp</code></td>
+                <td><strong>模拟控制参数表</strong>（步长、步数、温度、压强、截断半径）</td>
+                <td>可选</td>
+                <td>可以直接传 <code>--mdp md.mdp</code>，也可以完全不用 <code>.mdp</code>，直接在命令行写 <code>--temp 300 --steps 5000</code>（命令行参数优先级高于 <code>.mdp</code>）。</td>
+              </tr>
+              <tr>
+                <td><code>.ndx</code></td>
+                <td><strong>原子分组索引表</strong>（例如标记哪些原子属于 <code>[ Donor ]</code> 给体、哪些属于 <code>[ Acceptor ]</code> 受体）</td>
+                <td>OPV 强烈推荐</td>
+                <td>在全原子含长烷基侧链的 OPV 体系跑 <code>dynamol transport --ndx index.ndx</code> 时，可精准指定给/受体分组。</td>
+              </tr>
+              <tr>
+                <td><code>.xtc</code> vs <code>.dmtj</code></td>
+                <td><strong>浓缩动画轨迹文件</strong>：记录每隔 <code>--stride</code> 步的原子位置演化</td>
+                <td>自动输出</td>
+                <td><strong>关键区别：</strong>常规原子数不变的模拟用 <code>.xtc</code>（兼容 VMD / MolNova / GROMACS）；<strong>开启 <code>--evap-z</code> 溶剂蒸发时原子数会动态减少，必须输出为 <code>.dmtj</code></strong>（跑完可用 <code>dynamol export</code> 转成按阶段拆分的 <code>.pdb/.gro/.xtc</code>）。</td>
+              </tr>
+              <tr>
+                <td><code>.cpt</code></td>
+                <td><strong>带哈希校验的断点续跑存档</strong>（精确保存坐标、速度、盒子与随机数种子）</td>
+                <td>自动输出</td>
+                <td>停电或分阶段续跑时传 <code>dynamol resume --checkpoint-in prev.cpt ...</code> 即可逐位无损接着算。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="codeblock"><pre># 拿到任何一套陌生的 .gro + .top，开跑前先用 inspect 免费做一次「全身 X 光检查」：
+dynamol inspect --gro system.gro --top system.top</pre></div>
+        <div class="note"><strong>小技巧：</strong><code>dynamol inspect</code> 会在 0.1 秒内帮你核对总原子数是否匹配、体系净电荷是否为 0、包含哪几种分子模板以及所有 <code>#include</code> 的 <code>.itp</code> 力场文件能否找到，把 90% 的报错消灭在开跑之前！</div>
+      </section>
+
+      <section class="doc-section" id="my-molecule">
+        <h2><span class="tag">03 · 建模准备</span> 如何把「你自己的分子」放进 DynaMol？</h2>
+        <p class="summary">DynaMol 专注于「拿到拓扑后的高速动力学积分、溶剂蒸发与量子电荷输运」，本身不直接把 SMILES 字符串生成力场参数。根据你的背景，有 3 条最顺畅的建模路径：</p>
+        <div class="grid-cards">
+          <div class="mini-card">
+            <h3>路径 A：零基础首选 · 用 MolForge 一键打包</h3>
+            <p>在同生态可视化建模台 <strong>MolForge</strong> 中输入 SMILES 或导入分子 3D 结构 → 自动赋 GAFF2 / OPLS-AA 力场并装盒溶剂化 → 导出标准 <code>dynamol.run_bundle.v1</code> 文件夹，然后一行命令开跑：</p>
+          </div>
+          <div class="mini-card">
+            <h3>路径 B：已有 GROMACS / Sobtop / Amber 文件</h3>
+            <p>如果你平时用 Sobtop、ACPYPE、LigParGen、CHARMM-GUI 或 AmberTools 生成好了 GROMACS 的 <code>.gro</code> + <code>.top</code>，<strong>无需任何转换</strong>，直接传给 <code>dynamol run</code>！若提示找不到 <code>#include</code> 的力场目录，加上 <code>-I ./ff_dir</code> 或设置环境变量 <code>GMXLIB</code> 即可。</p>
+          </div>
+          <div class="mini-card">
+            <h3>路径 C：图形界面控 · 用 DynaMol-Studio</h3>
+            <p>喜欢图形化调参、实时看温度/能量曲线与 3D 盒子的用户，可安装桌面端 <strong>DynaMol-Studio（原 GROMACS-Studio）</strong>，勾选参数自动调用本机 <code>dynamol</code> 并实时绘制 <code>telemetry.jsonl</code> 仪表盘。</p>
+          </div>
+        </div>
+        <div class="codeblock"><pre># 路径 A 示例：直接校验并运行 MolForge 导出的标准模拟包
+dynamol inspect-bundle ./my_opv_bundle
+dynamol run-bundle ./my_opv_bundle --device auto --fast --analyze --transport
+
+# 路径 B 示例：运行你自己用 Sobtop / Packmol 搭好的 GROMACS 体系（用 -I 指定 .itp 所在文件夹）
+dynamol run --device auto --fast --gro my_box.gro --top my_topol.top -I ./itp_files \
+  --minimize-steps 100 --steps 50000 --dt 0.002 --lincs --temp 300 --pressure 1.0 --traj-out out/md.xtc</pre></div>
+      </section>
+
+      <section class="doc-section" id="recipes">
+        <h2><span class="tag">04 · 标准配方</span> 四大核心科研场景「复制粘贴」配方库</h2>
+        <p class="summary">不想记参数？把下面对应场景的命令复制过去，只改文件名、温度和步数即可（也可打开右上角 <a href="./demo.html"><strong>在线命令生成器</strong></a> 点选生成）。</p>
+
+        <h3>配方 1：常规溶液 / 体相聚合物「能量最小化 + NPT 升温平衡」</h3>
+        <div class="codeblock"><pre>dynamol run --device auto --fast \
+  --gro solvated.gro --top system.top \
+  --minimize-steps 200 \
+  --cutoff 1.0 --lj-modifier shift --dispcorr enerpres \
+  --lincs --dt 0.002 --steps 50000 --stride 500 \
+  --temp 300 --tau-t 0.2 --pressure 1.0 --tau-p 1.0 \
+  --traj-out runs/npt_eq.xtc --gro-out runs/npt_eq.gro --xvg-out runs/xvg</pre></div>
+
+        <h3>配方 2：OPV 旋涂湿膜「原位溶剂挥发（<code>--evap-z</code>）」</h3>
+        <div class="tip">
+          <strong>薄膜几何与 <code>--evap-z</code> 黄金法则（必读！）：</strong><br/>
+          1. 假设你的湿膜铺在盒子底部 <code>z = 0.5 ~ 4.5 nm</code>，请把盒子总高度 <code>Lz</code> 设为湿膜厚度的 <strong>2.2 ~ 3 倍</strong>（例如 <code>Lz = 10.4 nm</code>），上方留出充足真空层。<br/>
+          2. 开启 <code>--z-walls</code>（上下边界加 9-3 软墙防止分子穿过 Z 边界）和 <code>--3dc --ewald-zfac 3.0</code>（二维平板静电偶极修正，盒子 Z 轴必须垂直于 XY 平面）。<br/>
+          3. 把蒸发吸收线 <code>--evap-z</code> 设在<strong>湿膜表面上方约 1.0 ~ 1.5 nm 处</strong>（例如 <code>--evap-z 5.6</code>），并用 <code>--evap-template CF</code> 指定只允许氯仿（<code>CF</code>）飞入上方真空区后被整分子移除，给体/受体绝不会被误删！<br/>
+          4. 蒸发过程严禁开全各向异性控压压缩 Z 轴，推荐加 <code>--no-barostat</code>（恒体积 NVT 挥发）；轨迹后缀必须写 <strong><code>.dmtj</code></strong>！
+        </div>
+        <div class="codeblock"><pre># 先用内置工具释放一套 3,512 原子 PM6:Y6:CHCl3 真实湿膜练手：
+dynamol init opv_job --kit opv-fullatom
+
+# Step A：330 K 原位蒸发氯仿（CF），自动输出干膜坐标 dried.gro 与更新后的拓扑 dried.top
+dynamol run --device auto --fast \
+  --gro opv_job/wet_film.gro --top opv_job/system.top \
+  --minimize-steps 80 --cutoff 1.0 --dispcorr enerpres \
+  --3dc --ewald-zfac 3.0 --z-walls \
+  --lincs --temp 330 --tau-t 0.2 --no-barostat \
+  --evap-z 5.6 --evap-every 25 --evap-template CF \
+  --dt 0.001 --steps 2000 --stride 50 \
+  --traj-out opv_job/out/evap.dmtj \
+  --gro-out opv_job/out/dried.gro \
+  --top-out opv_job/out/dried.top \
+  --telemetry-jsonl opv_job/out/evap_telemetry.jsonl
+
+# Step B：蒸发后的薄膜做 350 K -> 300 K 二维面内各向异性退火（--anisotropic-xy 严格锁定 Lz 不塌缩！）
+dynamol run --device auto --fast \
+  --gro opv_job/out/dried.gro --top opv_job/out/dried.top -I opv_job/ff \
+  --cutoff 1.0 --dispcorr enerpres --3dc --ewald-zfac 3.0 --z-walls \
+  --anisotropic-xy --pressure 1.0 --tau-p 1.2 \
+  --temp 350 --temp-end 300 --tau-t 0.2 \
+  --lincs --dt 0.001 --steps 1000 --stride 50 \
+  --traj-out opv_job/out/annealed.dmtj \
+  --gro-out opv_job/out/final_300k.gro \
+  --xvg-out opv_job/out/xvg --molnova-scene opv_job/out/molnova_scene.json</pre></div>
+
+        <h3>配方 3：用 JSON 声明式流水线一键串跑多阶段（支持断电 <code>--resume</code> 续跑）</h3>
+        <div class="codeblock"><pre># 直接运行仓库自带的二元全原子 OPV 多阶段工作流（EM -> 溶剂挥发 -> 热退火）：
+dynamol workflow examples/workflow_binary_opv.json --device auto --resume</pre></div>
+
+        <h3>配方 4：Python 高阶面向对象 SDK（5 行代码跑通蒸发 → 退火 → KPM-TLT 输运报告）</h3>
+        <div class="codeblock"><pre>from dynamol import Simulation, EvaporationProtocol, OPVTransportPipeline
+
+sim = Simulation(
+    "opv_job/wet_film.gro",
+    "opv_job/system.top",
+    work_dir="opv_sdk_run",
+    device="auto",
+    fast=True,
+)
+stages = sim.evaporate(EvaporationProtocol(evap_z_nm=5.6, evap_template="CF", evap_steps=1500, anneal_steps=600))
+report = OPVTransportPipeline(
+    stages["evap"].top_out,
+    ndx="opv_job/index.ndx",
+    donor_group="Donor",
+    acceptor_group="Acceptor",
+).run(stages["anneal"].traj_out, csv_dir="opv_sdk_run/transport_csv")
+print(report.summary())</pre></div>
+      </section>
+
+      <section class="doc-section" id="opv-transport">
+        <h2><span class="tag">05 · 形貌与输运</span> <code>analyze</code> 与 <code>transport</code> 怎么选？</h2>
+        <p class="summary">跑完 MD 拿到轨迹后，DynaMol 内置了两套流式分析引擎（有界内存设计，8.4 万原子轨迹仅占 ~163 MiB 内存）：</p>
+        <ul class="bullets">
+          <li><strong><code>dynamol analyze</code>（通用结构与热力学形貌）</strong>：适合任何体系。计算纵向密度剖面 <code>ρ(z)</code>、全原子与选择性 π-π 径向分布函数 <code>g(r)</code>、给受体相互作用能分解（LJ + Coulomb）、自由体积分数（FVR）、分子平面取向（Face-on / Edge-on 比例与 Hermans $P_2$）及质心扩散系数 MSD。</li>
+          <li><strong><code>dynamol transport</code>（OPV 专属多尺度电荷/激子/器件物理）</strong>：在包含 <code>analyze</code> 全部输出的基础上，额外计算 3D 体素相纯度、给/受体界面面积、VOTCA-XTP 风格亚分子 Thole 极化位点能无序度（$\sigma_E$ 与 $P^\pm$）、前线轨道相位感知 FMO 电子耦合（$\sigma_J$）、<strong>线性标度 Chebyshev KPM 瞬态局域化迁移率 $\mu_{\text{TLT}}(T)$</strong>、频率依赖光学电导率 $\sigma_1(\hbar\omega)$、Förster 激子扩散长度 $L_D$ 以及 <strong>含导电电极镜像电荷的 3D 双极性 ToF 渡越时间 kMC</strong>。</li>
+        </ul>
+        <div class="codeblock"><pre># 针对含显式烷基侧链的全原子 OPV 薄膜，推荐传入 --ndx 指定给/受体组（FMO 引擎会自动剔除 sp3 烷基碳，只提取共轭核心 π 轨道！）：
+dynamol transport opv_job/out/annealed.dmtj \
+  --top opv_job/out/dried.top -I opv_job/ff \
+  --ndx opv_job/index.ndx --donor-group Donor --acceptor-group Acceptor \
+  --coupling-model fmo --polarizable --dynamic-coulomb --electrode-images \
+  --dynamic-disorder --mode-specific-tlt --vib-spectrum \
+  --kmc-mode all --kmc-carriers 16 --kmc-steps 60 \
+  --csv-dir opv_job/out/transport_csv</pre></div>
+      </section>
+
+      <section class="doc-section" id="csv-dict">
+        <h2><span class="tag">06 · 数据字典</span> 输出文件与 Origin 科研绘图 CSV 完全字典</h2>
+        <p class="summary">指定 <code>--csv-dir</code> 后，DynaMol 会导出可直接拖入 Origin / Matplotlib / Excel 作图的标准 UTF-8 CSV 表。最常用的核心表含义如下：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>CSV / 输出文件名</th><th>核心物理量与列名说明</th><th>对应论文常见图表</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>rho_z.csv</code></td>
+                <td><code>z_nm</code>（薄膜高度 Z）、总密度与各组分（如 <code>PM6</code>, <code>Y6</code>, <code>CF</code>）纵向数密度/质量密度剖面</td>
+                <td>旋涂成膜垂直相分离剖面图（判断底部/顶部富集）</td>
+              </tr>
+              <tr>
+                <td><code>rdf.csv</code> / <code>rdf_selective.csv</code></td>
+                <td><code>r_nm</code>、<code>g_r</code> 及各分子对（如 <code>Y6--Y6</code>、<code>PM6--PM6</code>、<code>PM6--Y6</code>）选择性径向分布函数</td>
+                <td><code>0.35–0.42 nm</code> 处 π-π 堆积峰强度对比图</td>
+              </tr>
+              <tr>
+                <td><code>orientation_p2.csv</code></td>
+                <td>各组分 <code>face_on_frac</code>、<code>tilted_frac</code>、<code>edge_on_frac</code> 与 <code>hermans_p2</code>（含标准误 SEM）</td>
+                <td>Face-on vs Edge-on 分子取向柱状图（接近 1 为强 Face-on 利于垂直输运）</td>
+              </tr>
+              <tr>
+                <td><code>interaction_energy.csv</code></td>
+                <td>分子对间 <code>lj_sr_kj_mol</code>、<code>coul_sr_kj_mol</code>、<code>total_kj_mol</code> 非键相互作用能分解</td>
+                <td>给/受体混溶性与分子间驱动力分析表</td>
+              </tr>
+              <tr>
+                <td><code>tlt_temperature_dependence.csv</code></td>
+                <td><code>carrier</code>（hole/electron）、<code>temp_k</code>（150–400 K）、局域化长度 <code>l_loc_nm</code> / <code>l_loc_z_nm</code>、迁移率 <code>mu_tlt_iso_cm2_vs</code> / <code>mu_tlt_z_cm2_vs</code>（单位 $\text{cm}^2\text{V}^{-1}\text{s}^{-1}$）</td>
+                <td>载流子迁移率随温度演化曲线（检验类能带 $d\mu/dT &lt; 0$ 或热激活跳跃）</td>
+              </tr>
+              <tr>
+                <td><code>peierls_conductivity.csv</code></td>
+                <td>光子能量 <code>hbar_omega_ev</code>、波数 <code>wavenumber_cm_inv</code>、交流迁移率 <code>mu1_iso/z</code> 与光学电导率 <code>sigma1_iso/z_s_cm</code></td>
+                <td>太赫兹/红外瞬态局域化光学电导谱 $\sigma_1(\omega)$</td>
+              </tr>
+              <tr>
+                <td><code>bipolar_tof.csv</code> &amp; <code>opv_device_report.csv</code></td>
+                <td>瞬态光电流衰减、双极性渡越时间 $t_{\text{transit}}$（ns）、双分子复合比例、激子扩散长度 $L_D$（nm）、电荷分离效率 $\eta_{\text{CT}}$ 与估算 IQE</td>
+                <td>ToF 瞬态光电流曲线与器件内量子效率汇总三线表</td>
+              </tr>
+              <tr>
+                <td><code>molnova_scene.json</code></td>
+                <td><code>molnova.scene.v1</code> 渲染契约（绑定最终 <code>.gro</code> 坐标与轨迹路径）</td>
+                <td>直接拖入 <strong>MolNova</strong> 一键生成 600 DPI 环境光遮蔽（SSAO）出版级 3D 结构图</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="free-energy">
+        <h2><span class="tag">07 · 自由能采样</span> 副本交换（REMD / REST2 / HREX / REUS）直连 MBAR / WHAM</h2>
+        <p class="summary">无需打 PLUMED 补丁，DynaMol 单二进制原生内置多流 CUDA Graph 副本交换与自由能估计器：</p>
+        <div class="codeblock"><pre># 1. 温度副本交换（T-REMD，自动使用 GPU 多流或多线程 CPU）
+dynamol remd --mode tremd --device auto \
+  --gro examples/quickstart/frame.gro --top examples/quickstart/system.top \
+  --temps 300,330,360,395 --steps 5000 --exchange-every 50 --demux-out runs/tremd_demux
+
+# 2. 炼金术软核哈密顿量副本交换（HREX）-> 导出 u_nk.json -> 一键 MBAR 求解自由能 ΔG 与重叠矩阵
+dynamol remd --mode hrex --device auto --fast \
+  --gro solvated.gro --top system.top --alchemical-atoms 1-12 \
+  --lambdas 0.0,0.2,0.4,0.6,0.8,1.0 --steps 10000 --exchange-every 50 --unk-out runs/hrex_unk.json
+dynamol mbar --inputs runs/hrex_unk.json --method mbar --temp 300
+
+# 3. 副本交换伞形采样（REUS）-> 一键 WHAM 重构平均力势（PMF 曲线 + Bootstrap 误差棒）
+dynamol remd --mode reus --device auto --fast \
+  --gro slab.gro --top system.top --umbrella-centers 1.2,1.5,1.8,2.1,2.4 --umbrella-k 1000.0 \
+  --steps 10000 --exchange-every 50 --out-dir runs/reus_win
+dynamol wham --inputs runs/reus_win/windows.json --bins 60 --boot 50 --out runs/pmf.csv</pre></div>
+      </section>
+
+      <section class="doc-section" id="mlmm">
+        <h2><span class="tag">08 · 混合势 ML/MM</span> 双向 PME 极化耦合机器学习势（ONNX C-ABI &amp; PyTorch）</h2>
+        <p class="summary">支持将活性子集（如反应中心或生色团）交给神经网络势（MACE / ANI / NequIP / 自训 ONNX），周围溶剂与聚合物用经典 SPME 力场，并包含完整的倒空间静电极化反作用力：</p>
+        <div class="codeblock"><pre># 极速模式：零 Python 进程开销的进程内 ONNX Runtime C-ABI（务必加 --mlmm-zero-subset-charges 防止经典点电荷双计！）
+dynamol run --device auto --fast \
+  --gro solvated.gro --top system.top \
+  --external-force-onnx mlip_config.json \
+  --external-force-pme --mlmm-zero-subset-charges \
+  --steps 10000 --dt 0.001 --temp 300 --traj-out runs/mlmm.xtc</pre></div>
+      </section>
+
+      <section class="doc-section" id="cli-ref">
+        <h2><span class="tag">09 · 命令速查</span> 全部 CLI 子命令一表通（任何子命令均可加 <code>--help</code>）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>子命令</th><th>一句话用途</th><th>最常用查看帮助方式</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>dynamol doctor</code></td><td>体检 CPU/CUDA 驱动状态并运行 3 项内置双精度物理自检（别名 <code>--self-test</code>）</td><td><code>dynamol doctor --help</code></td></tr>
+              <tr><td><code>dynamol demo</code></td><td>零输入文件一键跑完 SPME MD + CSV 分析全流程演示</td><td><code>dynamol demo --help</code></td></tr>
+              <tr><td><code>dynamol init</code></td><td>在任意空文件夹释放 <code>quickstart</code> 或 <code>opv-fullatom</code> 模板工程</td><td><code>dynamol init --help</code></td></tr>
+              <tr><td><code>dynamol inspect</code></td><td>开跑前静态核查 <code>.gro</code> + <code>.top/.itp</code> 原子数、净电荷与力场项统计</td><td><code>dynamol inspect --help</code></td></tr>
+              <tr><td><code>dynamol run</code></td><td>核心 MD 积分器（EM、NVT、NPT、2D 平板、<code>--evap-z</code> 溶剂蒸发、WT-MetaD、FEP、ML/MM）</td><td><code>dynamol run --help</code></td></tr>
+              <tr><td><code>dynamol resume</code></td><td>从 <code>.cpt</code> 校验检查点逐位无损断点续跑</td><td><code>dynamol resume --help</code></td></tr>
+              <tr><td><code>dynamol workflow</code></td><td>按 JSON 计划顺序自动执行多阶段成膜/退火流水线</td><td><code>dynamol workflow --help</code></td></tr>
+              <tr><td><code>dynamol run-bundle</code></td><td>一键执行 MolForge / DynaMol-Studio 导出的 <code>dynamol.run_bundle.v1</code> 跨仓标准包</td><td><code>dynamol run-bundle --help</code></td></tr>
+              <tr><td><code>dynamol analyze</code></td><td>流式轨迹结构与热力学分析（导出 9 类 Origin CSV）</td><td><code>dynamol analyze --help</code></td></tr>
+              <tr><td><code>dynamol transport</code></td><td>OPV 相纯度、Thole 极化、FMO KPM-TLT 迁移率与 3D 双极性 ToF kMC（导出 20 类 CSV）</td><td><code>dynamol transport --help</code></td></tr>
+              <tr><td><code>dynamol export</code></td><td>将变原子数 <code>.dmtj</code> 或 <code>.xtc</code> 导出为多帧 <code>.pdb / .gro / .xtc</code> 供 VMD / MolNova 渲染</td><td><code>dynamol export --help</code></td></tr>
+              <tr><td><code>dynamol remd / mbar / wham</code></td><td>副本交换采样与多态自由能 / PMF 求解器</td><td><code>dynamol remd --help</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="gpu-hpc">
+        <h2><span class="tag">10 · GPU 与超算</span> 环境变量控制与 Linux 超算 Slurm 脚本模板</h2>
+        <ul class="bullets">
+          <li><strong>预编译 GPU 包覆盖架构</strong>：官方 Windows / Linux <code>-cuda</code> 发行包使用 CUDA 12.8 编译，原生覆盖 <code>sm_80</code>（A100）、<code>sm_86</code>（RTX 30 系）、<code>sm_89</code>（RTX 40 系 / L40S）、<code>sm_90</code>（H100）与 <strong><code>sm_120</code>（RTX 5060 Ti / 5070 / 5080 / 5090 Blackwell）</strong>，并自带 <code>cudart</code> 与 <code>cufft</code> 动态库，宿主机只需装有常规 NVIDIA 显卡驱动即可直接运行！</li>
+          <li><strong>常用环境变量</strong>：
+            <code>DYNAMOL_BIN</code>（或 <code>DYNAMOL_BINARY</code>）显式指定本地二进制路径；
+            <code>DYNAMOL_VARIANT=auto|cuda|cpu</code> 控制 <code>pip/npx</code> 启动器拉取偏好；
+            <code>GMXLIB</code> 或 <code>DYNAMOL_INCLUDE_PATH</code> 指定全局力场 <code>.itp</code> 搜索目录。</li>
+        </ul>
+        <div class="codeblock"><pre>#!/usr/bin/env bash
+#SBATCH --job-name=dynamol_opv
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=8
+#SBATCH --time=24:00:00
+
+set -euo pipefail
+dynamol doctor
+dynamol workflow workflow_opv.json --device cuda --fast --resume</pre></div>
+      </section>
+
+      <section class="doc-section" id="ecosystem">
+        <h2><span class="tag">11 · 生态联动</span> 从分子画图、量化参数到 600 DPI 期刊封面的完整闭环</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>阶段</th><th>生态软件</th><th>与 DynaMol 的标准接口</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>1. 分子搭建与拓扑装盒</td><td><strong>MolForge</strong></td><td>导出 <code>dynamol.run_bundle.v1</code>，直接用 <code>dynamol run-bundle</code> 消费</td></tr>
+              <tr><td>2. 第一性原理电子转移积分</td><td><strong>CalChem</strong></td><td>导出 <code>opv.qc_couplings.v1</code> JSON，传给 <code>dynamol transport --coupling-json</code> 替代经验耦合</td></tr>
+              <tr><td>3. 单分子波函数 / ESP / IGMH</td><td><strong>WaveCraft</strong></td><td>对单分子与代表性二聚体做 Multiwfn ESP 表面静电势与 IGMH 弱相互作用表征</td></tr>
+              <tr><td>4. 桌面图形化监控与编排</td><td><strong>DynaMol-Studio</strong></td><td>实时订阅 <code>--telemetry-jsonl</code> 与 <code>.xvg</code> 能量曲线</td></tr>
+              <tr><td>5. 600 DPI 光追级三维轨迹出图</td><td><strong>MolNova</strong></td><td>直接打开 <code>--molnova-scene molnova_scene.json</code> 渲染出版级薄膜形貌图</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="faq">
+        <h2><span class="tag">12 · 急救 FAQ</span> 新手高频报错 Top 12 速查</h2>
+
+        <details class="faq" open>
+          <summary>1. Windows 下双击解压出来的 dynamol.exe，黑框闪一下就没了？</summary>
+          <p><code>dynamol.exe</code> 是命令行引擎，不是带网页后台的图形程序。请双击同目录下的 <strong><code>DynaMol_QuickStart.bat</code></strong>（会自动运行体检并保持终端常驻），或者在文件夹地址栏输入 <code>powershell</code> 回车后输入 <code>.\dynamol.exe demo</code>。</p>
+        </details>
+
+        <details class="faq">
+          <summary>2. 用 pip 或 npx 装好后，运行教程里的 examples/quickstart/frame.gro 报找不到文件？</summary>
+          <p>因为你当前所在的文件夹不是 GitHub 源码仓库根目录。请先运行 <code>dynamol demo</code>（零文件直接演示），或运行 <code>dynamol init my_job</code>（或 <code>dynamol init my_opv --kit opv-fullatom</code>）把官方示例完整释放到当前文件夹后再跑！</p>
+        </details>
+
+        <details class="faq">
+          <summary>3. 开跑瞬间报 ERR_OVERLAP / ERR_FORCE_OVERFLOW (flags=4) 或体系炸裂（NaN）？</summary>
+          <p>初始 <code>.gro</code> 构型里有两个分子原子贴得太近（小于 0.22 nm）导致排斥力溢出。解决方法：在 <code>dynamol run</code> 中加上 <strong><code>--minimize-steps 100 --minimize-step-nm 0.003</code></strong> 先做能量最小化消除空间碰撞，初期用较小步长 <code>--dt 0.001</code> 预平衡后再切回 <code>0.002</code> 或 <code>0.004</code>（配 <code>--hmr 3.0 --lincs</code>）。</p>
+        </details>
+
+        <details class="faq">
+          <summary>4. 报 failed to resolve #include "xxx.itp" 找不到力场文件？</summary>
+          <p>你的 <code>.top</code> 引用了其他文件夹里的 <code>.itp</code>。在命令行加上 <code>-I /你的力场文件夹路径</code>（可重复多次），或者设置环境变量 <code>GMXLIB=/你的力场文件夹路径</code>。</p>
+        </details>
+
+        <details class="faq">
+          <summary>5. 开启 --3dc 或 --z-walls 时报盒子几何错误或与 --anisotropic 冲突？</summary>
+          <p>二维薄膜平板模拟要求盒子的 Z 轴（<strong>c</strong> 矢量）严格垂直于 XY 底面（即 <code>cx = cy = 0</code>），且不能开启会让 Z 轴倾斜或塌缩的全 3×3 <code>--anisotropic</code> 控压。薄膜退火请改用专为平板设计的 <strong><code>--anisotropic-xy</code></strong>（面内弛豫、严格锁定 <code>Lz</code>）或 <code>--no-barostat</code>。</p>
+        </details>
+
+        <details class="faq">
+          <summary>6. 开启 --evap-z 蒸发后，为什么推荐保存为 .dmtj 而不是 .xtc？VMD 怎么打开 .dmtj？</summary>
+          <p>GROMACS 传统 <code>.xtc</code> 格式要求每一帧原子总数严格固定，而溶剂挥发会让体系原子数随时间阶梯式减少。DynaMol 专有的 <code>.dmtj</code> 原生支持变原子数帧与多版本拓扑追踪。想用 VMD 或 MolNova 查看时，只需运行 <code>dynamol export evap.dmtj --out vis/film --format pdb --top dried.top</code>，即可自动按拓扑阶段导出标准 <code>.pdb</code> 或 <code>.gro</code>！</p>
+        </details>
+
+        <details class="faq">
+          <summary>7. --spme-grid 报错 "--spme-grid requires Nx,Ny,Nz"？</summary>
+          <p>SPME 倒空间网格需要传三个逗号分隔的偶数（无需空格），例如 <code>--spme-grid 32,32,64</code>，不能只写一个整数。如果不确定怎么设，<strong>直接省略 <code>--spme-grid</code></strong> 即可，DynaMol 会按盒子尺寸自动匹配网格。</p>
+        </details>
+
+        <details class="faq">
+          <summary>8. 全原子带长烷基侧链的给/受体跑 dynamol transport，迁移率或耦合异常？</summary>
+          <p>请确认：① 分子残基名能被正确识别为给体/受体，或显式加上 <code>--donor-templates PM6 --acceptor-templates Y6</code>（更推荐加 <code>--ndx index.ndx --donor-group Donor --acceptor-group Acceptor</code>）；② 使用默认 <code>--coupling-model fmo</code>，它会自动将显式加氢的 <code>sp3</code> 烷基侧链碳从 π 共轭骨架中剥离，避免把绝缘侧链当成共轭中心。</p>
+        </details>
+
+        <details class="faq">
+          <summary>9. Ubuntu 24.04 / Debian 12 / macOS 执行 pip install dynamol 报 externally-managed-environment (PEP 668)？</summary>
+          <p>这是现代 Linux/Homebrew 对系统自带 Python 的保护机制。请改用 <code>pipx install dynamol</code>、<code>uv tool install dynamol</code>、虚拟环境 <code>python3 -m venv .venv</code>，或直接用免 Python 的 <code>npx @yangdw2024/dynamol</code>。</p>
+        </details>
+
+        <details class="faq">
+          <summary>10. 有 NVIDIA 独立显卡，但 dynamol doctor 显示 CPU-only build？</summary>
+          <p>说明你当前 <code>PATH</code> 里命中的是 <code>-cpu</code> 便携包或自己未加 <code>--features cuda</code> 编译的二进制。请下载 <code>dynamol-windows-x86_64-cuda.zip</code>（或 Linux <code>-cuda.tar.gz</code>），或设 <code>DYNAMOL_VARIANT=cuda</code> 后重新用 <code>pip/npx</code> 拉取。</p>
+        </details>
+
+        <details class="faq">
+          <summary>11. macOS 下载解压后首次运行提示「无法打开 dynamol，因为无法验证开发者」？</summary>
+          <p>直接运行压缩包内的 <code>./start_dynamol.sh</code>，或在终端执行一次 <code>xattr -d com.apple.quarantine ./dynamol</code> 即可永久解除 macOS 下载隔离标记。</p>
+        </details>
+
+        <details class="faq">
+          <summary>12. 哪些实测数据可以直接写进论文？短时间 demo 跑出来的迁移率能当实验预测值吗？</summary>
+          <p>引擎的双精度力场精度（相对 <code>gmx_d</code> <code>&lt; 1e-9</code>）与 FMO 对标 ORCA DFT（<code>R &gt; 0.997</code>）已经过严格验证；但教程与 <code>demo</code> 中的 1–2 ps 快速挥发仅供跑通流程。用于正式论文定量预测器件迁移率时，请使用真实全原子力场进行<strong>几十至上百纳秒（ns）的充分溶剂挥发与退火平衡</strong>，并推荐结合 CalChem DFT 转移积分（<code>--coupling-json</code>）。</p>
+        </details>
+      </section>
+    </article>
+  </div>
+
+  <footer class="site-foot">
+    <span>© 2026 yangdw2024 · DynaMol MIT Open-Source Scientific Engine</span>
+    <span><a href="./index.html">项目主页</a> · <a href="./demo.html">在线交互沙盒 &amp; 命令生成器</a> · <a href="https://github.com/yangdw2024/DynaMol" target="_blank" rel="noopener">GitHub 仓库 ↗</a></span>
+  </footer>
+
+  <script>
+    document.querySelectorAll('.codeblock').forEach((box) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-code';
+      btn.textContent = '复制';
+      btn.addEventListener('click', async () => {
+        const pre = box.querySelector('pre');
+        if (!pre) return;
+        try {
+          await navigator.clipboard.writeText(pre.textContent);
+          btn.textContent = '已复制 ✓';
+          btn.classList.add('ok');
+          setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('ok'); }, 1400);
+        } catch (_) {}
+      });
+      box.appendChild(btn);
+    });
+
+    const searchInput = document.getElementById('manual-search');
+    const sections = Array.from(document.querySelectorAll('section.doc-section'));
+    const tocLinks = Array.from(document.querySelectorAll('#toc a'));
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      sections.forEach((sec) => {
+        const match = !q || sec.textContent.toLowerCase().includes(q);
+        sec.classList.toggle('hidden-by-search', !match);
+      });
+    });
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          const id = '#' + entry.target.id;
+          tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === id));
+        }
+      });
+    }, { rootMargin: '-15% 0px -70% 0px' });
+    sections.forEach((s) => observer.observe(s));
+  </script>
+</body>
+</html>

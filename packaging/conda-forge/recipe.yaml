@@ -1,0 +1,60 @@
+schema_version: 1
+
+context:
+  name: dynamol
+  version: "1.21.0"
+
+package:
+  name: ${{ name|lower }}
+  version: ${{ version }}
+
+source:
+  url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/dynamol-${{ version }}.tar.gz
+  sha256: 378e2fe2e3c0433893ad07cec5d495eac74bfe3ba59848e016d70ee4c0ee0be7
+
+build:
+  number: 0
+  noarch: python
+  script: ${{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+  python:
+    entry_points:
+      - dynamol = dynamol.cli:main
+
+requirements:
+  host:
+    - python ${{ python_min }}.*
+    - pip
+    - setuptools >=68.0
+    - wheel
+  run:
+    - python >=${{ python_min }}
+
+tests:
+  - python:
+      imports:
+        - dynamol
+      pip_check: true
+      python_version:
+        - ${{ python_min }}.*
+        - "*"
+  - requirements:
+      run:
+        - python ${{ python_min }}.*
+    script:
+      - dynamol --version
+
+about:
+  homepage: https://github.com/yangdw2024/DynaMol
+  repository: https://github.com/yangdw2024/DynaMol
+  documentation: https://yangdw2024.github.io/DynaMol/manual.html
+  license: MIT
+  license_file: LICENSE
+  summary: Clean-room Rust + CUDA classical molecular dynamics, free-energy, PME-ML/MM, and OPV transport engine
+  description: |
+    DynaMol is an MIT-licensed clean-room Rust + CUDA molecular dynamics engine for organic
+    photovoltaic (OPV) thin-film evaporation, replica-exchange free energy (REMD/REST2/HREX -> MBAR/WHAM),
+    bidirectional PME-coupled ML/MM, and linear-scaling KPM-TLT + 3D bipolar ToF kMC transport.
+
+extra:
+  recipe-maintainers:
+    - yangdw2024

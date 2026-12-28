@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 REPO = "yangdw2024/DynaMol"
 
 
@@ -112,11 +112,11 @@ def _fetch_expected_sha256(asset: str) -> str | None:
 
 def ensure_binary(cache_dir: Path | None = None) -> Path:
     """Locate a local `dynamol` binary or download and verify the official release archive."""
-    explicit = os.environ.get("DYNAMOL_BIN", "").strip()
+    explicit = (os.environ.get("DYNAMOL_BIN") or os.environ.get("DYNAMOL_BINARY") or "").strip()
     if explicit:
         path = Path(explicit).expanduser().resolve()
         if not path.is_file():
-            raise FileNotFoundError(f"DYNAMOL_BIN points to missing file: {path}")
+            raise FileNotFoundError(f"DYNAMOL_BIN/DYNAMOL_BINARY points to missing file: {path}")
         return path
 
     on_path = shutil.which(_exe_name())

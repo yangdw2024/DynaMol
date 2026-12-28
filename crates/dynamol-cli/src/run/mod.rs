@@ -52,6 +52,13 @@ mod cuda;
 use self::cuda::*;
 
 pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
+        crate::onboarding::print_run_help(is_resume);
+        return Ok(());
+    }
     let mut gro: Option<PathBuf> = None;
     let mut gpu_id: Option<usize> = None;
     let mut ref_gro: Option<PathBuf> = None;
@@ -386,8 +393,8 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         );
     }
 
-    let gro_path = gro.ok_or("missing --gro <frame.gro>")?;
-    let top_path = top.ok_or("missing --top <system.top>")?;
+    let gro_path = gro.ok_or("missing --gro <frame.gro> (run `dynamol run --help` for usage & examples)")?;
+    let top_path = top.ok_or("missing --top <system.top> (run `dynamol run --help` for usage & examples)")?;
     let resume_cpt = if is_resume {
         let path_c = cpt_in.as_deref().ok_or("dynamol resume requires --checkpoint-in <file.cpt>")?;
         Some(Checkpoint::load_verified(path_c)?)
@@ -396,6 +403,33 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+
+    for p_out in [
+        &cpt_out,
+        &traj_out,
+        &gro_out,
+        &top_out,
+        &pmf_out,
+        &metad_hills_out,
+        &metad_fes_out,
+        &dhdl_out,
+        &fep_out,
+        &telemetry_jsonl_out,
+        &molnova_scene_out,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        crate::onboarding::ensure_parent_dir(p_out)?;
+    }
+    if let Some(ref xdir) = xvg_out_dir {
+        fs::create_dir_all(xdir)
+            .map_err(|e| format!("failed to create --xvg-out directory {}: {e}", xdir.display()))?;
+    }
+
+    if device == "auto" {
+        device = crate::onboarding::resolve_auto_device(gpu_id).to_string();
+    }
 
     if let Some(gid) = gpu_id {
         #[cfg(feature = "cuda")]
@@ -1205,7 +1239,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 );
             }
         }
-        other => return Err(format!("unknown --device {other} (expected cpu or cuda)")),
+        other => return Err(format!("unknown --device {other} (expected auto, cpu, or cuda)")),
     };
     let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let ms_per_step = if steps > 0 { wall_ms / (steps as f64) } else { 0.0 };
