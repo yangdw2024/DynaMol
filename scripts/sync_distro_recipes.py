@@ -48,7 +48,7 @@ def sync_recipe_versions(version: str, pypi_sdist_sha256: str | None = None) -> 
     if pypi_sdist_sha256:
         txt = re.sub(
             r'(^\s*sha256:\s*)"?[0-9a-fA-F]{64}"?',
-            rf"\1{pypi_sdist_sha256.lower()}",
+            rf"\g<1>{pypi_sdist_sha256.lower()}",
             txt,
             flags=re.M,
         )

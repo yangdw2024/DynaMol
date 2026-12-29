@@ -10,7 +10,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/dynamol-${{ version }}.tar.gz
-E3d0540fb7bb4397b8318750e7d6597c2458c0582f7e40514e845b58118f52e
+  sha256: a83db5f838695338cede51a481d526d541833c240fd5ebe172f121a5f2b6b957
 
 build:
   number: 0
