@@ -2,6 +2,26 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [2.0.0] - 2026-12-29
+
+Major scientific milestone adding **Marcus–Levich–Jortner (MLJ) interfacial $\text{CT} \to \text{S}_0$ recombination**, **DFT-calibrated FMO transfer-integral scaling**, **Python `ReplicaExchangeWorkflow` & `FreeEnergyReport` SDK**, **Binary `PM6:Y6` vs. Ternary `PM6:Y6:L8-BO` full-atom OPV benchmarks**, **native CUDA `HREX -> MBAR` hydration free-energy validation**, and two critical correctness fixes discovered via real-GPU end-to-end verification (`[FL-009]` and `[FL-010]`).
+
+### Added
+- **Marcus–Levich–Jortner (MLJ) Interfacial Recombination & DFT FMO Scaling (`crates/dynamol-transport`, `crates/dynamol-cli/src/analyze.rs`)**:
+  - Replaced constant interfacial recombination with energy-gap-law MLJ kinetics (`marcus_levich_jortner_recomb_s_inv`, $\hbar\omega = 0.18\text{ eV}$, $S = 1.0$) configurable via `--bipolar-rec-lambda`, `--bipolar-rec-dg`, and `--bipolar-rec-j` (retaining `--bipolar-k-rec0` as an explicit legacy override).
+  - Added `--fmo-scale-hole` and `--fmo-scale-elec` calibration multipliers to align `FmoSlaterKoster` magnitudes with first-principles DFT benchmarks.
+- **High-Level Python `ReplicaExchangeWorkflow` & `FreeEnergyReport` (`packaging/pypi/src/dynamol/workflows.py`, `__init__.py`)**:
+  - Added declarative multi-replica enhanced sampling (`tremd`, `rest2`, `hrex`, `reus`) with automated `dynamol mbar` free-energy estimation and explicit hydration sign-convention documentation (`ΔG_hyd = -total_dg_kj_mol`).
+- **600 DPI `v2.0.0` Publication Verification Suites (`verification/run_opv_binary_vs_ternary_benchmark.py`, `verify_l3_bulk_liquids.py`)**:
+  - Added side-by-side full-atom Binary `PM6:Y6:CHCl3` vs. Ternary `PM6:Y6:L8-BO:CHCl3` (`3,512` atoms each) evaporation + 2D annealing + `make-ndx` + MLJ transport benchmark (`docs/images/v2_0_0_binary_vs_ternary_opv.{png,svg}`).
+  - Extended Tier L3 bulk-liquid suite with `--lj-modifier shift` parity vs. GROMACS 2026.3 CUDA (`TIP3P` `0.90%`, `CHCl3` `2.34%`), TIP3P all-atom RDF, ORCA 6.1.1 DFT slip-scan summary, and native CUDA `HREX -> MBAR` CH₄ hydration (`+10.71 ± 0.85 kJ/mol`, `42.5%` acceptance, `0` overlap warnings, `24.98 s`; `docs/images/v2_0_0_l3_liquids_fmo_calibration.{png,svg}`).
+
+### Fixed
+- **`[FL-009]` CUDA `HREX` Cross-State `u_nk` Energy-Only Guard (`crates/dynamol-cuda/src/{resident_spme_alchem.cuh,resident_m3.cu}`)**:
+  - Added `energy_only` mode (`do_step == 0`) to `k_res_alchemical_direct_f64` and `k_res_alchemical_pert_fast_f64` so ghost-atom overlaps during cross-state `u_nk` evaluation compute exact finite `f64` potential energies without tripping the integration force-magnitude safety guard (`kForceGuard = 1e9`), while keeping `NaN`/`Inf` checks, overlap guards, and full integration-step guards 100% active.
+- **`[FL-010]` `dynamol make-ndx` Off-by-One Double Shift (`crates/dynamol-cli/src/convert.rs`)**:
+  - Fixed `run_make_ndx` to pass 0-based indices (`0..n`, `idx0`) into `dynamol_io::ndx::IndexFile` (which adds `+1` on serialization), eliminating the `2..=N+1` shift bug and adding permanent unit test `make_ndx_writes_exact_1_based_indices_without_off_by_one`.
+
 ## [1.22.0] - 2026-12-28
 
 Native `.pdb` structure I/O, standalone `dynamol convert` & `dynamol make-ndx` tools, modular `external_force` decomposition, zero-warning PEP 639 / Cargo hygiene, and JOSS + Zenodo + crates.io CI packaging fortresses.

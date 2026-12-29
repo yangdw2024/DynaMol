@@ -190,7 +190,7 @@ EXAMPLES:
     };
 
     let n = structure.atoms.len();
-    push_group("System".into(), (1..=n).collect());
+    push_group("System".into(), (0..n).collect());
 
     let mut heavy = Vec::new();
     let mut hydrogens = Vec::new();
@@ -198,12 +198,11 @@ EXAMPLES:
     let mut residue_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
 
     for (idx0, atom) in structure.atoms.iter().enumerate() {
-        let idx1 = idx0 + 1;
         let elem = pdb::infer_element_symbol(&atom.atom_name);
         if elem == "H" {
-            hydrogens.push(idx1);
+            hydrogens.push(idx0);
         } else {
-            heavy.push(idx1);
+            heavy.push(idx0);
         }
         if !residue_groups.contains_key(&atom.residue_name) {
             residue_order.push(atom.residue_name.clone());
@@ -211,7 +210,7 @@ EXAMPLES:
         residue_groups
             .entry(atom.residue_name.clone())
             .or_default()
-            .push(idx1);
+            .push(idx0);
     }
 
     if !heavy.is_empty() {
@@ -231,7 +230,7 @@ EXAMPLES:
         let mut combined = Vec::new();
         for (idx0, atom) in structure.atoms.iter().enumerate() {
             if wanted.contains(&atom.residue_name) {
-                combined.push(idx0 + 1);
+                combined.push(idx0);
             }
         }
         if combined.is_empty() {
@@ -269,4 +268,41 @@ EXAMPLES:
         serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn make_ndx_writes_exact_1_based_indices_without_off_by_one() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dynamol_make_ndx_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let gro = tmp.join("mini.gro");
+        let ndx_out = tmp.join("index.ndx");
+        std::fs::write(
+            &gro,
+            "mini\n3\n    1SOL     OW    1   0.100   0.100   0.100\n    1SOL    HW1    2   0.196   0.100   0.100\n    2CH4     C1    3   0.500   0.500   0.500\n   2.00000   2.00000   2.00000\n",
+        )
+        .expect("write gro");
+        run_make_ndx(&[
+            "--gro".into(),
+            gro.display().to_string(),
+            "--out".into(),
+            ndx_out.display().to_string(),
+            "--group".into(),
+            "Solute=CH4".into(),
+        ])
+        .expect("run_make_ndx");
+        let parsed = IndexFile::read(&ndx_out).expect("parse ndx");
+        assert_eq!(parsed.group("System"), Some(&[0, 1, 2][..]));
+        assert_eq!(parsed.group("Heavy"), Some(&[0, 2][..]));
+        assert_eq!(parsed.group("Hydrogens"), Some(&[1][..]));
+        assert_eq!(parsed.group("Solute"), Some(&[2][..]));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

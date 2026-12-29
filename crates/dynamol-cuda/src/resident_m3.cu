@@ -1420,7 +1420,7 @@ static void enqueue_fast_step(
             h->cx, h->cy, h->cz, rx_alc, ry_alc, rz_alc, h->cell, h->rc, h->beta,
             h->coul_shift, h->lj_shift,
             h->alc_lambda_vdw, h->alc_lambda_coul, h->alc_sc_alpha, h->alc_sc_power, h->alc_sc_sigma,
-            h->alc_sc_coul, h->alc_couple_intramol,
+            h->alc_sc_coul, h->alc_couple_intramol, do_step ? 0 : 1,
             h->d_forces_f32, &h->d_energies[3], &h->d_energies[5],
             &h->d_energies[kDhdlVdwOff], &h->d_energies[kDhdlCoulOff], d_vir6, h->d_err, d_gp
         );
@@ -1942,7 +1942,7 @@ int dynamol_cuda_resident_eval_and_step(
             h->cx, h->cy, h->cz, rx_f64, ry_f64, rz_f64, h->cell, h->rc, h->beta,
             h->coul_shift, h->lj_shift,
             h->alc_lambda_vdw, h->alc_lambda_coul, h->alc_sc_alpha, h->alc_sc_power, h->alc_sc_sigma,
-            h->alc_sc_coul, h->alc_couple_intramol,
+            h->alc_sc_coul, h->alc_couple_intramol, do_step ? 0 : 1,
             h->d_forces, &h->d_energies[3], &h->d_energies[5],
             &h->d_energies[kDhdlVdwOff], &h->d_energies[kDhdlCoulOff], d_vir6, h->d_err
         );

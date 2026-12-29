@@ -28,13 +28,13 @@
 
 ## 基准验证与实测图览
 
+| 全原子二元 `PM6:Y6` vs 三元 `PM6:Y6:L8-BO` + MLJ 复合（`v2.0.0` · 600 DPI） | L3 体相液体、ORCA DFT FMO 与 CUDA `HREX -> MBAR`（`v2.0.0` · 600 DPI） |
+| :---: | :---: |
+| ![DynaMol v2.0.0 二元 vs 三元 OPV 基准](docs/images/v2_0_0_binary_vs_ternary_opv.png) | ![DynaMol v2.0.0 L3 液体、FMO 与 HREX-MBAR](docs/images/v2_0_0_l3_liquids_fmo_calibration.png) |
+
 | 全原子显式支链 PM6:Y6:CHCl₃ OPV 端到端基准 (`v1.20` · 600 DPI `ecofig.style.v1`) | PME-ML/MM 防双计护栏、多态 CUDA Graph 与 OPV 器件效率 (`v1.16`) |
 | :---: | :---: |
 | ![DynaMol v1.20 全原子 OPV 基准](docs/images/v1_20_0_fullatom_opv_benchmark.png) | ![DynaMol v1.16 实测基准](docs/images/v1_16_0_pme_guard_polystate_opv.png) |
-
-| 线性标度 KPM-TLT、GPU REST2/HREX 与 PME-ML/MM (`v1.15`) | 多流并发 CUDA REMD/REUS、GPU 截断球 ML/MM 与 Peierls TLT (`v1.14`) |
-| :---: | :---: |
-| ![DynaMol v1.15 实测基准](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) | ![DynaMol v1.14 实测基准](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) |
 
 ---
 
@@ -159,6 +159,7 @@ DynaMol 严格执行**“开发、独立物理审计、自动化数值裁决”�
 | `v1.18.0` OPV 共轭核心端到端实测（[`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)） | RTX 5060 Ti `sm_120`（无侧链核心、`1.0 ps` 加速挥发） | `rel_du = 2.00e-15`；挥发 `165.42 ns/day`（跳过 `77.5%` D2H）；`Parry2dLut` Stage 4 **`4.89 s`**（提速 **`28×`**） |
 | `v1.19.0` FMO 对标 DFT 与体相液体 L3（[`verify_fmo_vs_dft.py`](verification/verify_fmo_vs_dft.py)、[`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)） | **ORCA 6.1.1 B3LYP/def2-SVP** 与 **GROMACS 2026.3 CUDA** | 乙烯/噻吩 FMO **`R = 0.9999 / 0.9977`**（噻吩 `1.60 Å` 节面零点零偏差）；TIP3P **`0.18%`** 与 `CHCl3` **`1.26%`** NPT 密度对齐 |
 | `v1.20.0` 全原子显式支链 PM6:Y6:CHCl₃ 基准套件（[`examples/opv_pm6_y6_fullatom/`](examples/opv_pm6_y6_fullatom/)） | RTX 5060 Ti `sm_120`（`3,512` 显式原子、GROMACS `index.ndx`） | 挥发 **`176.8 ns/day`**（移出 `80` 氯仿，`max \|Δq\| = 6.1e-16 e`）；2D 退火 **`103.7 ns/day`**（`Lz` 零漂移）；`--ndx` FMO TLT+kMC **`6.68 s`**（`μ_h/μ_e = 1.67`） |
+| `v2.0.0` 二元 vs 三元 OPV、MLJ 复合与 CUDA `HREX -> MBAR`（[`run_opv_binary_vs_ternary_benchmark.py`](verification/run_opv_binary_vs_ternary_benchmark.py)、[`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)） | RTX 5060 Ti `sm_120` 与 **GROMACS 2026.3 CUDA** | TIP3P **`0.90%`** / `CHCl3` **`2.34%`** NPT 密度对齐；CUDA `HREX -> MBAR` 甲烷 `ΔG_hyd =` **`+10.71 ± 0.85 kJ/mol`**（`24.98 s`，零重叠警告）；二元/三元 `3,512` 原子 MLJ TLT+kMC **`6.75 s / 5.07 s`**（已修复 `[FL-009]` 与 `[FL-010]`） |
 
 ---
 

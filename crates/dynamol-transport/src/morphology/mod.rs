@@ -96,12 +96,23 @@ pub struct MorphologyConfig {
     pub coupling_json: Option<PathBuf>,
     /// Electronic coupling model (`FmoSlaterKoster` phase-aware orbital overlap vs `EmpiricalExponential`).
     pub coupling_model: CouplingModel,
+    /// Optional DFT-calibrated multiplicative scaling factor for donor-hole FMO couplings (default `1.0`).
+    pub fmo_scale_hole: f64,
+    /// Optional DFT-calibrated multiplicative scaling factor for acceptor-electron FMO couplings (default `1.0`).
+    pub fmo_scale_elec: f64,
     /// Enable parallel-plate conducting-electrode image charges & 2D XY periodic screening in bipolar kMC.
     pub electrode_images: bool,
     /// Non-Langevin interfacial bimolecular recombination prefactor `zeta` (default `0.05`).
     pub langevin_zeta: f64,
-    /// Interfacial charge-transfer recombination attempt frequency `k_rec_0` (`s^-1`, default `2.0e10`).
-    pub bipolar_k_rec0: f64,
+    /// Optional legacy override for interfacial CT recombination attempt frequency `k_rec_0` (`s^-1`).
+    /// When `None` (default), uses first-principles Marcus-Levich-Jortner (MLJ) inverted-regime recombination.
+    pub bipolar_k_rec0: Option<f64>,
+    /// Outer-sphere reorganization energy `lambda_s` (eV) for MLJ interfacial CT->S0 recombination (default `0.30`).
+    pub bipolar_rec_lambda_ev: f64,
+    /// Driving force `Delta G_rec` (eV, negative) for interfacial CT->S0 recombination (default `-1.35`).
+    pub bipolar_rec_dg_ev: f64,
+    /// Interfacial D/A CT->S0 electronic coupling `J_DA` at 0.35 nm contact (eV, default `0.005`).
+    pub bipolar_rec_j_ev: f64,
     /// Enable mode-specific quantum Holstein-Peierls polaron band narrowing (`hbar*omega > 2*kB*T`) in KPM-TLT.
     pub mode_specific_tlt: bool,
     pub seed: u64,
@@ -144,9 +155,14 @@ impl Default for MorphologyConfig {
             tlt_temps_k: vec![150.0, 200.0, 250.0, 300.0, 350.0, 400.0],
             coupling_json: None,
             coupling_model: CouplingModel::FmoSlaterKoster,
+            fmo_scale_hole: 1.0,
+            fmo_scale_elec: 1.0,
             electrode_images: true,
             langevin_zeta: 0.05,
-            bipolar_k_rec0: 2.0e10,
+            bipolar_k_rec0: None,
+            bipolar_rec_lambda_ev: 0.30,
+            bipolar_rec_dg_ev: -1.35,
+            bipolar_rec_j_ev: 0.005,
             mode_specific_tlt: true,
             seed: 42,
         }
@@ -986,7 +1002,20 @@ pub(crate) fn pair_transfer_integral_ev(
         return val;
     }
     match cfg.coupling_model {
-        CouplingModel::FmoSlaterKoster => sym_v0 * e.fmo_unit_overlap,
+        CouplingModel::FmoSlaterKoster => {
+            let fmo_scale = if cfg.donor_templates.contains(tname_i)
+                && cfg.donor_templates.contains(tname_j)
+            {
+                cfg.fmo_scale_hole
+            } else if cfg.acceptor_templates.contains(tname_i)
+                && cfg.acceptor_templates.contains(tname_j)
+            {
+                cfg.fmo_scale_elec
+            } else {
+                (cfg.fmo_scale_hole * cfg.fmo_scale_elec).sqrt()
+            };
+            sym_v0 * fmo_scale * e.fmo_unit_overlap
+        }
         CouplingModel::EmpiricalExponential => {
             sym_v0 * (-cfg.beta_nm_inv * e.d_nm).exp() * e.abs_dot.max(0.05)
         }

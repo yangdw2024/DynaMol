@@ -238,7 +238,7 @@ __global__ void k_res_alchemical_direct_f64(
     int cx, int cy, int cz, int rx, int ry, int rz,
     CellMat cell, double rc, double beta, int coul_shift, int lj_shift,
     double lam_vdw, double lam_coul, double sc_alpha, int sc_power, double sc_sigma,
-    int sc_coul, int couple_intramol,
+    int sc_coul, int couple_intramol, int energy_only,
     double* forces, double* e_lj, double* e_coul, double* dhdl_vdw_out, double* dhdl_coul_out,
     double* vir6, uint32_t* err_flag
 ) {
@@ -389,9 +389,12 @@ __global__ void k_res_alchemical_direct_f64(
 
                     if (fr_tot != 0.0) {
                         double fax = fr_tot * dx, fay = fr_tot * dy, faz = fr_tot * dz;
-                        if (!isfinite(fax) || !isfinite(fay) || !isfinite(faz)
-                            || fabs(fax) > kForceGuard || fabs(fay) > kForceGuard || fabs(faz) > kForceGuard) {
+                        if (!isfinite(fax) || !isfinite(fay) || !isfinite(faz)) {
                             atomicOr(err_flag, 4u);
+                            continue;
+                        }
+                        if (fabs(fax) > kForceGuard || fabs(fay) > kForceGuard || fabs(faz) > kForceGuard) {
+                            if (!energy_only) atomicOr(err_flag, 4u);
                             continue;
                         }
                         fx -= fax; fy -= fay; fz -= faz;
@@ -507,7 +510,7 @@ __global__ void k_res_alchemical_pert_fast_f64(
     int cx, int cy, int cz, int rx, int ry, int rz,
     CellMat cell, double rc, double beta, int coul_shift, int lj_shift,
     double lam_vdw, double lam_coul, double sc_alpha, int sc_power, double sc_sigma,
-    int sc_coul, int couple_intramol,
+    int sc_coul, int couple_intramol, int energy_only,
     float* forces_f32, double* e_lj, double* e_coul, double* dhdl_vdw_out, double* dhdl_coul_out,
     double* vir6, uint32_t* err_flag,
     const GraphStepParams* __restrict__ d_gp = nullptr
@@ -644,9 +647,12 @@ __global__ void k_res_alchemical_pert_fast_f64(
 
                     if (fr_tot != 0.0) {
                         double fax = fr_tot * dx, fay = fr_tot * dy, faz = fr_tot * dz;
-                        if (!isfinite(fax) || !isfinite(fay) || !isfinite(faz)
-                            || fabs(fax) > kForceGuard || fabs(fay) > kForceGuard || fabs(faz) > kForceGuard) {
+                        if (!isfinite(fax) || !isfinite(fay) || !isfinite(faz)) {
                             atomicOr(err_flag, 4u);
+                            continue;
+                        }
+                        if (fabs(fax) > kForceGuard || fabs(fay) > kForceGuard || fabs(faz) > kForceGuard) {
+                            if (!energy_only) atomicOr(err_flag, 4u);
                             continue;
                         }
                         fx -= fax; fy -= fay; fz -= faz;

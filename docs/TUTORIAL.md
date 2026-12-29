@@ -115,6 +115,18 @@ dynamol export my_first_md/output/prod.xtc \
   --top my_first_md/system.top
 ```
 
+### 3.3 内置结构转换与索引分组（零外部依赖替代 `obabel` / `gmx make_ndx`）
+
+```bash
+# 1. 结构互转（支持正交与三斜 CRYST1 盒矢量无损转换，兼容 MolNova / VMD / Packmol / ASE）
+dynamol convert my_first_md/output/final.gro my_first_md/output/final.pdb
+dynamol convert my_first_md/output/final.pdb my_first_md/output/final.xyz
+
+# 2. 自动生成 GROMACS .ndx 分组（System / Heavy / Hydrogens / 各残基 + 自定义合并组）
+dynamol make-ndx --gro examples/opv_pm6_y6_fullatom/wet_film.gro \
+  --out my_opv.ndx --group Donor=PM6 --group Acceptor=Y6 --group ActiveLayer=PM6,Y6
+```
+
 ---
 
 ## 四、如何准备你自己的分子体系？（3 条成熟路线）
@@ -257,6 +269,20 @@ dynamol remd --mode reus --device auto --fast \
   --steps 10000 --exchange-every 50 --out-dir reus_windows
 
 dynamol wham --inputs reus_windows/windows.json --bins 60 --boot 50 --out pmf.csv
+```
+
+### 7.4 高阶 Python SDK：`ReplicaExchangeWorkflow` 一行编排 REMD + MBAR
+
+```python
+from dynamol import ReplicaExchangeWorkflow
+
+wf = ReplicaExchangeWorkflow(
+    gro="solvated.gro", top="system.top", mode="hrex",
+    lambdas=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+    alchemical_resname="CH4", steps=3000, device="auto",
+)
+fe = wf.run(run_mbar=True)
+print(f"ΔG = {fe.total_dg_kj_mol:.2f} ± {fe.total_dg_err_kj_mol:.2f} kJ/mol (accept={fe.mean_acceptance_rate:.2%})")
 ```
 
 ---

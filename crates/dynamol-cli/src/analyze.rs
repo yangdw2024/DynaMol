@@ -1296,11 +1296,52 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 morph_cfg.langevin_zeta = next(i)?.parse().map_err(|_| "bad --langevin-zeta")?;
                 i += 2;
             }
+            "--fmo-scale-hole" => {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --fmo-scale-hole")?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err("--fmo-scale-hole must be positive".into());
+                }
+                morph_cfg.fmo_scale_hole = v;
+                i += 2;
+            }
+            "--fmo-scale-elec" => {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --fmo-scale-elec")?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err("--fmo-scale-elec must be positive".into());
+                }
+                morph_cfg.fmo_scale_elec = v;
+                i += 2;
+            }
             "--bipolar-k-rec0" => {
-                morph_cfg.bipolar_k_rec0 = next(i)?.parse().map_err(|_| "bad --bipolar-k-rec0")?;
-                if !morph_cfg.bipolar_k_rec0.is_finite() || morph_cfg.bipolar_k_rec0 < 0.0 {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --bipolar-k-rec0")?;
+                if !v.is_finite() || v < 0.0 {
                     return Err("--bipolar-k-rec0 must be a finite non-negative number".into());
                 }
+                morph_cfg.bipolar_k_rec0 = Some(v);
+                i += 2;
+            }
+            "--bipolar-rec-lambda" => {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --bipolar-rec-lambda")?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err("--bipolar-rec-lambda must be positive".into());
+                }
+                morph_cfg.bipolar_rec_lambda_ev = v;
+                i += 2;
+            }
+            "--bipolar-rec-dg" => {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --bipolar-rec-dg")?;
+                if !v.is_finite() {
+                    return Err("--bipolar-rec-dg must be finite".into());
+                }
+                morph_cfg.bipolar_rec_dg_ev = v;
+                i += 2;
+            }
+            "--bipolar-rec-j" => {
+                let v: f64 = next(i)?.parse().map_err(|_| "bad --bipolar-rec-j")?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err("--bipolar-rec-j must be non-negative".into());
+                }
+                morph_cfg.bipolar_rec_j_ev = v;
                 i += 2;
             }
             "--no-mode-specific-tlt" => {

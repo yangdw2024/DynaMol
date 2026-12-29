@@ -1,6 +1,6 @@
 # DynaMol Scientific Validation & Cross-Engine Benchmark Report
 
-> **Engine Version**: DynaMol **`v1.22.0`**  
+> **Engine Version**: DynaMol **`v2.0.0`**  
 > **External Reference Baseline**: **GROMACS `2026.3`** (double-precision `gmx_d` for L2 numerical accuracy; CUDA `sm_120` `gmx` for GPU throughput & L3 ensemble parity)  
 > **Frozen Governance Specs**: [`../PHYSICS_SPEC.md`](../PHYSICS_SPEC.md) · [`../ACCEPTANCE_CRITERIA.md`](../ACCEPTANCE_CRITERIA.md) · [`../FAILURE_LEDGER.md`](../FAILURE_LEDGER.md) (`OPEN = 0`)  
 > **Automated Suites**: `cargo test --release --workspace --locked`, [`../verification/verify_l1.py`](../verification/verify_l1.py), [`../verification/check_lj_reference.py`](../verification/check_lj_reference.py)
@@ -124,6 +124,20 @@ Reproducible runners: [`../verification/run_opv_fullatom_benchmark.py`](../verif
 | 2D Anisotropic-XY annealing (`350 → 300 K`, `1 bar`) | `600` steps (`--anisotropic-xy --3dc --z-walls`), exports `molnova.scene.v1` | **`103.68 ns/day`**, XY relaxed (`10.797 × 5.399 nm`), **`ΔLz = 0.000 nm`** | PASS |
 | `--ndx` FMO KPM-TLT + 3D Bipolar ToF kMC | `--ndx post_evap.ndx --donor-group Donor --acceptor-group Acceptor` (`[FL-008]` `sp3` filter) | **`6.683 s`** wall; `300 K` `μ_TLT,z(h+) = 7.81 × 10^-2`, `μ_TLT,z(e-) = 4.42 × 10^-2` (`μ_h/μ_e = 1.67`) | PASS |
 | 8-Repo Ecosystem JSON Contracts & Python SDK | `dynamol.run_bundle.v1`, `molforge.provenance.v1`, `dynamol.telemetry.v1`, `molnova.scene.v1`, `ecofig.style.v1`, `Simulation`/`OPVTransportPipeline` | All 6 contracts verified end-to-end in CI (`verify_ecosystem_e2e_contracts.py`) | PASS |
+
+### 3.7 v2.0.0 Full-Atom Binary vs. Ternary OPV, MLJ Recombination, L3 GROMACS 2026.3 Parity & CUDA `HREX -> MBAR`
+
+Reproducible runners: [`../verification/verify_l3_bulk_liquids.py`](../verification/verify_l3_bulk_liquids.py) and [`../verification/run_opv_binary_vs_ternary_benchmark.py`](../verification/run_opv_binary_vs_ternary_benchmark.py) (RTX 5060 Ti `sm_120`).
+
+| Benchmark / Capability | Setup / Ground Truth | Measured Result (`v2.0.0`) | Status |
+| :--- | :--- | :--- | :---: |
+| Bulk TIP3P Water NPT (`343` mol, `50 ps`, `--lj-modifier shift`) | **GROMACS 2026.3 CUDA** (`997.95 ± 16.95 kg/m³`) | **`988.97 ± 13.03 kg/m³`** (`T = 297.74 K`, **`0.90%`** vs GROMACS) | PASS |
+| Bulk OPLS-AA `CHCl3` NPT (`125` mol, `150 ps`, `--lj-modifier shift`) | **GROMACS 2026.3 CUDA** (`1455.34 ± 21.97 kg/m³`) | **`1489.41 ± 21.28 kg/m³`** (`T = 300.05 K`, **`2.34%`** vs GROMACS) | PASS |
+| CUDA `HREX -> MBAR` `CH4` Hydration (`6` λ states, `4,000` steps/rep) | Exp. `ΔG_hyd ≈ +8.4 kJ/mol`; `[FL-009]` `energy_only` cross-state fix | **`+10.71 ± 0.85 kJ/mol`**, mean accept **`42.5%`**, `0` overlap warnings, **`24.98 s`** (`961 step/s`) | PASS |
+| Binary `PM6:Y6:CHCl3` (`3,512` at) + MLJ CT→S₀ (`ΔG = -1.35 eV`) | `dynamol make-ndx` (`[FL-010]` fix) + `FmoSlaterKoster` DFT scaling (`1.05/1.10`) | Evap **`178.3 ns/day`** (`80` CHCl₃), 2D anneal **`115.9 ns/day`**, TLT+kMC **`6.75 s`** (`μ_z(h+)=8.44e-2`, `μ_z(e-)=4.94e-2`, `f_rec=0.16`) | PASS |
+| Ternary `PM6:Y6:L8-BO:CHCl3` (`3,512` at) + MLJ (`ΔG = -1.42 eV`) | `24 PM6 + 16 Y6 + 8 L8-BO + 160 CHCl3`, `--ndx` post-evap groups | Evap **`167.3 ns/day`** (`80` CHCl₃), 2D anneal **`101.2 ns/day`**, TLT+kMC **`5.07 s`** (`μ_z(h+)=2.42e-1`, `μ_z(e-)=4.55e-2`, `f_rec=0.00`) | PASS |
+
+> **Honesty Note**: On the accelerated `1.5 ps` binary/ternary benchmark slabs, post-evaporation Thole polarizable disorder (`σ_E`) increases relative to the unscreened static baseline (`58.7 → 74.5 meV` donor, `60.3 → 98.6 meV` acceptor in Binary; `50.9 → 75.9 meV` donor, `54.7 → 84.6 meV` acceptor in Ternary) due to instantaneous interfacial dipole fluctuations before multi-nanosecond relaxation. Also note that `CH4` `HREX -> MBAR` (`+10.71 ± 0.85 kJ/mol`) reports `ΔG_hyd = -total_dg_kj_mol` because `λ=0` is coupled in water and `λ=1` is decoupled gas.
 
 ---
 

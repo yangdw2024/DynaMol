@@ -105,3 +105,25 @@
 * **最终修复方案**：(1) 将 2-$\pi$-电子给体杂原子参数修正为标准 Streitwieser 值（噻吩 `h_S = 1.15`、硒吩 `h_Se = 1.05`），立即恢复噻吩真实 $a_2$ HOMO 排序，节面零点精确对齐 ORCA B3LYP/def2-SVP（`dx = 1.60 Å`，偏差 `0.00 Å`），乙烯 HOMO/LUMO 与噻吩 LUMO 分别达到 $R = 0.9999 / 0.9420 / 0.9977$；(2) 增加显式氢键合计数，按总配位数 `tot_deg >= 4` 严格剔除饱和 `sp3` 烷基侧链碳（保留端基 `=CH2` `sp2` 碳）。
 * **防复发回归测试**：`crates/dynamol-transport/src/fmo_coupling.rs`（`fmo_excludes_explicit_aliphatic_alkyl_side_chains_from_pi_backbone`）、`verification/verify_fmo_vs_dft.py`（已接入 GitHub Actions CI 永久门禁）。
 * **状态**：`RESOLVED`
+
+---
+
+### `[FL-009]` CUDA `HREX` 跨态 `u_nk` 纯能量评估触发幽灵原子排斥力 `kForceGuard`（`flags=4`）
+
+* **发现日期**：2026-12-29
+* **所属阶段与模块**：v2.0.0 / `crates/dynamol-cuda/src/{resident_spme_alchem.cuh,resident_m3.cu}`
+* **根因诊断**：在甲烷/TIP3P 水体系 `dynamol remd --mode hrex --device cuda`（无论是纯 `f64` 还是 `--fast` 模式）中，当 `lambda=1.0` 解耦态的幽灵 `CH4` 漂移至与水分子 `OW` 极近距离（`< 0.08 nm`）时，交叉能量评估循环 `eval_and_step(false, ...)` 需计算其在耦合态 `lambda=0.0` 下的势能 `U_0(x_5)` 以填入 `u_nk.json`。此时有限但极大的短程 Lennard-Jones 排斥力超过积分安全阈值 `kForceGuard = 1e9 kJ/(mol·nm)`，`k_res_alchemical_direct_f64` 与 `k_res_alchemical_pert_fast_f64` 在未区分 `do_step` 的情况下直接置位 `ERR_FORCE_OVERFLOW (4u)` 中止运行（而 CPU `dynamol-cpu::alchemical` 正确返回有限高能量以给出零交换概率与零 MBAR 权重）。
+* **最终修复方案**：为上述两个核函数显式增加 `int energy_only`（由 `do_step ? 0 : 1` 传入）：积分步（`do_step != 0`）仍 100% 强制执行 `kForceGuard` 安全熔断；纯能量评估（`do_step == 0`）仍严格拦截 `NaN`/`Inf` 与 `r2 <= 1e-24` 重叠错误，仅在有限排斥力超阈值时跳过力写回与 `4u` 置位，完整保留精确 `f64` 交叉态势能。
+* **防复发回归测试**：`verification/verify_l3_bulk_liquids.py`（`hrex_methane_hydration`：`dynamol remd --mode hrex --device cuda --fast` → `dynamol mbar`）。
+* **状态**：`RESOLVED`
+
+---
+
+### `[FL-010]` `dynamol make-ndx` 双重 +1 偏移导致输出 `.ndx` 索引整体错位（`2..=N+1`）
+
+* **发现日期**：2026-12-29
+* **所属阶段与模块**：v2.0.0 / `crates/dynamol-cli/src/convert.rs`
+* **根因诊断**：`dynamol_io::ndx::IndexFile` 内部约定存储 0-based 原子索引并在 `to_ndx_string()` 中统一 `+1` 输出标准 1-based GROMACS `.ndx` 格式；但 `run_make_ndx` 误向 `IndexFile` 传入了 `(1..=n)` 与 `idx0 + 1`，导致所有生成组（`System`、`Heavy`、`Hydrogens`、自定义组）全部向右偏移 1 且末位越界 `N+1`。
+* **最终修复方案**：将 `crates/dynamol-cli/src/convert.rs` 中全部索引填充修正为 0-based（`0..n` 与 `idx0`），并新增单元测试 `make_ndx_writes_exact_1_based_indices_without_off_by_one` 验证写入后回读严格对齐。
+* **防复发回归测试**：`crates/dynamol-cli/src/convert.rs`（`make_ndx_writes_exact_1_based_indices_without_off_by_one`）、`verification/run_opv_binary_vs_ternary_benchmark.py`（全原子挥发后 `make-ndx` → `transport` 闭环）。
+* **状态**：`RESOLVED`

@@ -24,7 +24,9 @@ from dynamol.sdk import (
 )
 from dynamol.workflows import (
     EvaporationProtocol,
+    FreeEnergyReport,
     OPVTransportPipeline,
+    ReplicaExchangeWorkflow,
     Simulation,
     SimulationResult,
     TransportReport,
@@ -35,7 +37,7 @@ from dynamol.workflows import (
     telemetry_to_dataframe,
 )
 
-__version__ = "1.22.0"
+__version__ = "2.0.0"
 __all__ = [
     "AseCalculatorAdapter",
     "DynaMolEngine",
@@ -45,11 +47,13 @@ __all__ = [
     "EvaporationProtocol",
     "ExternalForceCallbackType",
     "ExternalForceSpec",
+    "FreeEnergyReport",
     "LinkAtomScheme",
     "MLMMForceServer",
     "OPVTransportPipeline",
     "OnnxMLIPAdapter",
     "PmeElectrostaticWrapper",
+    "ReplicaExchangeWorkflow",
     "Simulation",
     "SimulationResult",
     "SubtractiveONIOMAdapter",

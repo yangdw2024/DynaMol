@@ -486,7 +486,9 @@ class TransportReport:
 
 @dataclass
 class OPVTransportPipeline:
-    """High-level wrapper around `dynamol transport` supporting `.ndx` groups and CalChem couplings."""
+    """High-level wrapper around `dynamol transport` supporting `.ndx` groups, DFT FMO scaling,
+    Marcus-Levich-Jortner interfacial recombination, and CalChem couplings.
+    """
 
     top: Path | str
     donor_templates: Sequence[str] = field(default_factory=tuple)
@@ -495,6 +497,8 @@ class OPVTransportPipeline:
     donor_group: str | None = None
     acceptor_group: str | None = None
     coupling_model: str = "fmo"
+    fmo_scale_hole: float = 1.0
+    fmo_scale_elec: float = 1.0
     coupling_json: Path | str | None = None
     polarizable: bool = True
     dynamic_coulomb: bool = True
@@ -506,6 +510,10 @@ class OPVTransportPipeline:
     kmc_carriers: int = 16
     kmc_steps: int = 60
     e_field_v_cm: float = 5.0e5
+    bipolar_k_rec0: float | None = None
+    bipolar_rec_lambda_ev: float = 0.30
+    bipolar_rec_dg_ev: float = -1.35
+    bipolar_rec_j_ev: float = 0.005
     include_dirs: Sequence[Path | str] = field(default_factory=tuple)
     binary: Path | str | None = None
 
@@ -541,6 +549,23 @@ class OPVTransportPipeline:
             cmd.extend(["--acceptor-group", self.acceptor_group])
         if self.coupling_json is not None:
             cmd.extend(["--coupling-json", str(Path(self.coupling_json).resolve())])
+        if self.fmo_scale_hole != 1.0:
+            cmd.extend(["--fmo-scale-hole", str(self.fmo_scale_hole)])
+        if self.fmo_scale_elec != 1.0:
+            cmd.extend(["--fmo-scale-elec", str(self.fmo_scale_elec)])
+        if self.bipolar_k_rec0 is not None:
+            cmd.extend(["--bipolar-k-rec0", str(self.bipolar_k_rec0)])
+        else:
+            cmd.extend(
+                [
+                    "--bipolar-rec-lambda",
+                    str(self.bipolar_rec_lambda_ev),
+                    "--bipolar-rec-dg",
+                    str(self.bipolar_rec_dg_ev),
+                    "--bipolar-rec-j",
+                    str(self.bipolar_rec_j_ev),
+                ]
+            )
         if self.polarizable:
             cmd.append("--polarizable")
         if self.dynamic_coulomb:
@@ -645,3 +670,174 @@ def make_ndx(
     if proc.returncode != 0:
         raise RuntimeError(f"DynaMol make-ndx failed: {proc.stderr or proc.stdout}")
     return dict(json.loads(proc.stdout))
+
+
+@dataclass
+class FreeEnergyReport:
+    """Structured output of `ReplicaExchangeWorkflow` (`T-REMD`, `REST2`, `HREX`, `REUS` -> `MBAR`/`WHAM`)."""
+
+    mode: str
+    remd_raw: dict[str, Any]
+    out_dir: Path
+    mbar_raw: dict[str, Any] | None = None
+
+    @property
+    def mean_acceptance_rate(self) -> float:
+        adj = self.remd_raw.get("adjacent_acceptance_rates")
+        if isinstance(adj, list) and adj:
+            return sum(float(x) for x in adj) / len(adj)
+        return float(self.remd_raw.get("mean_acceptance_rate", 0.0))
+
+    @property
+    def total_dg_kj_mol(self) -> float | None:
+        """Free-energy change from state 0 (``lambda=0``, coupled) to state K-1 (``lambda=1``, decoupled).
+
+        For alchemical hydration where ``lambda=0`` is the solvated solute and ``lambda=1`` is the
+        decoupled gas-phase state, ``Delta G_hyd = -total_dg_kj_mol``.
+        """
+        if not self.mbar_raw:
+            return None
+        val = self.mbar_raw.get("total_dg_kj_mol", self.mbar_raw.get("total_delta_g_kj_mol"))
+        return float(val) if val is not None else None
+
+    @property
+    def total_dg_err_kj_mol(self) -> float | None:
+        if not self.mbar_raw:
+            return None
+        val = self.mbar_raw.get("total_dg_err_kj_mol", self.mbar_raw.get("total_delta_g_err_kj_mol"))
+        return float(val) if val is not None else None
+
+
+@dataclass
+class ReplicaExchangeWorkflow:
+    """High-level Python workflow for native multi-replica enhanced sampling
+    (`tremd`, `rest2`, `hrex`, `reus`) with automated `MBAR` free-energy analysis.
+    """
+
+    gro: str | Path
+    top: str | Path
+    mode: str = "hrex"
+    work_dir: str | Path = "dynamol_remd"
+    device: str = "auto"
+    fast: bool = False
+    cutoff_nm: float = 0.9
+    dt_ps: float = 0.002
+    steps: int = 2000
+    exchange_every: int = 50
+    temp_k: float = 300.0
+    temps_k: Sequence[float] = ()
+    lambdas: Sequence[float] = ()
+    coul_lambdas: Sequence[float] = ()
+    vdw_only: bool = False
+    alchemical_resname: str | None = None
+    alchemical_atoms: str | None = None
+    solute_group: str | None = None
+    umbrella_centers: Sequence[float] = ()
+    umbrella_k: float | None = None
+    constraints: str = "none"
+    seed: int = 20261228
+    binary: str | Path | None = None
+
+    def run(self, *, run_mbar: bool = True, mbar_discard_frac: float = 0.2) -> FreeEnergyReport:
+        bin_path = _resolve_binary(self.binary)
+        out_dir = Path(self.work_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        resolved_device = "cuda" if self.device == "auto" else self.device
+        if self.device == "auto":
+            import shutil
+
+            if shutil.which("nvidia-smi") is None:
+                resolved_device = "cpu"
+        cmd = [
+            bin_path,
+            "remd",
+            "--mode",
+            self.mode,
+            "--device",
+            resolved_device,
+            "--gro",
+            str(Path(self.gro).resolve()),
+            "--top",
+            str(Path(self.top).resolve()),
+            "--cutoff",
+            str(self.cutoff_nm),
+            "--dt",
+            str(self.dt_ps),
+            "--steps",
+            str(self.steps),
+            "--exchange-every",
+            str(self.exchange_every),
+            "--temp",
+            str(self.temp_k),
+            "--constraints",
+            self.constraints,
+            "--seed",
+            str(self.seed),
+            "--out-dir",
+            str(out_dir),
+        ]
+        if self.fast and resolved_device != "cpu":
+            cmd.append("--fast")
+        if self.vdw_only:
+            cmd.append("--vdw-only")
+        if self.temps_k:
+            cmd.extend(["--temps", ",".join(str(t) for t in self.temps_k)])
+        if self.lambdas:
+            cmd.extend(["--lambdas", ",".join(str(x) for x in self.lambdas)])
+        if self.coul_lambdas:
+            cmd.extend(["--coul-lambdas", ",".join(str(x) for x in self.coul_lambdas)])
+        if self.alchemical_resname:
+            cmd.extend(["--alchemical-resname", self.alchemical_resname])
+        if self.alchemical_atoms:
+            cmd.extend(["--alchemical-atoms", self.alchemical_atoms])
+        if self.solute_group:
+            cmd.extend(["--solute-group", self.solute_group])
+        if self.umbrella_centers:
+            cmd.extend(["--umbrella-centers", ",".join(str(z) for z in self.umbrella_centers)])
+        if self.umbrella_k is not None:
+            cmd.extend(["--umbrella-k", str(self.umbrella_k)])
+
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"DynaMol remd failed: {proc.stderr or proc.stdout}")
+        summary_path = out_dir / "remd_summary.json"
+        remd_raw = (
+            dict(json.loads(summary_path.read_text(encoding="utf-8")))
+            if summary_path.is_file()
+            else {"stdout": proc.stdout.strip()}
+        )
+
+        mbar_raw: dict[str, Any] | None = None
+        u_nk_path = out_dir / "u_nk.json"
+        if run_mbar and self.mode == "hrex" and u_nk_path.is_file():
+            mproc = subprocess.run(
+                [
+                    bin_path,
+                    "mbar",
+                    "--inputs",
+                    str(u_nk_path),
+                    "--method",
+                    "mbar",
+                    "--temp",
+                    str(self.temp_k),
+                    "--discard-frac",
+                    str(mbar_discard_frac),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if mproc.returncode != 0:
+                raise RuntimeError(f"DynaMol mbar failed: {mproc.stderr or mproc.stdout}")
+            mbar_raw = dict(json.loads(mproc.stdout))
+
+        return FreeEnergyReport(mode=self.mode, remd_raw=remd_raw, out_dir=out_dir, mbar_raw=mbar_raw)

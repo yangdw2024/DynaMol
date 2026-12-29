@@ -164,6 +164,8 @@ jobs:
               "EvaporationProtocol",
               "OPVTransportPipeline",
               "TransportReport",
+              "FreeEnergyReport",
+              "ReplicaExchangeWorkflow",
               "convert_structure",
               "doctor",
               "make_ndx",

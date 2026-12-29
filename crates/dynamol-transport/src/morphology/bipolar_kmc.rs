@@ -41,6 +41,43 @@ impl BipolarKmcAction {
     }
 }
 
+/// First-principles Marcus-Levich-Jortner (MLJ) non-radiative interfacial CT -> S0 recombination rate (s^-1),
+/// incorporating an effective high-frequency intramolecular C=C accepting mode (`hbar*omega = 0.18 eV`, `S = 1.0`)
+/// to capture the OPV Marcus inverted-regime Energy-Gap Law accurately.
+pub fn marcus_levich_jortner_recomb_s_inv(
+    j_da_ev: f64,
+    lambda_s_ev: f64,
+    dg_ev: f64,
+    temp_k: f64,
+) -> f64 {
+    let j = j_da_ev.abs();
+    if j <= 1e-18 || lambda_s_ev <= 1e-9 || temp_k <= 1e-3 {
+        return 0.0;
+    }
+    const HBAR_EV_S: f64 = 6.582_119_569e-16;
+    const HBAR_OMEGA_CC_EV: f64 = 0.18;
+    const HUANG_RHYS_S: f64 = 1.0;
+    let kbt = (KB_EV_K * temp_k).max(1e-6);
+    let pre = (2.0 * std::f64::consts::PI / HBAR_EV_S)
+        * (j * j)
+        / (4.0 * std::f64::consts::PI * lambda_s_ev * kbt).sqrt();
+    let exp_neg_s = (-HUANG_RHYS_S).exp();
+    let mut fact = 1.0f64;
+    let mut s_pow = 1.0f64;
+    let mut sum = 0.0f64;
+    for n in 0..=14usize {
+        if n > 0 {
+            fact *= n as f64;
+            s_pow *= HUANG_RHYS_S;
+        }
+        let fc = exp_neg_s * s_pow / fact;
+        let de = dg_ev + lambda_s_ev + (n as f64) * HBAR_OMEGA_CC_EV;
+        let boltz = (-(de * de) / (4.0 * lambda_s_ev * kbt)).exp();
+        sum += fc * boltz;
+    }
+    (pre * sum).max(0.0)
+}
+
 pub(super) fn run_bipolar_device_kmc(
     cell: Cell,
     ft: &TransportTopology,
@@ -184,13 +221,30 @@ pub(super) fn run_bipolar_device_kmc(
         u
     };
 
-    // Build D->A interface recombination map with configurable non-Langevin reduction factor `langevin_zeta`
-    // and configurable attempt frequency `bipolar_k_rec0` (s^-1).
+    // Build D->A interface recombination map:
+    // - When `--bipolar-k-rec0` is explicitly supplied, honor the legacy override directly.
+    // - Otherwise (default), compute first-principles Marcus-Levich-Jortner (MLJ) interfacial CT->S0 recombination
+    //   modulated by contact-distance coupling decay `J_DA(d) = J_0 * exp(-beta_rec * max(d - 0.35, 0))`
+    //   and non-Langevin reduction factor `langevin_zeta`.
     let zeta_red = cfg.langevin_zeta.clamp(1e-5, 1.0);
-    let k_rec_0 = cfg.bipolar_k_rec0.max(0.0);
     let mut da_rec_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nd];
     for &(di, aj, d_min) in da_pairs {
-        let k_rec = zeta_red * k_rec_0 * (-d_min / 0.35).exp() * (r_coulomb_nm / 15.0).clamp(0.5, 2.0);
+        let k_rec = if let Some(k_rec_0) = cfg.bipolar_k_rec0 {
+            zeta_red
+                * k_rec_0.max(0.0)
+                * (-d_min / 0.35).exp()
+                * (r_coulomb_nm / 15.0).clamp(0.5, 2.0)
+        } else {
+            let j_da = cfg.bipolar_rec_j_ev.max(0.0)
+                * (-0.5 * cfg.beta_nm_inv.max(1.0) * (d_min - 0.35).max(0.0)).exp();
+            let k_mlj = marcus_levich_jortner_recomb_s_inv(
+                j_da,
+                cfg.bipolar_rec_lambda_ev.max(0.05),
+                cfg.bipolar_rec_dg_ev,
+                cfg.temp_k,
+            );
+            zeta_red * k_mlj
+        };
         da_rec_adj[di].push((aj, k_rec));
     }
 
@@ -487,6 +541,24 @@ pub(super) fn run_bipolar_device_kmc(
         coulomb_capture_radius_nm: r_coulomb_nm,
         mean_kappa2: exciton_res.mean_kappa2,
         tof_curve,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mlj_recombination_obeys_opv_energy_gap_law() {
+        // Increasing CT energy |Delta G| in the Marcus inverted regime must suppress
+        // non-radiative CT -> S0 recombination exponentially (OPV Energy-Gap Law).
+        let k_low_gap = marcus_levich_jortner_recomb_s_inv(0.005, 0.30, -1.05, 300.0);
+        let k_mid_gap = marcus_levich_jortner_recomb_s_inv(0.005, 0.30, -1.35, 300.0);
+        let k_high_gap = marcus_levich_jortner_recomb_s_inv(0.005, 0.30, -1.65, 300.0);
+        assert!(k_low_gap > k_mid_gap && k_mid_gap > k_high_gap && k_high_gap > 0.0);
+        // Quadratic electronic coupling scaling k ~ J_DA^2
+        let k_half_j = marcus_levich_jortner_recomb_s_inv(0.0025, 0.30, -1.35, 300.0);
+        assert!((k_mid_gap / k_half_j - 4.0).abs() < 1e-9);
     }
 }
 

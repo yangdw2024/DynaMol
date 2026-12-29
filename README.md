@@ -28,13 +28,13 @@ English | [简体中文](README_ZH.md) | [**Live OPV Sandbox & Command Builder (
 
 ## Visual Showcase
 
+| Full-Atom Binary `PM6:Y6` vs. Ternary `PM6:Y6:L8-BO` + MLJ (`v2.0.0` · 600 DPI) | L3 Bulk Liquids, ORCA DFT FMO & CUDA `HREX -> MBAR` (`v2.0.0` · 600 DPI) |
+| :---: | :---: |
+| ![DynaMol v2.0.0 Binary vs Ternary OPV Benchmark](docs/images/v2_0_0_binary_vs_ternary_opv.png) | ![DynaMol v2.0.0 L3 Bulk Liquids, FMO & HREX-MBAR](docs/images/v2_0_0_l3_liquids_fmo_calibration.png) |
+
 | Full-Atom Explicit-Alkyl PM6:Y6:CHCl₃ OPV Benchmark (`v1.20` · 600 DPI `ecofig.style.v1`) | PME-ML/MM Guardrails, Polystate CUDA Graphs & OPV IQE (`v1.16`) |
 | :---: | :---: |
 | ![DynaMol v1.20 Full-Atom OPV Benchmark](docs/images/v1_20_0_fullatom_opv_benchmark.png) | ![DynaMol v1.16 Verification](docs/images/v1_16_0_pme_guard_polystate_opv.png) |
-
-| Linear-Scaling KPM-TLT, GPU REST2/HREX & PME-ML/MM (`v1.15`) | Multi-Stream CUDA REMD/REUS, GPU Cutoff ML/MM & Peierls TLT (`v1.14`) |
-| :---: | :---: |
-| ![DynaMol v1.15 Benchmarks](docs/images/v1_15_0_kpmtlt_rest2_pmemlmm.png) | ![DynaMol v1.14 Benchmarks](docs/images/v1_14_0_multistream_reus_gpumlmm_tlt.png) |
 
 ---
 
@@ -176,6 +176,7 @@ DynaMol separates **unit tests** from **three-tier deterministic scientific adju
 | `v1.18.0` OPV conjugated-core slab E2E ([`verify_v1_18_opv_e2e.py`](verification/verify_v1_18_opv_e2e.py)) | RTX 5060 Ti `sm_120` (core-only, `1.0 ps` evap) | `rel_du = 2.00e-15`; `165.42 ns/day` (`77.5%` D2H skip); `max \|Δq\| = 6.66e-16 e`; `Parry2dLut` Stage 4 **`4.89 s`** (**`28×`** faster) |
 | `v1.19.0` FMO-vs-DFT & L3 Bulk Liquids ([`verify_fmo_vs_dft.py`](verification/verify_fmo_vs_dft.py), [`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)) | **ORCA 6.1.1 B3LYP/def2-SVP** & **GROMACS 2026.3 CUDA** | Ethene/Thiophene FMO **`R = 0.9999 / 0.9977`** (exact `1.60 Å` thiophene node); TIP3P **`0.18%`** & `CHCl3` **`1.26%`** NPT density parity |
 | `v1.20.0` Full-Atom Explicit-Alkyl PM6:Y6:CHCl₃ Kit ([`examples/opv_pm6_y6_fullatom/`](examples/opv_pm6_y6_fullatom/), [`run_opv_fullatom_benchmark.py`](verification/run_opv_fullatom_benchmark.py)) | RTX 5060 Ti `sm_120` (`3,512` explicit atoms, GROMACS `index.ndx`) | Evap **`176.8 ns/day`** (`80` CHCl₃ removed, `max \|Δq\| = 6.1e-16 e`); 2D anneal **`103.7 ns/day`** (`ΔLz = 0.0`); `--ndx` FMO TLT+kMC **`6.68 s`** (`μ_h/μ_e = 1.67`) |
+| `v2.0.0` Binary vs. Ternary OPV, MLJ & CUDA `HREX -> MBAR` ([`run_opv_binary_vs_ternary_benchmark.py`](verification/run_opv_binary_vs_ternary_benchmark.py), [`verify_l3_bulk_liquids.py`](verification/verify_l3_bulk_liquids.py)) | RTX 5060 Ti `sm_120` & **GROMACS 2026.3 CUDA** | TIP3P **`0.90%`** / CHCl₃ **`2.34%`** NPT parity; CUDA `HREX -> MBAR` CH₄ `ΔG_hyd =` **`+10.71 ± 0.85 kJ/mol`** (`24.98 s`, `0` overlap warnings); Bin/Ter `3,512`-at MLJ TLT+kMC **`6.75 s / 5.07 s`** (`make-ndx` `[FL-010]` fixed) |
 
 ---
 
