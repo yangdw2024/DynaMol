@@ -1,6 +1,6 @@
 # DynaMol v2.0.x Evolution Playbook
 
-Append-only engineering record for scheduled self-evolving governance loops on `E:\YDW\DynaMol` (`main`). Never rewrite prior entries; append new rounds at the bottom.
+Append-only engineering record for scheduled self-evolving governance loops on the DynaMol repository (`main`). Never rewrite prior entries; append new rounds at the bottom.
 
 ## Baseline Context (Pre-Scheduled)
 
@@ -22,3 +22,19 @@ Append-only engineering record for scheduled self-evolving governance loops on `
   - `repo_redlines_audit.py . --strict`: `TrackedFiles=451 | ERRORS=0 | WARNS=0`.
 - **Pattern Learned**: Avoid synchronous `local_run_command` calls to `doubao.cmd` (prone to `DEADLINE_EXCEEDED`); dispatch Doubao asynchronously via `agent_dispatch_task(agent="shell")` when delegating multi-step proposals/edits. On Windows CRLF files, prefer single-line `local_edit_file` blocks or temporary UTF-8 Python scripts.
 - **Next Milestone Candidate (Round 2)**: Extract CSV/JSON export helpers from `crates/dynamol-cli/src/analyze/mod.rs` into `crates/dynamol-cli/src/analyze/outputs.rs` (approx. `320+` lines) and continue trimming `mod.rs` toward `<1,000` lines while keeping inline `#[cfg(test)] mod tests` inside `mod.rs`.
+
+## Round 2 — 2026-12-30 (Scheduled Hourly Run)
+
+- **Diagnosis**: `crates/dynamol-cli/src/analyze/mod.rs` stood at `1,731` lines after `args.rs` extraction, with all 9 CSV export writers (`rho_z.csv`, `rdf.csv`, `rdf_selective.csv`, `interaction_energy.csv`, `fvr.csv`, `msd.csv`, `orientation_p2.csv`, `block_statistics.csv`, `time_series.csv`) embedded inline. In addition, `repo_redlines_audit.py . --strict` flagged a pre-existing Round 1 `R2-LOCAL-PATH` warning on line 3 of `docs/EVOLUTION_PLAYBOOK.md` (now tracked).
+- **Decision & Execution Mode**: Locked Priority 1 (`analyze::outputs` extraction) and cleared the `R2-LOCAL-PATH` warning. Live `agent_list_tasks` showed `0` active running tasks, while two recent `doubao.cmd` runs in sibling workspaces had timed out (`900s` / `1500s`), so the orchestrator executed this deterministic extraction directly.
+- **Changes**:
+  - Created `crates/dynamol-cli/src/analyze/outputs.rs` (`333` lines) exporting `InteractionEnergyRow`, `CsvExportContext<'a>`, and `write_csv_exports`.
+  - Slimmed `crates/dynamol-cli/src/analyze/mod.rs` from `1,731` lines to `1,491` lines (net `-240` lines), delegating all 9 CSV exports to `write_csv_exports`.
+  - Removed the hardcoded local drive path on line 3 of `docs/EVOLUTION_PLAYBOOK.md` to restore `WARNS=0`.
+- **Gate Results**:
+  - `cargo check -p dynamol-cli --locked`: PASS (0 warnings, 0 errors, `0.99s`).
+  - `cargo test --release -p dynamol-cli --locked`: PASS (`17 passed; 0 failed`: bin `8`, `ecosystem_bundle` `2`, `inspect` `3`, `molecular` `4`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
+  - `repo_redlines_audit.py . --strict`: re-verified after line-3 cleanup (`ERRORS=0 | WARNS=0`).
+- **Pattern Learned**: Always run `repo_redlines_audit.py . --strict` *after* creating or editing new tracked docs (not only before staging), and never write local drive paths into versioned markdown files like `docs/EVOLUTION_PLAYBOOK.md`.
+- **Next Milestone Candidate (Round 3)**: Continue trimming `crates/dynamol-cli/src/analyze/mod.rs` (`1,491` → `<1,000` lines) by extracting thermo sidecar parsing + block-statistics aggregation (approx. `150+` lines) and/or post-loop RDF/IE/MSD summary builders into a cohesive `summary.rs` submodule, preserving inline `#[cfg(test)] mod tests`.
