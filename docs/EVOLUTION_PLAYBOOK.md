@@ -38,3 +38,18 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: re-verified after line-3 cleanup (`ERRORS=0 | WARNS=0`).
 - **Pattern Learned**: Always run `repo_redlines_audit.py . --strict` *after* creating or editing new tracked docs (not only before staging), and never write local drive paths into versioned markdown files like `docs/EVOLUTION_PLAYBOOK.md`.
 - **Next Milestone Candidate (Round 3)**: Continue trimming `crates/dynamol-cli/src/analyze/mod.rs` (`1,491` → `<1,000` lines) by extracting thermo sidecar parsing + block-statistics aggregation (approx. `150+` lines) and/or post-loop RDF/IE/MSD summary builders into a cohesive `summary.rs` submodule, preserving inline `#[cfg(test)] mod tests`.
+
+## Round 3 — 2026-12-30 (Scheduled Hourly Run)
+
+- **Diagnosis**: `crates/dynamol-cli/src/analyze/mod.rs` stood at `1,491` lines after `outputs.rs` extraction, with optional thermodynamic/pressure sidecar JSON loading and block-statistics aggregation occupying lines `1038–1181`.
+- **Decision & Execution Mode**: Locked Priority 1 (`analyze::thermo` extraction). Live `agent_list_tasks` showed `1/2` heavy slot occupied by an active `doubao.cmd` task in a sibling workspace (`gromacs-gui`), so the orchestrator executed this deterministic extraction directly to avoid competing for Doubao CLI capacity.
+- **Changes**:
+  - Created `crates/dynamol-cli/src/analyze/thermo.rs` (`213` lines) exporting `ThermoBlockSummary`, `ThermoInputs<'a>`, and `compute_thermo_and_blocks`.
+  - Slimmed `crates/dynamol-cli/src/analyze/mod.rs` from `1,491` lines to `1,375` lines (net `-116` lines) and removed unused `std::fs` and `std::path::PathBuf` imports.
+- **Gate Results**:
+  - `cargo check -p dynamol-cli --locked`: PASS (0 warnings, 0 errors, `0.74s`).
+  - `cargo test --release -p dynamol-cli --locked`: PASS (`17 passed; 0 failed`: bin `8`, `ecosystem_bundle` `2`, `inspect` `3`, `molecular` `4`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
+  - `repo_redlines_audit.py . --strict`: `TrackedFiles=454 | ERRORS=0 | WARNS=0` (re-verified post-playbook update).
+- **Pattern Learned**: Deleting standalone import lines via single-line `local_edit_file` without trailing `\n` works cleanly on CRLF files and avoids unnecessary Python helper scripts for tiny cleanups.
+- **Next Milestone Candidate (Round 4)**: Extract post-loop MSD(dt) / Einstein diffusion and template orientation/distribution JSON builders (approx. `155` lines) plus selective RDF/IE summaries from `crates/dynamol-cli/src/analyze/mod.rs` (`1,375` → `<1,050` lines) into `crates/dynamol-cli/src/analyze/summary.rs`, keeping inline `#[cfg(test)] mod tests` inside `mod.rs`.
