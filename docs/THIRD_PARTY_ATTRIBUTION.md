@@ -32,3 +32,8 @@ DynaMol acknowledges the authors of the following published physical algorithms 
    - C. L. Braun, *J. Chem. Phys.* **1984**, *80*, 4157–4161.
 6. **External Reference Benchmark Engine**:
    - Cross-engine L2/L3 numerical verification benchmarks in [`VALIDATION.md`](VALIDATION.md) were measured against an unmodified external installation of **GROMACS 2026.3** (M. J. Abraham *et al.*, *SoftwareX* **2015**, *1–2*, 19–25).
+
+## Bundled Third-Party Runtime Libraries (CUDA Release Archives)
+
+- **NVIDIA CUDA Runtime & cuFFT (`cudart` / `cufft`)**: Pre-compiled `-cuda` release archives redistribute unmodified NVIDIA CUDA runtime shared libraries (`cudart64_*.dll` / `cufft64_*.dll` on Windows; `libcudart.so.12` / `libcufft.so.11` on Linux). These binaries are **not** covered by DynaMol's MIT License; they remain proprietary software of NVIDIA Corporation redistributed under the NVIDIA CUDA Toolkit EULA. See [`../THIRD_PARTY_LICENSES/NVIDIA_CUDA.txt`](../THIRD_PARTY_LICENSES/NVIDIA_CUDA.txt) for details.
+

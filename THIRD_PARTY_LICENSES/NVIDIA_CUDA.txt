@@ -1,0 +1,27 @@
+NVIDIA CUDA Toolkit Runtime Libraries — Third-Party Redistribution Notice
+========================================================================
+
+The pre-compiled CUDA release archives of DynaMol (`dynamol-windows-x86_64-cuda.zip`
+and `dynamol-linux-x86_64-cuda.tar.gz`) may bundle the following unmodified NVIDIA
+CUDA runtime shared libraries so that users can execute GPU-accelerated builds
+without installing the full CUDA Toolkit:
+
+  - Windows: `cudart64_*.dll`, `cufft64_*.dll`
+  - Linux:   `libcudart.so.12`, `libcufft.so.11`
+
+Ownership & License Terms
+-------------------------
+These runtime libraries are proprietary software owned by NVIDIA Corporation.
+They are NOT licensed under DynaMol's MIT License.
+
+Redistribution and use of these NVIDIA CUDA runtime binaries are governed by the
+NVIDIA CUDA Toolkit End User License Agreement (EULA), including its Attachment A
+("Redistributable Software"):
+
+  https://docs.nvidia.com/cuda/eula/index.html
+
+Source builds of DynaMol compiled without `--features cuda` (and the `-cpu`
+release archives) do not contain or depend on these NVIDIA libraries.
+
+For full legal terms, disclaimers, and trademark notices, please refer directly
+to the official NVIDIA CUDA Toolkit EULA linked above.

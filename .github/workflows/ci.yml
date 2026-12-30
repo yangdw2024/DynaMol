@@ -56,6 +56,10 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       CARGO_INCREMENTAL: "0"
+      # Cloud ubuntu-24.04 compile gate only checks NVCC compilation (-Werror) across
+      # Ampere/Ada/Hopper (sm_80, sm_86, sm_89, sm_90); no physical GPU is attached
+      # on GitHub-hosted runners, so Blackwell (sm_120) and live CUDA numerical parity
+      # are NOT executed here. Enable `cuda-self-hosted-gpu-gate` below for real GPU tests.
       DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90
     steps:
       - uses: actions/checkout@v4
@@ -270,8 +274,12 @@ jobs:
           print(f"Hygiene, modularity (<=3500 LOC) & zero-unwrap gate passed across {len(files)} tracked files")
           EOF
 
+  # Real GPU runtime parity gate (disabled by default on public GitHub-hosted runners
+  # because no NVIDIA GPU is available in the cloud pool). To enable nightly/PR GPU
+  # regression testing, attach a self-hosted runner labeled [self-hosted, gpu, cuda]
+  # and set repository variable ENABLE_SELF_HOSTED_GPU_CI = 'true'.
   cuda-self-hosted-gpu-gate:
-    name: Self-Hosted NVIDIA GPU Runtime Parity Gate
+    name: Self-Hosted NVIDIA GPU Runtime Parity Gate (opt-in)
     if: vars.ENABLE_SELF_HOSTED_GPU_CI == 'true'
     runs-on: [self-hosted, gpu, cuda]
     steps:

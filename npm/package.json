@@ -36,7 +36,7 @@
   },
   "homepage": "https://github.com/yangdw2024/DynaMol#readme",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public"

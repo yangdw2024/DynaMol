@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Full-Atom Explicit-Alkyl Binary (PM6:Y6) vs Ternary (PM6:Y6:L8-BO) + CHCl3 OPV Benchmark (v2.0.0).
+"""Simplified-Fragment Explicit-Alkyl Binary (PM6:Y6) vs Ternary (PM6:Y6:L8-BO-proxy) + CHCl3 OPV Demo (v2.0.x).
 
-Benchmarks two clash-free, MIT-licensed explicit-hydrogen all-atom OPV thin-film blends side-by-side:
-  1. Binary  PM6:Y6:CHCl3      (24 PM6-alkyl + 24 Y6-alkyl + 160 CHCl3 = 3,512 atoms)
-  2. Ternary PM6:Y6:L8-BO:CHCl3 (24 PM6-alkyl + 16 Y6-alkyl + 8 L8-BO-alkyl + 160 CHCl3 = 3,528 atoms)
+Benchmarks two clash-free, MIT-licensed simplified explicit-hydrogen fragment blends side-by-side:
+  1. Binary  PM6:Y6:CHCl3             (24 PM6-alkyl + 24 Y6-alkyl + 160 CHCl3 = 3,512 atoms)
+  2. Ternary PM6:Y6:L8-BO-proxy:CHCl3 (24 PM6-alkyl + 16 Y6-alkyl + 8 L8-BO-proxy + 160 CHCl3 = 3,512 atoms)
+
+HONESTY & SCOPE NOTICE:
+  - `build_l8bo_alkyl_template()` is a simplified conceptual proxy built by reusing the 59-atom
+    Y6 fragment and perturbing partial charges on 4 atoms (C11/C12 +0.02 e, F1/F2 -0.02 e).
+    It is NOT a real 187-atom Y6 molecule or a real 2-butyloctyl-substituted L8-BO molecule.
+  - The default `evap_steps=1500` (1.5 ps) evaporation protocol and pre-segregated initial slab
+    coordinates are fast workflow/regression demonstrations only and CANNOT support experimental
+    carrier mobility or recombination-suppression conclusions (which require real full-size
+    molecules, multi-nanosecond equilibrium trajectories, and DFT couplings).
 
 Executes the full high-level Python SDK pipeline on CUDA/CPU:
   EM -> In-situ CHCl3 evaporation (--evap-z) -> 2D Anisotropic-XY annealing (--anisotropic-xy --3dc --z-walls)
@@ -32,11 +41,14 @@ import run_opv_fullatom_benchmark as base_kit  # noqa: E402
 
 
 def build_l8bo_alkyl_template() -> tuple[list[tuple[str, str, float, float, float, float]], list[tuple[int, int, float, float]], int]:
-    """Build full-atom L8-BO (branched 2-butyloctyl-like N-alkyl BTP-4F derivative, 61 explicit atoms, net q=0)."""
+    """Build simplified L8-BO electrostatic proxy (59 explicit atoms, net q=0).
+
+    NOTE: Conceptual demo only — reuses the 59-atom Y6 fragment from `base_kit`
+    and perturbs partial charges on 4 atoms (C11/C12 +0.02 e, F1/F2 -0.02 e) while
+    keeping exact charge neutrality. This is NOT a real 187-atom Y6 molecule or a
+    real branched 2-butyloctyl L8-BO acceptor.
+    """
     atoms, bonds, n_core = base_kit.build_y6_alkyl_template()
-    # Slightly tune outer C-F dipole & attach a slightly longer branched tail tip (+2 methyl-like C/H motif via
-    # subtle outer steric modulation while keeping exact charge neutrality and zero intramolecular clash).
-    # Modify core partial charges slightly (+0.02/-0.02 balanced on F1/F2/C11/C12) to capture L8-BO electrostatic shift.
     mod_atoms = list(atoms)
     for idx_0, (aname, atype, q, x, y, z) in enumerate(mod_atoms):
         if aname in ("C11", "C12"):

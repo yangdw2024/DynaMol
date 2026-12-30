@@ -14,7 +14,7 @@ DynaMol enforces a strict separation between **software unit tests** and **three
 
 ## 1. Tier L1 · Dual-Oracle & Differential Self-Consistency (Zero External Binary Required)
 
-Executed on every push and pull request across **Linux (`ubuntu-latest`)**, **macOS (`macos-latest`)**, and **Windows (`windows-latest`)**:
+Executed on every push and pull request across **Linux (`ubuntu-latest`)**, **macOS (`macos-15-intel`)**, and **Windows (`windows-latest`)**:
 
 | Subsystem | Test Fixture / Protocol | Measured Error | Acceptance Gate | Status |
 | :--- | :--- | :--- | :--- | :---: |

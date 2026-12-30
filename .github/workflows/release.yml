@@ -64,6 +64,8 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/cargo_target
       RAYON_NUM_THREADS: 4
+      # Default release compile targets Ampere/Ada/Hopper (sm_80-sm_90).
+      # Blackwell (sm_120) is omitted from default cloud bundles until validated on GPU CI.
       DYNAMOL_CUDA_ARCH: sm_80,sm_86,sm_89,sm_90
     steps:
       - uses: actions/checkout@v4
@@ -109,7 +111,7 @@ jobs:
               cargo build --release -p dynamol-cli --locked --target ${{ matrix.extra_target }}
             }
           }
-      - name: Package & Clean-Room Smoke Test Archive
+      - name: Package & CPU Fallback Smoke Test Archive (no GPU on runner)
         shell: python
         env:
           TARGET: ${{ matrix.target }}
@@ -185,9 +187,11 @@ jobs:
                   p = pathlib.Path(doc)
                   if p.is_file():
                       shutil.copy2(p, stage_dir / doc)
+              if pathlib.Path("THIRD_PARTY_LICENSES").is_dir():
+                  shutil.copytree("THIRD_PARTY_LICENSES", stage_dir / "THIRD_PARTY_LICENSES")
               docs_stage = stage_dir / "docs"
               docs_stage.mkdir(parents=True, exist_ok=True)
-              for dfile in ("TUTORIAL.md", "VALIDATION.md", "manual.html"):
+              for dfile in ("TUTORIAL.md", "VALIDATION.md", "THIRD_PARTY_ATTRIBUTION.md", "manual.html"):
                   dp = pathlib.Path("docs") / dfile
                   if dp.is_file():
                       shutil.copy2(dp, docs_stage / dfile)
@@ -285,7 +289,7 @@ jobs:
                       assert ver_out == f"dynamol {version}", f"Unexpected --version output: {ver_out}"
                       doc_out = subprocess.check_output([str(exe), "doctor"], cwd=str(td_path), env=env_run, text=True)
                       assert "[PASS]" in doc_out, f"Unexpected doctor output: {doc_out}"
-                      print(f"[PASS] Clean-room doctor & smoke test succeeded for {archive_path.name} ({ver_out})")
+                      print(f"[PASS] CPU Fallback Smoke (CUDA env stripped; no GPU verification on runner) succeeded for {archive_path.name} ({ver_out})")
 
               shutil.rmtree(stage_dir)
       - name: Upload Artifact

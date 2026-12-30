@@ -1,31 +1,37 @@
-# JOSS Submission Pre-Flight Checklist — DynaMol (`v2.0.0`)
+# JOSS Submission Pre-Flight Checklist — DynaMol (`v2.0.x`, 2026 Criteria)
 
-This checklist audits **DynaMol** against the official [Journal of Open Source Software (JOSS) Review Criteria](https://joss.readthedocs.io/en/latest/review_criteria.html) before formal submission.
+This checklist audits **DynaMol** against the current **2026** [Journal of Open Source Software (JOSS) Review Criteria](https://joss.readthedocs.io/en/latest/review_criteria.html) before formal submission.
 
 ## 1. General & Open-Source Governance
 - [x] **OSI-approved License**: Root [`LICENSE`](../LICENSE) (`MIT License`) + matching `license = "MIT"` across `Cargo.toml`, `packaging/pypi/pyproject.toml`, `npm/package.json`, and `CITATION.cff`.
-- [x] **Open Repository & Issue Tracker**: Public GitHub repository `https://github.com/yangdw2024/DynaMol` with transparent multi-commit engineering history and [`docs/FAILURE_LEDGER.md`](FAILURE_LEDGER.md).
+- [x] **Third-Party Runtime Redistribution Notice**: [`../THIRD_PARTY_LICENSES/NVIDIA_CUDA.txt`](../THIRD_PARTY_LICENSES/NVIDIA_CUDA.txt) and [`THIRD_PARTY_ATTRIBUTION.md`](THIRD_PARTY_ATTRIBUTION.md) document that bundled `cudart`/`cufft` libraries are redistributed under the NVIDIA CUDA Toolkit EULA (not MIT).
+- [x] **Open Repository & Issue Tracker**: Public GitHub repository `https://github.com/yangdw2024/DynaMol` with transparent commit history and [`FAILURE_LEDGER.md`](FAILURE_LEDGER.md).
 - [x] **Community Guidelines**: [`CONTRIBUTING.md`](../CONTRIBUTING.md) documenting bug reports, feature proposals, physics verification rules, and pull request workflow.
-- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `v2.0.0` and `paper/paper.md`.
+- [x] **Citation Metadata**: Valid [`CITATION.cff`](../CITATION.cff) aligned with `paper/paper.md`.
 - [x] **Zero Hardcoded Local Paths / Zero Secrets**: Continuously enforced by automated redline hygiene check in `.github/workflows/ci.yml`.
 
 ## 2. Functionality & Installation
-- [x] **Cross-Platform Pre-Compiled Binaries**: GitHub Releases ship Linux x86_64 (`-cpu` and self-contained `-cuda` with bundled `libcudart` + `libcufft`), Windows x86_64 (`-cpu` and `-cuda`), and macOS ARM64 (`-cpu`) with `SHA256SUMS.txt`.
-- [x] **Zero-Compile Package Managers**: Published on PyPI (`pip install dynamol`) and npm (`npx @yangdw2024/dynamol`), both auto-detecting local NVIDIA drivers with graceful CPU fallback.
-- [x] **Zero-Install Cloud Reproducibility**: One-click Google Colab T4 GPU notebook [`notebooks/DynaMol_OPV_Quickstart_Colab.ipynb`](../notebooks/DynaMol_OPV_Quickstart_Colab.ipynb).
-- [x] **High-Level Python SDK**: Object-oriented `Simulation`, `EvaporationProtocol`, `OPVTransportPipeline`, `ReplicaExchangeWorkflow`, `FreeEnergyReport`, `doctor`, `convert_structure`, `make_ndx`, `read_telemetry_jsonl`, and `telemetry_to_dataframe` in `dynamol.workflows`.
-- [x] **GROMACS Ecosystem Interoperability**: Native `.gro`, `.top`/`.itp` (full C-preprocessor + `$GMXLIB`), `.mdp`, `.ndx` index groups, `.xtc` / `.dmtj`, and `.xvg` outputs.
+- [x] **Cross-Platform Pre-Compiled Binaries**: GitHub Releases ship Linux x86_64 (`-cpu` and `-cuda`), Windows x86_64 (`-cpu` and `-cuda`), and macOS (`x86_64`/`arm64` `-cpu`) with `SHA256SUMS.txt`.
+- [x] **Zero-Compile Package Managers**: Published on PyPI (`pip install dynamol`) and npm (`npx @yangdw2024/dynamol`, Node `>=20`).
+- [x] **Zero-Install Cloud Reproducibility**: Google Colab notebook [`../notebooks/DynaMol_OPV_Quickstart_Colab.ipynb`](../notebooks/DynaMol_OPV_Quickstart_Colab.ipynb).
+- [x] **High-Level Python SDK**: `Simulation`, `EvaporationProtocol`, `OPVTransportPipeline`, `ReplicaExchangeWorkflow`, `FreeEnergyReport`, `doctor`, `convert_structure`, `make_ndx`, `read_telemetry_jsonl`, and `telemetry_to_dataframe`.
+- [x] **GROMACS Ecosystem Interoperability**: Native `.gro`, `.top`/`.itp` (with preprocessor + `$GMXLIB`), `.mdp`, `.ndx`, `.pdb`, `.xtc` / `.dmtj`, and `.xvg` outputs.
 
 ## 3. Automated Testing & Scientific Verification
-- [x] **Multi-Platform Continuous Integration**: `.github/workflows/ci.yml` executes Linux, Windows, macOS ARM64, and cloud `nvcc` CUDA compile gates on every push/PR (`cargo clippy -- -D warnings`, Rust workspace tests, Tier L1 finite-difference/virial/NVE checks, ORCA 6.1.1 B3LYP/def2-SVP FMO slip-scan check, and 8-repo ecosystem contract E2E check).
-- [x] **Three-Tier Scientific Validation**:
-  - **Tier L1**: Analytic force finite differences `< 4.3e-8`, affine box-perturbation virial checks, and symplectic NVE convergence.
-  - **Tier L2**: Bit-independent CPU vs `dynamol-oracle` ($O(N^2)$) parity (`4.66e-15 kJ/(mol·nm)`), double-precision **GROMACS 2026.3 (`gmx_d`)** single-point energy/force/virial/FEP parity, and **ORCA 6.1.1 B3LYP/def2-SVP** dimer electronic-coupling slip-scan benchmark (`verification/verify_fmo_vs_dft.py`).
-  - **Tier L3**: Side-by-side **GROMACS 2026.3 CUDA** NPT bulk-liquid benchmarks (`TIP3P` water `0.90%` density match; OPLS-AA `CHCl3` `2.34%` density match under `--lj-modifier shift`), native CUDA `HREX -> MBAR` methane hydration free energy (`+10.71 ± 0.85 kJ/mol`, `0` overlap warnings, `24.98 s`), plus full-atom explicit-alkyl **Binary `PM6:Y6`** & **Ternary `PM6:Y6:L8-BO`** (`3,512` atoms each) OPV thin-film evaporation & MLJ-recombination transport kits.
-- [x] **Honest Scope & Limitations Disclosure**: Experimental status of single-point 1D Z-slab domain decomposition (`dynamol-core::dd`) and semi-empirical scope of `FmoSlaterKoster` vs DFT couplings are disclosed prominently in `README.md`, `docs/VALIDATION.md`, and `paper/paper.md`.
+- [x] **Multi-Platform CPU & CUDA Compile CI**: `.github/workflows/ci.yml` runs Linux (`ubuntu-latest`), macOS (`macos-15-intel`), Windows (`windows-latest`), and cloud `nvcc` compile checks (`sm_80–sm_90`, no physical GPU attached).
+- [x] **Three-Tier Scientific Validation**: Tier L1 dual-oracle/FD/NVE checks, Tier L2 `gmx_d` parity, and Tier L3 bulk-liquid/HREX benchmarks documented honestly in [`VALIDATION.md`](VALIDATION.md).
+- [x] **Honest Scope & Simplified-Fragment Disclosure**: `paper/paper.md`, `examples/opv_pm6_y6_fullatom/README.md`, and `verification/run_opv_binary_vs_ternary_benchmark.py` explicitly disclose that the `3,512`-atom binary/ternary scripts use simplified 54/59-atom fragments and a 4-atom charge-perturbed `L8B` proxy at `1.5 ps` (not real 187-atom Y6 or 2-butyloctyl L8-BO).
+- [ ] **Public GPU Runtime Regression CI** *(pending)*: `cuda-self-hosted-gpu-gate` in `ci.yml` is opt-in (`vars.ENABLE_SELF_HOSTED_GPU_CI == 'true'`); release smoke tests on cloud runners currently exercise CPU fallback only.
+- [ ] **CH₄ Hydration `gmx_d` Same-Parameter Control** *(pending, Wave 2)*: Run double-precision `gmx_d` with identical CH₄/TIP3P parameters to isolate force-field vs. sampling contribution to the `+2.31 kJ/mol` offset vs. experiment.
+- [ ] **Independent External Reproduction** *(pending)*: No external research group has yet independently reproduced a multi-nanosecond real full-molecule (187-atom Y6) benchmark via README.
 
-## 4. Paper (`paper/paper.md` & `paper/paper.bib`)
-- [x] **Statement of Need**: Clearly contrasts DynaMol with GROMACS, OpenMM, LAMMPS, Molly.jl, VOTCA-XTP, MorphCT, and archived PlanckTon.
-- [x] **References with DOIs**: All citations in [`paper/paper.bib`](../paper/paper.bib) carry verified DOIs.
-- [x] **Zenodo Archival Metadata (`.zenodo.json`)**: Root `.zenodo.json` configured with ORCID `0009-0006-6247-4924` and MIT license (ready for one-click GitHub–Zenodo DOI minting on submission).
-- [ ] **Word Count & OpenJournals PDF Preview** *(pre-submission step)*: Run `openjournals/inara` Docker action on `paper/paper.md` to verify final formatted PDF (`~1,000` words target).
+## 4. Paper (`paper/paper.md` & `paper/paper.bib`) — JOSS 2026 Required Sections
+- [x] **`Summary`** & **`Statement of Need`**
+- [x] **`State of the field`** (contrasts GROMACS, OpenMM, LAMMPS, Molly.jl, VOTCA-XTP, MorphCT, and archived PlanckTon)
+- [x] **`Software design`** (workspace architecture, GPU/CUDA scope, NVIDIA EULA notice, verification boundaries)
+- [x] **`Research impact statement`** (honest early-stage single-maintainer status; zero fabricated external citations or users)
+- [x] **`AI usage disclosure`** (transparently discloses AI coding/drafting assistance and human/oracle verification)
+- [x] **Word Count Budget (`<= 1,750` words)**: Verified under the JOSS 2026 limit.
+- [x] **References with DOIs**: All citations in [`../paper/paper.bib`](../paper/paper.bib) carry verified DOIs.
+- [ ] **OpenJournals `inara` PDF Preview** *(pending, pre-submission)*: Run `openjournals/inara` Docker action on `paper/paper.md` to confirm clean PDF compilation.
+- [ ] **Zenodo DOI Minting** *(pending, pre-submission)*: `.zenodo.json` is configured with ORCID `0009-0006-6247-4924` and MIT license; mint archival DOI at submission release tag.
