@@ -53,3 +53,19 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: `TrackedFiles=454 | ERRORS=0 | WARNS=0` (re-verified post-playbook update).
 - **Pattern Learned**: Deleting standalone import lines via single-line `local_edit_file` without trailing `\n` works cleanly on CRLF files and avoids unnecessary Python helper scripts for tiny cleanups.
 - **Next Milestone Candidate (Round 4)**: Extract post-loop MSD(dt) / Einstein diffusion and template orientation/distribution JSON builders (approx. `155` lines) plus selective RDF/IE summaries from `crates/dynamol-cli/src/analyze/mod.rs` (`1,375` → `<1,050` lines) into `crates/dynamol-cli/src/analyze/summary.rs`, keeping inline `#[cfg(test)] mod tests` inside `mod.rs`.
+
+## Round 4 — 2026-12-30 (Scheduled Hourly Run)
+
+- **Diagnosis**: `crates/dynamol-cli/src/analyze/mod.rs` stood at `1,376` lines after `thermo.rs` extraction, with post-loop `z_profile`, `rdf`, selective intermolecular RDF, interaction energy, FVR, `MSD(dt)`/Einstein diffusion, and template orientation/distribution builders occupying lines `701–1038`.
+- **Decision & Execution Mode**: Locked Priority 1 (`analyze::summary` extraction). Live `agent_list_tasks` showed `0/2` heavy slots occupied (previous sibling tasks completed/timed out). Because this 338-line extraction is pure deterministic code motion with zero algorithmic changes, the orchestrator executed it directly.
+- **Changes**:
+  - Created `crates/dynamol-cli/src/analyze/summary.rs` (`459` lines) exporting `AnalyzeSummary`, `SummaryInputs<'a>`, and `build_analyze_summary`.
+  - Slimmed `crates/dynamol-cli/src/analyze/mod.rs` from `1,376` lines to `1,092` lines (net `-284` lines; `-65%` from the original `3,128`-line monolith).
+  - Cleaned unused imports (`std::f64::consts::PI`, `linear_slope`, `InteractionEnergyRow`, `self::stats::BlockStats`) and updated inline test import to `use super::stats::BlockStats;`.
+- **Gate Results**:
+  - `cargo check -p dynamol-cli --locked`: PASS (0 warnings, 0 errors, `0.25s`).
+  - `cargo test --release -p dynamol-cli --locked`: PASS (`17 passed; 0 failed`: bin `8`, `ecosystem_bundle` `2`, `inspect` `3`, `molecular` `4`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
+  - `repo_redlines_audit.py . --strict`: `TrackedFiles=455 | ERRORS=0 | WARNS=0` (re-verified post-playbook update).
+- **Pattern Learned**: Updating inline `#[cfg(test)] mod tests` imports immediately after removing module-level `use` re-exports avoids needless rebuild cycles (`cargo check` does not compile `#[cfg(test)]`).
+- **Next Milestone Candidate (Round 5)**: Push `crates/dynamol-cli/src/analyze/mod.rs` below `1,000` lines by extracting the JSON output assembly or streaming loop helpers (approx. `120+` lines), OR start Priority 2 by producing a read-only split/interface plan for `resident_m3.cu`, `resident_bonded_constraints.cuh`, and `resident_mlmm_ffi.cuh` (using an async `doubao.cmd` task when appropriate).
