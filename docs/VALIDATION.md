@@ -139,6 +139,8 @@ Reproducible runners: [`../verification/verify_l3_bulk_liquids.py`](../verificat
 
 > **Honesty Note**: On the accelerated `1.5 ps` binary/ternary benchmark slabs, post-evaporation Thole polarizable disorder (`σ_E`) increases relative to the unscreened static baseline (`58.7 → 74.5 meV` donor, `60.3 → 98.6 meV` acceptor in Binary; `50.9 → 75.9 meV` donor, `54.7 → 84.6 meV` acceptor in Ternary) due to instantaneous interfacial dipole fluctuations before multi-nanosecond relaxation. Also note that `CH4` `HREX -> MBAR` (`+10.71 ± 0.85 kJ/mol`) reports `ΔG_hyd = -total_dg_kj_mol` because `λ=0` is coupled in water and `λ=1` is decoupled gas.
 
+> **Windows `gmx_d` Reference Gap (Wave 2B)**: The local Windows validation host only provides the single-precision CUDA `gmx.exe` build of GROMACS 2026.3 and **no `gmx_d` double-precision executable**, so no same-parameter `gmx_d` cross-engine reference for the `CH4`/TIP3P `HREX -> MBAR` hydration free energy exists on this machine and none is reported here; the `+10.71 ± 0.85 kJ/mol` entry above is a DynaMol-only result benchmarked against experiment, and the matching `gmx_d` comparison will be appended to this table once a `gmx_d`-equipped environment is available (no `gmx_d` number is fabricated in the interim).
+
 ---
 
 ## 4. Reproducing the Validation Suite Locally
