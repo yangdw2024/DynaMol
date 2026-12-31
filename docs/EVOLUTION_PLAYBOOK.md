@@ -142,3 +142,18 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
   - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 10)**: Run `python -X utf8 -B -m unittest verification/tests/test_input_audit.py` and audit `verification/` scripts for stale version strings/hardcoded paths, or prepare a concise `v2.0.1` `ready-to-release` checklist if no code defects remain.
+## Round 10 — 2026-12-31 (Scheduled Hourly Run — Verification Hygiene & `v2.0.1` Ready-to-Release Summary)
+
+- **Diagnosis**: With `origin/main` synced at `48603a3` and `activeTasks == 0/2`, executed the remaining Priority 3 Python verification sweep and stale-path/string audit across `verification/*.py`.
+- **Decision & Execution Mode**: Executed directly by the orchestrator (zero external CLI / Doubao quota spent; zero source code changes needed).
+- **Changes**:
+  - Appended Round 10 results and `v2.0.1` `ready-to-release` status snapshot to `docs/EVOLUTION_PLAYBOOK.md`.
+- **Gate Results**:
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`3 passed; 0 failed`**, `0.311s` — `test_include_cycle_is_rejected`, `test_net_charge_is_reported_without_normalizing_input`, `test_repeated_blocks_and_wrapped_labels_keep_identity`).
+  - `verification/*.py` path & stale-string scan: **`drive_hits=0`**, **`stale_hits=0`** outside the anti-drift assertions inside `verification/check_governance_drift.py`.
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
+  - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified since Round 9 (`105 passed; 0 failed; 0 ignored`).
+- **`v2.0.1` `ready-to-release` Snapshot (Awaiting User Approval — No Tag / Publish)**:
+  - Completed: Priority 1 (`analyze/mod.rs` `3,128` → `959` lines), Priority 2 (`docs/CUDA_SPLIT_PLAN.md` read-only plan), Priority 3 (`FAILURE_LEDGER.md` index sync + anti-drift check #7, full CPU workspace `105/105`, Python `verification/tests` `3/3`, `0` hardcoded paths), Priority 4 (`npm/` zero runtime deps / `zod` N/A, JOSS `paper.md` `858/1,750` words & `16/16` DOIs).
+  - Remaining external/CI-gated items (documented, non-blocking for governance): CUDA header splits (requires GPU/NVCC CI), `openjournals/inara` PDF compile (requires Docker/pandoc host), CH4 `gmx_d` same-parameter control, and independent external reproduction.
