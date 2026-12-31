@@ -84,3 +84,14 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-playbook update (see commit/report for exact `TrackedFiles` count; `ERRORS=0 | WARNS=0`).
 - **Pattern Learned**: When `activeTasks == maxConcurrentHeavy` (`2/2`), dispatching `cargo` via `agent_dispatch_task(agent="shell")` cleanly queues behind active sibling builds without hitting synchronous MCP request timeouts.
 - **Next Milestone Candidate (Round 6 — Priority 2: Read-Only CUDA Split/Interface Plan)**: Inventory and propose read-only cohesive split boundaries & header documentation (without mutating kernel logic) for the largest CUDA sources: `crates/dynamol-cuda/src/resident_bonded_constraints.cuh` (`2,399` lines), `crates/dynamol-cuda/src/resident_mlmm_ffi.cuh` (`2,170` lines), and `crates/dynamol-cuda/src/resident_m3.cu` (`2,141` lines), with secondary candidates `resident_cluster_nb.cuh` (`1,415` lines) and `resident_spme_alchem.cuh` (`1,113` lines).
+## Round 6 — 2026-12-30 (Scheduled Hourly Run — Priority 2 Read-Only CUDA Split Plan)
+
+- **Diagnosis**: With Priority 1 closed (`6baada9`, `analyze/mod.rs` at `959` lines), the largest remaining source files reside in `crates/dynamol-cuda/src/`: `resident_bonded_constraints.cuh` (`2,399` lines), `resident_mlmm_ffi.cuh` (`2,170` lines), `resident_m3.cu` (`2,141` lines), `resident_cluster_nb.cuh` (`1,415` lines), and `resident_spme_alchem.cuh` (`1,113` lines). No GPU CI is available locally to validate CUDA kernel moves safely.
+- **Decision & Execution Mode**: Locked Priority 2 read-only architecture & split planning (zero CUDA kernel logic modified). Executed directly by the orchestrator using read-only regex symbol inventory (zero external CLI / Doubao quota spent).
+- **Changes**:
+  - Created `docs/CUDA_SPLIT_PLAN.md` mapping the `crates/dynamol-cuda/build.rs` translation-unit topology (`point.cu`, `m3_kernels.cu`, `resident_m3.cu`), strict `nvcc` flags (`-std=c++17`, `--fmad=false`, `-Werror all-warnings`), exact line ranges and symbol lists for all 5 oversized CUDA files, `cargo:rerun-if-changed` requirements, and the GPU-CI-gated execution sequence.
+- **Gate Results**:
+  - `python -X utf8 -B verification/check_governance_drift.py`: run & recorded in final round report.
+  - `repo_redlines_audit.py . --strict`: run & recorded in final round report (post-staging, `ERRORS=0 | WARNS=0`).
+  - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this read-only documentation round (`dynamol-cli` unchanged since `6baada9`).
+- **Next Milestone Candidate (Round 7 — Priority 3)**: Strengthen `verification/` consistency checks, audit `docs/FAILURE_LEDGER.md` (`808` bytes) and `docs/VALIDATION.md` for drift or stale references, or evaluate read-only dependency/JOSS `inara` PDF preflight checks (Priority 4).
