@@ -15,6 +15,9 @@
 | `FL-005` | 2026-12-15 | v1.13.0 / `--polarizable` | 聚合物单 COM 折叠与极化率截断导致局域介电屏蔽方向反转 | 1 | `verification/verify_v1_13_0_features.py` | `RESOLVED` |
 | `FL-006` | 2026-12-27 | v1.18.0 / `dynamol-cpu::simd_lj` | `rayon` 多线程先累加行和再回写反作用力导致强排斥对 1-ULP 结合律偏差 | 1 | `verification/check_lj_reference.py` (`S2_perturbed_731_switch`) | `RESOLVED` |
 | `FL-007` | 2026-12-27 | v1.18.0 / `dynamol-transport` | 质心距离衰减漏检横向滑移节点相消且三维截断库仑违背电极等势边界 | 主动登记 | `crates/dynamol-transport/src/{fmo_coupling,electrostatics_2d}.rs` | `RESOLVED` |
+| `FL-008` | 2026-12-28 | v1.19.0 / `dynamol-transport::fmo_coupling` | 噻吩 Hückel `h_S` 取值过低致轨道反序且显式烷基侧链误纳入共轭骨架 | 主动登记 | `crates/dynamol-transport/src/fmo_coupling.rs`、`verification/verify_fmo_vs_dft.py` | `RESOLVED` |
+| `FL-009` | 2026-12-29 | v2.0.0 / `dynamol-cuda` | HREX 跨态 `u_nk` 纯能量评估触发幽灵原子排斥力 `kForceGuard` (`flags=4`) | 主动登记 | `verification/verify_l3_bulk_liquids.py` | `RESOLVED` |
+| `FL-010` | 2026-12-29 | v2.0.0 / `dynamol-cli::convert` | `dynamol make-ndx` 双重 `+1` 偏移导致 `.ndx` 索引整体错位 (`2..=N+1`) | 主动登记 | `crates/dynamol-cli/src/convert.rs`、`verification/run_opv_binary_vs_ternary_benchmark.py` | `RESOLVED` |
 
 ---
 

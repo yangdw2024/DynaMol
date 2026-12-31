@@ -95,3 +95,15 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: run & recorded in final round report (post-staging, `ERRORS=0 | WARNS=0`).
   - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this read-only documentation round (`dynamol-cli` unchanged since `6baada9`).
 - **Next Milestone Candidate (Round 7 — Priority 3)**: Strengthen `verification/` consistency checks, audit `docs/FAILURE_LEDGER.md` (`808` bytes) and `docs/VALIDATION.md` for drift or stale references, or evaluate read-only dependency/JOSS `inara` PDF preflight checks (Priority 4).
+## Round 7 — 2026-12-31 (Scheduled Hourly Run — Priority 3 Failure Ledger Index Drift Fix)
+
+- **Diagnosis**: Auditing root `FAILURE_LEDGER.md` against `docs/FAILURE_LEDGER.md` revealed index drift: the quick index table stopped at `FL-007`, omitting detail entries `FL-008`, `FL-009`, and `FL-010`, while `verification/check_governance_drift.py` had no check enforcing index-vs-detail parity.
+- **Decision & Execution Mode**: Locked Priority 3 (`FAILURE_LEDGER.md` index sync + permanent anti-drift check in `verification/check_governance_drift.py`). Executed directly by the orchestrator (zero external CLI / Doubao quota spent).
+- **Changes**:
+  - Updated `FAILURE_LEDGER.md` quick index table to add `FL-008`, `FL-009`, and `FL-010` verbatim from their existing detail records (`RESOLVED`).
+  - Extended `verification/check_governance_drift.py` with check #7 validating symmetric parity between `## 快速索引表` and `## 失败记录详情` `[FL-XXX]` IDs.
+- **Gate Results**:
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
+  - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this documentation & Python governance-check round.
+- **Next Milestone Candidate (Round 8 — Priority 4 / 3)**: Run a read-only dependency audit (e.g., `npm/` `package.json` / lockfile `zod` check, `Cargo.lock` summary) and JOSS `paper/paper.md` / `paper.bib` preflight inspection without mutating lockfiles unless safe and explicitly verified.

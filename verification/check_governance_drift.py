@@ -8,6 +8,7 @@ Validates:
   4. `THIRD_PARTY_LICENSES/NVIDIA_CUDA.txt` exists and is referenced by attribution & release workflow.
   5. `docs/VALIDATION.md` aligns macOS CI runner name with `macos-15-intel` (no `macos-latest`).
   6. `verification/run_opv_binary_vs_ternary_benchmark.py` docstring states `3,512` and `59` atoms.
+  7. Root `FAILURE_LEDGER.md` quick index table matches all `[FL-XXX]` detail sections.
 """
 from __future__ import annotations
 
@@ -92,6 +93,21 @@ def main() -> int:
         errors.append("run_opv_binary_vs_ternary_benchmark.py docstring missing 3,512 or 59")
     if "3,528" in doc_head or "61 explicit atoms" in doc_head:
         errors.append("run_opv_binary_vs_ternary_benchmark.py docstring retains stale 3,528 or 61 atom count")
+
+    # 7. FAILURE_LEDGER.md quick-index vs detail-section parity
+    ledger_txt = (REPO_ROOT / "FAILURE_LEDGER.md").read_text(encoding="utf-8")
+    if "## 失败记录详情" not in ledger_txt:
+        errors.append("FAILURE_LEDGER.md missing '## 失败记录详情' section")
+    else:
+        index_part, detail_part = ledger_txt.split("## 失败记录详情", 1)
+        index_ids = set(re.findall(r"(?m)^\|\s*`(FL-\d+)`\s*\|", index_part))
+        detail_ids = set(re.findall(r"(?m)^###\s*`\[(FL-\d+)\]`", detail_part))
+        missing_in_index = sorted(detail_ids - index_ids)
+        missing_in_detail = sorted(index_ids - detail_ids)
+        if missing_in_index:
+            errors.append(f"FAILURE_LEDGER.md detail entries missing from quick index: {missing_in_index}")
+        if missing_in_detail:
+            errors.append(f"FAILURE_LEDGER.md quick index entries missing from details: {missing_in_detail}")
 
     if errors:
         print("GOVERNANCE DRIFT CHECK FAILED:", file=sys.stderr)
