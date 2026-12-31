@@ -107,3 +107,18 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
   - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this documentation & Python governance-check round.
 - **Next Milestone Candidate (Round 8 — Priority 4 / 3)**: Run a read-only dependency audit (e.g., `npm/` `package.json` / lockfile `zod` check, `Cargo.lock` summary) and JOSS `paper/paper.md` / `paper.bib` preflight inspection without mutating lockfiles unless safe and explicitly verified.
+## Round 8 — 2026-12-31 (Scheduled Hourly Run — Priority 4 Read-Only Dependency & JOSS Preflight Audit)
+
+- **Diagnosis**: Audited Priority 4 candidates across `npm/`, `paper/`, and local tooling availability.
+- **Decision & Execution Mode**: Executed read-only audit directly by the orchestrator (zero external CLI / Doubao quota spent; zero lockfile or manuscript churn).
+- **Verified Findings**:
+  - **NPM / `zod`**: `npm/package.json` is the only `package.json` in the repository and declares **zero runtime dependencies** (`zod` is not used in DynaMol; Priority 4 `zod` item is N/A).
+  - **JOSS `inara` PDF preview**: Neither `docker` nor `pandoc` is installed in the local Windows environment, so `openjournals/inara` PDF compilation remains a CI/Docker-host pre-submission step.
+  - **JOSS `paper/paper.md` & `paper/paper.bib` static preflight**: `858/1,750` words, all 4 mandatory 2026 sections present, `16/16` cited keys resolve with DOIs. Noted two benign cosmetic key-vs-year mismatches (`Eastman2023` has `year = {2024}`; `Jones2017` has `year = {2016}`).
+- **Changes**:
+  - Appended Round 8 findings to `docs/EVOLUTION_PLAYBOOK.md` (no source, lockfile, or manuscript modifications).
+- **Gate Results**:
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
+  - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this read-only audit round.
+- **Next Milestone Candidate (Round 9)**: Audit `verification/` Python scripts for stale paths/version references or run a fresh `cargo check -p dynamol-cli --locked` / `cargo test --release --workspace --exclude dynamol-cuda --locked` health check now that `activeTasks == 0/2`.
