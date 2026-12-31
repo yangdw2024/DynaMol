@@ -157,3 +157,9 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **`v2.0.1` `ready-to-release` Snapshot (Awaiting User Approval — No Tag / Publish)**:
   - Completed: Priority 1 (`analyze/mod.rs` `3,128` → `959` lines), Priority 2 (`docs/CUDA_SPLIT_PLAN.md` read-only plan), Priority 3 (`FAILURE_LEDGER.md` index sync + anti-drift check #7, full CPU workspace `105/105`, Python `verification/tests` `3/3`, `0` hardcoded paths), Priority 4 (`npm/` zero runtime deps / `zod` N/A, JOSS `paper.md` `858/1,750` words & `16/16` DOIs).
   - Remaining external/CI-gated items (documented, non-blocking for governance): CUDA header splits (requires GPU/NVCC CI), `openjournals/inara` PDF compile (requires Docker/pandoc host), CH4 `gmx_d` same-parameter control, and independent external reproduction.
+
+### Round 11 — v2.0.1 Pre-Release Fixes & Version Bump (2026-12-31)
+- **Locked task**: Fix `--top-out` relative `#include` rewriting, allow `dynamol resume --checkpoint-in` without `--gro`, fix `docs/demo.html` right-column wrapping, and bump workspace/npm/PyPI/CITATION manifests to `2.0.1`.
+- **Model / cost**: Direct orchestrator execution via Local Agent Bridge (0 external CLI quota consumed).
+- **Modified files**: `crates/dynamol-cli/src/run/cuda.rs`, `crates/dynamol-io/src/lib.rs`, `crates/dynamol-cli/src/run/mod.rs`, `docs/demo.html`, `Cargo.toml`, `crates/*/Cargo.toml`, `Cargo.lock`, `npm/package.json`, `packaging/pypi/pyproject.toml`, `CITATION.cff`, `CHANGELOG.md`.
+- **Gates**: Verified pre-bump gates (`cargo check --workspace --exclude dynamol-cuda --locked` 0 warnings, `cargo test --release --workspace --exclude dynamol-cuda --locked` 0 failed, `verification/tests` 3/3 OK, `check_governance_drift.py` PASS, `repo_redlines_audit.py . --strict` `ERRORS=0 | WARNS=0`). Post-bump `cargo check` / `cargo test` executed before tagging `v2.0.1`.

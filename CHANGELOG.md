@@ -2,6 +2,19 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
+## [2.0.1] - 2026-12-31
+
+Patch release resolving three CLI and documentation ergonomics defects and concluding the v2.0.x self-evolving governance cycle.
+
+### Fixed
+- **Cross-directory `--top-out` `#include` resolution (`crates/dynamol-cli/src/run/cuda.rs`)**: `write_updated_top` now rewrites relative `#include "..."` directives relative to the output topology directory when the referenced `.itp` does not already exist alongside `--top-out`, preventing `dynamol inspect` file-not-found errors.
+- **`dynamol resume --checkpoint-in` without `--gro` (`crates/dynamol-io/src/lib.rs`, `crates/dynamol-cli/src/run/mod.rs`)**: Added `load_from_checkpoint_with_options` so resuming from a verified checkpoint (including post-evaporation checkpoints with `surviving_mol_ids`) no longer requires passing `--gro`.
+- **Narrow-viewport parameter grid wrapping (`docs/demo.html`)**: Applied `minmax(0, 1fr)` grid tracks, `min-width: 0` container guards, full-width inputs/selects, and a `@media (max-width: 640px)` single-column fallback so the right parameter column wraps cleanly.
+
+### Governance
+- Modularized `crates/dynamol-cli/src/analyze/mod.rs` (`1,092` -> `959` lines) by extracting `analyze/frame.rs`.
+- Added `docs/CUDA_SPLIT_PLAN.md` (read-only interface/split blueprint), synced `FAILURE_LEDGER.md` quick index (`FL-008`-`FL-010`), and enforced index parity in `verification/check_governance_drift.py`.
+
 ## [2.0.0] - 2026-12-29
 
 Major scientific milestone adding **Marcus–Levich–Jortner (MLJ) interfacial $\text{CT} \to \text{S}_0$ recombination**, **DFT-calibrated FMO transfer-integral scaling**, **Python `ReplicaExchangeWorkflow` & `FreeEnergyReport` SDK**, **Binary `PM6:Y6` vs. Ternary `PM6:Y6:L8-BO` full-atom OPV benchmarks**, **native CUDA `HREX -> MBAR` hydration free-energy validation**, and two critical correctness fixes discovered via real-GPU end-to-end verification (`[FL-009]` and `[FL-010]`).

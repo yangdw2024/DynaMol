@@ -111,6 +111,74 @@ pub(super) fn write_final_gro(
     w.flush().map_err(|e| e.to_string())
 }
 
+fn relative_include_path(from_dir: &Path, to_file: &Path) -> Option<String> {
+    let from_abs = fs::canonicalize(from_dir)
+        .ok()
+        .or_else(|| std::env::current_dir().ok().map(|c| c.join(from_dir)))?;
+    let to_abs = fs::canonicalize(to_file).ok()?;
+    let from_comps: Vec<_> = from_abs.components().collect();
+    let to_comps: Vec<_> = to_abs.components().collect();
+    let mut common = 0usize;
+    while common < from_comps.len()
+        && common < to_comps.len()
+        && from_comps[common] == to_comps[common]
+    {
+        common += 1;
+    }
+    if common == 0 {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for c in &from_comps[common..] {
+        if matches!(c, std::path::Component::Normal(_)) {
+            rel.push("..");
+        }
+    }
+    for c in &to_comps[common..] {
+        rel.push(c.as_os_str());
+    }
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn rewrite_include_line(line: &str, orig_dir: &Path, out_dir: &Path) -> String {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("#include") {
+        return line.to_string();
+    }
+    let lead_len = line.len() - trimmed.len();
+    let after_kw = &trimmed["#include".len()..];
+    let after_ws = after_kw.trim_start();
+    let Some(rest) = after_ws.strip_prefix('"') else {
+        return line.to_string();
+    };
+    let Some(end_q) = rest.find('"') else {
+        return line.to_string();
+    };
+    let inc_raw = &rest[..end_q];
+    let inc_path = Path::new(inc_raw);
+    if inc_path.is_absolute() || inc_raw.contains(':') {
+        return line.to_string();
+    }
+    if out_dir.join(inc_path).exists() {
+        return line.to_string();
+    }
+    let src_inc = orig_dir.join(inc_path);
+    if !src_inc.is_file() {
+        return line.to_string();
+    }
+    let Some(rewritten) = relative_include_path(out_dir, &src_inc) else {
+        return line.to_string();
+    };
+    let ws_before_quote = &after_kw[..after_kw.len() - after_ws.len()];
+    format!(
+        "{}#include{}\"{}\"{}",
+        &line[..lead_len],
+        ws_before_quote,
+        rewritten,
+        &rest[end_q + 1..]
+    )
+}
+
 pub(super) fn write_updated_top(
     orig_top: &Path,
     out_top: &Path,
@@ -119,12 +187,20 @@ pub(super) fn write_updated_top(
 ) -> Result<(), String> {
     let bytes = fs::read(orig_top).map_err(|e| format!("read {}: {e}", orig_top.display()))?;
     let raw = String::from_utf8_lossy(&bytes);
+    let orig_dir = orig_top
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let out_dir = out_top
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut out = String::new();
     for line in raw.lines() {
         if line.trim().to_ascii_lowercase().starts_with("[ molecules ]") {
             break;
         }
-        out.push_str(line);
+        out.push_str(&rewrite_include_line(line, orig_dir, out_dir));
         out.push('\n');
     }
     out.push_str("[ molecules ]\n");

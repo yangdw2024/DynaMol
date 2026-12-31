@@ -48,6 +48,7 @@
       display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(340px, 0.88fr); gap: 18px;
     }
     .panel {
+      min-width: 0;
       background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
       padding: 16px; display: flex; flex-direction: column; gap: 14px;
     }
@@ -70,9 +71,11 @@
     .preset-btn strong { display: block; font-size: 13px; margin-bottom: 2px; }
     .preset-btn span { font-size: 11px; color: var(--muted); }
     .preset-btn.active { background: rgba(37, 99, 235, 0.24); border-color: var(--primary); }
-    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+    .field code { white-space: nowrap; }
     .field input, .field select {
+      width: 100%; min-width: 0; max-width: 100%;
       padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border-hi);
       background: #0b1120; color: var(--ink); font-family: var(--font-mono); font-size: 12.5px;
     }
@@ -102,6 +105,9 @@
     @media (max-width: 960px) {
       .workspace { grid-template-columns: 1fr; }
       .kpi-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .form-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>

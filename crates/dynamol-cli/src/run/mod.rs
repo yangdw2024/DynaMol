@@ -393,7 +393,6 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         );
     }
 
-    let gro_path = gro.ok_or("missing --gro <frame.gro> (run `dynamol run --help` for usage & examples)")?;
     let top_path = top.ok_or("missing --top <system.top> (run `dynamol run --help` for usage & examples)")?;
     let resume_cpt = if is_resume {
         let path_c = cpt_in.as_deref().ok_or("dynamol resume requires --checkpoint-in <file.cpt>")?;
@@ -402,6 +401,13 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         Some(Checkpoint::load_verified(path_c)?)
     } else {
         None
+    };
+    let gro_path: Option<PathBuf> = if let Some(gp) = gro {
+        Some(gp)
+    } else if resume_cpt.is_some() {
+        None
+    } else {
+        return Err("missing --gro <frame.gro> (run `dynamol run --help` for usage & examples)".into());
     };
 
     for p_out in [
@@ -448,7 +454,21 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     for d in &p.top_defines {
         top_opts.defines.insert(d.clone(), "1".into());
     }
-    let model = dynamol_io::load_with_options(&gro_path, &top_path, &top_opts)?;
+    let model = if let Some(ref gp) = gro_path {
+        dynamol_io::load_with_options(gp, &top_path, &top_opts)?
+    } else {
+        let cpt = resume_cpt
+            .as_ref()
+            .ok_or("missing --gro <frame.gro> (run `dynamol run --help` for usage & examples)")?;
+        dynamol_io::load_from_checkpoint_with_options(
+            &top_path,
+            &top_opts,
+            cpt.cell,
+            &cpt.positions,
+            &cpt.velocities,
+            &cpt.surviving_mol_ids,
+        )?
+    };
     if !p.spme_grid_explicit
         && let Some(fs) = p.fourier_spacing_nm
         && fs > 0.0
@@ -1823,7 +1843,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
                 }
             }
         }
-        let struct_for_scene = gro_out.as_deref().unwrap_or(&gro_path);
+        let struct_for_scene = gro_out.as_deref().or(gro_path.as_deref()).or(cpt_in.as_deref()).unwrap_or(&top_path);
         let top_for_scene = top_out.as_deref().unwrap_or(&top_path);
         let scene_title = model.top.system.trim();
         let title_str = if scene_title.is_empty() { "DynaMol MD Scene" } else { scene_title };

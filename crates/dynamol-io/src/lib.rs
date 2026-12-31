@@ -121,3 +121,117 @@ pub fn load_with_options(
         normalized,
     })
 }
+
+/// Build a `Model` directly from a topology and checkpoint state (no `--gro` file required).
+/// For post-evaporation checkpoints with `surviving_mol_ids`, atoms belonging to removed molecules
+/// receive placeholder coordinates so callers can apply the surviving-molecule slice against the
+/// original topology.
+pub fn load_from_checkpoint_with_options(
+    top_path: &Path,
+    top_opts: &top::TopReadOptions,
+    cell: dynamol_core::Cell,
+    positions: &[dynamol_core::Vec3],
+    velocities: &[dynamol_core::Vec3],
+    surviving_mol_ids: &[u64],
+) -> Result<Model, String> {
+    let top = top::read_top_with_options(top_path, top_opts)?;
+    let normalized = normalize::resolve(&top)?;
+    let mut layout = Layout::default();
+    for block in &top.blocks {
+        layout
+            .push(block.count, top.templates[&block.name].atoms.len())
+            .map_err(|e| format!("{}:{}: {e}", block.source.file, block.source.line))?;
+    }
+    let full_count = layout.atom_count();
+    let direct_match = positions.len() == full_count && velocities.len() == full_count;
+    let surviving_set: std::collections::HashSet<u64> = surviving_mol_ids.iter().copied().collect();
+    if !direct_match && surviving_set.is_empty() {
+        return Err(format!(
+            "checkpoint has {} atoms but {} expands to {} atoms (pass --gro or matching --top)",
+            positions.len(),
+            top_path.display(),
+            full_count
+        ));
+    }
+    let mut atoms = Vec::with_capacity(full_count);
+    let mut mass = Sum::default();
+    let mut charge = Sum::default();
+    let mut charged_atoms = 0usize;
+    let mut terms = BTreeMap::<String, usize>::new();
+    let mut res_idx = 0u32;
+    let mut mol_id = 0u64;
+    let mut ckpt_cursor = 0usize;
+    let mut atom_idx = 0usize;
+    for block in &top.blocks {
+        let template = &top.templates[&block.name];
+        for term in &template.terms {
+            let entry = terms.entry(term_label(term)).or_default();
+            *entry = entry
+                .checked_add(block.count)
+                .ok_or("expanded term count overflow")?;
+        }
+        for _ in 0..block.count {
+            mol_id += 1;
+            res_idx = res_idx.wrapping_add(1);
+            let alive = direct_match || surviving_set.contains(&mol_id);
+            for atom in &template.atoms {
+                let (pos, vel) = if direct_match {
+                    (positions[atom_idx], Some(velocities[atom_idx]))
+                } else if alive {
+                    if ckpt_cursor >= positions.len() || ckpt_cursor >= velocities.len() {
+                        return Err(format!(
+                            "checkpoint surviving_mol_ids exceeded checkpoint atom count ({})",
+                            positions.len()
+                        ));
+                    }
+                    let pv = (positions[ckpt_cursor], Some(velocities[ckpt_cursor]));
+                    ckpt_cursor += 1;
+                    pv
+                } else {
+                    ([0.0; 3], Some([0.0; 3]))
+                };
+                atom_idx += 1;
+                atoms.push(gro::GroAtom {
+                    residue_number: res_idx,
+                    residue_name: atom.residue.clone(),
+                    atom_name: atom.name.clone(),
+                    display_id: atom_idx as u32,
+                    position: pos,
+                    velocity: vel,
+                    line: atom_idx,
+                });
+                mass.add(atom.mass);
+                charge.add(atom.charge);
+                charged_atoms += usize::from(atom.charge != 0.0);
+            }
+        }
+    }
+    if !direct_match && ckpt_cursor != positions.len() {
+        return Err(format!(
+            "evaporated checkpoint surviving_mol_ids resolved to {} atoms, but checkpoint has {} atoms (verify --top matches original system)",
+            ckpt_cursor,
+            positions.len()
+        ));
+    }
+    if !mass.value.is_finite() || !charge.value.is_finite() {
+        return Err("non-finite expanded mass or charge".into());
+    }
+    let gro = gro::Gro {
+        title: format!("{} (from checkpoint)", top.system.trim()),
+        atoms,
+        cell,
+        position_decimals: 6,
+        has_velocities: true,
+        sha256: String::new(),
+    };
+    Ok(Model {
+        top,
+        gro,
+        layout,
+        mass_amu: mass.value,
+        charge_e: charge.value,
+        charged_atoms,
+        terms,
+        normalized,
+    })
+}
