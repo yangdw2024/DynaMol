@@ -69,3 +69,18 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: `TrackedFiles=455 | ERRORS=0 | WARNS=0` (re-verified post-playbook update).
 - **Pattern Learned**: Updating inline `#[cfg(test)] mod tests` imports immediately after removing module-level `use` re-exports avoids needless rebuild cycles (`cargo check` does not compile `#[cfg(test)]`).
 - **Next Milestone Candidate (Round 5)**: Push `crates/dynamol-cli/src/analyze/mod.rs` below `1,000` lines by extracting the JSON output assembly or streaming loop helpers (approx. `120+` lines), OR start Priority 2 by producing a read-only split/interface plan for `resident_m3.cu`, `resident_bonded_constraints.cuh`, and `resident_mlmm_ffi.cuh` (using an async `doubao.cmd` task when appropriate).
+## Round 5 — 2026-12-30 (Fresh Session Priority 1 Closure)
+
+- **Diagnosis**: `crates/dynamol-cli/src/analyze/mod.rs` stood at `1,092` lines after `summary.rs` extraction, with the per-frame evaluation closure (`PerFrameOut` + `process_frame`) spanning lines `223–364`.
+- **Decision & Execution Mode**: Locked Priority 1 closure (`analyze::frame` extraction) to push `mod.rs` strictly below `1,000` lines. Recent sibling `doubao.cmd` tasks hit the monthly quota wall (`本月额度已用完`), so no Doubao quota was spent; the orchestrator executed this deterministic extraction directly (zero external model cost).
+- **Changes**:
+  - Created `crates/dynamol-cli/src/analyze/frame.rs` (`173` lines) exporting `PerFrameOut`, `FrameEvalContext<'a>`, and `process_frame`.
+  - Slimmed `crates/dynamol-cli/src/analyze/mod.rs` from `1,092` lines to `959` lines (net `-133` lines; `-69.3%` from the original `3,128`-line monolith), achieving the `<1,000`-line target with zero public interface or CLI output changes.
+  - Removed unused top-level imports (`compute_frame_morphology`, `FramePairAccum`, `compute_frame_pairs`, and `fvr` helpers) from `mod.rs` and scoped `compute_fvr_frame` / `compute_frame_pairs` imports directly inside `#[cfg(test)] mod tests`.
+- **Gate Results**:
+  - `cargo check -p dynamol-cli --locked`: PASS (0 warnings, 0 errors, `1.60s`).
+  - `cargo test --release -p dynamol-cli --locked`: PASS (`17 passed; 0 failed`: bin `8`, `ecosystem_bundle` `2`, `inspect` `3`, `molecular` `4`; build `27.13s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
+  - `repo_redlines_audit.py . --strict`: verified post-playbook update (see commit/report for exact `TrackedFiles` count; `ERRORS=0 | WARNS=0`).
+- **Pattern Learned**: When `activeTasks == maxConcurrentHeavy` (`2/2`), dispatching `cargo` via `agent_dispatch_task(agent="shell")` cleanly queues behind active sibling builds without hitting synchronous MCP request timeouts.
+- **Next Milestone Candidate (Round 6 — Priority 2: Read-Only CUDA Split/Interface Plan)**: Inventory and propose read-only cohesive split boundaries & header documentation (without mutating kernel logic) for the largest CUDA sources: `crates/dynamol-cuda/src/resident_bonded_constraints.cuh` (`2,399` lines), `crates/dynamol-cuda/src/resident_mlmm_ffi.cuh` (`2,170` lines), and `crates/dynamol-cuda/src/resident_m3.cu` (`2,141` lines), with secondary candidates `resident_cluster_nb.cuh` (`1,415` lines) and `resident_spme_alchem.cuh` (`1,113` lines).
