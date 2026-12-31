@@ -122,3 +122,23 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
   - `cargo check` / `cargo test --release`: no Rust/CUDA source files modified in this read-only audit round.
 - **Next Milestone Candidate (Round 9)**: Audit `verification/` Python scripts for stale paths/version references or run a fresh `cargo check -p dynamol-cli --locked` / `cargo test --release --workspace --exclude dynamol-cuda --locked` health check now that `activeTasks == 0/2`.
+## Round 9 — 2026-12-31 (Scheduled Hourly Run — Full CPU Workspace Health Check)
+
+- **Diagnosis**: With `origin/main` synced at `852df19` and `activeTasks == 0/2`, no full CPU workspace regression sweep had been logged since the `analyze/` splits (`6baada9`), CUDA split plan (`4e953c9`), and `FAILURE_LEDGER.md` drift check (`1c10e59`).
+- **Decision & Execution Mode**: Executed `cargo check` and `cargo test --release --workspace --exclude dynamol-cuda --locked` via background shell task `task_0a5e3f37d792` (zero external CLI / Doubao quota spent).
+- **Changes**:
+  - Appended Round 9 exact full-workspace test baseline to `docs/EVOLUTION_PLAYBOOK.md` (zero source modifications).
+- **Gate Results**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, 0 errors, `2.84s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`105 passed; 0 failed; 0 ignored`** in `7.86s` build / `21.8s` total):
+    - `dynamol-cli`: `17` (bin `8`, `ecosystem_bundle` `2`, `inspect` `3`, `molecular` `4`)
+    - `dynamol-core`: `6`
+    - `dynamol-cpu`: `30`
+    - `dynamol-io`: `27`
+    - `dynamol-oracle`: `0`
+    - `dynamol-sampling`: `4`
+    - `dynamol-transport`: `10`
+    - `dynamol-verification`: `11` (`molecular` `4`, `nve` `2`, `single_point` `5`)
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`.
+  - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 10)**: Run `python -X utf8 -B -m unittest verification/tests/test_input_audit.py` and audit `verification/` scripts for stale version strings/hardcoded paths, or prepare a concise `v2.0.1` `ready-to-release` checklist if no code defects remain.
