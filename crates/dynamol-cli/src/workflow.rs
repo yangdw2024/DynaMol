@@ -9,6 +9,7 @@ use crate::ecosystem::{
 use dynamol_cpu::engine::StepRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -214,8 +215,56 @@ fn default_min_step() -> f64 {
     0.001
 }
 
-/// Copy both top-level `*.itp` files and any relative `#include "sub/foo.itp"` files into `dst_dir`
-/// so stage `.top` files written into `work_dir` always resolve relative `#include` directives cleanly.
+fn copy_portable_includes_recursive(
+    src_file: &Path,
+    dst_file_dir: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    let canonical = fs::canonicalize(src_file).unwrap_or_else(|_| src_file.to_path_buf());
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
+    let src_parent = src_file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Ok(raw) = fs::read_to_string(src_file) else {
+        return Ok(());
+    };
+    for line in raw.lines() {
+        let code = line.split_once(';').map_or(line, |(head, _)| head).trim();
+        if !code.starts_with("#include") {
+            continue;
+        }
+        let Ok(rel_incs) = validate_portable_topology_includes(code) else {
+            continue;
+        };
+        for rel in rel_incs {
+            let src_inc = src_parent.join(&rel);
+            let dst_inc = dst_file_dir.join(&rel);
+            if src_inc.is_file() {
+                if !dst_inc.exists() {
+                    if let Some(dp) = dst_inc.parent()
+                        && !dp.as_os_str().is_empty()
+                    {
+                        fs::create_dir_all(dp).map_err(|e| e.to_string())?;
+                    }
+                    fs::copy(&src_inc, &dst_inc)
+                        .map_err(|e| format!("copy {}: {e}", src_inc.display()))?;
+                }
+                let next_dst_dir = dst_inc
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(dst_file_dir);
+                copy_portable_includes_recursive(&src_inc, next_dst_dir, visited)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy both top-level `*.itp` files and any nested relative `#include "sub/foo.itp"` files into
+/// `dst_dir` so stage `.top` files written into `work_dir` or `--final-top-out` resolve cleanly.
 fn copy_itps(src_top: &Path, dst_dir: &Path) -> Result<(), String> {
     let Some(parent) = src_top.parent() else {
         return Ok(());
@@ -225,23 +274,8 @@ fn copy_itps(src_top: &Path, dst_dir: &Path) -> Result<(), String> {
     } else {
         parent
     };
-    if let Ok(top_raw) = fs::read_to_string(src_top)
-        && let Ok(rel_incs) = validate_portable_topology_includes(&top_raw)
-    {
-        for rel in rel_incs {
-            let src_inc = parent.join(&rel);
-            let dst_inc = dst_dir.join(&rel);
-            if src_inc.is_file() && !dst_inc.exists() {
-                if let Some(dp) = dst_inc.parent()
-                    && !dp.as_os_str().is_empty()
-                {
-                    fs::create_dir_all(dp).map_err(|e| e.to_string())?;
-                }
-                fs::copy(&src_inc, &dst_inc)
-                    .map_err(|e| format!("copy {}: {e}", src_inc.display()))?;
-            }
-        }
-    }
+    let mut visited = HashSet::new();
+    copy_portable_includes_recursive(src_top, dst_dir, &mut visited)?;
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries {
             let p = entry.map_err(|e| e.to_string())?.path();
@@ -252,6 +286,7 @@ fn copy_itps(src_top: &Path, dst_dir: &Path) -> Result<(), String> {
                 if !dst.exists() {
                     fs::copy(&p, &dst).map_err(|e| format!("copy {}: {e}", p.display()))?;
                 }
+                copy_portable_includes_recursive(&p, dst_dir, &mut visited)?;
             }
         }
     }
@@ -930,13 +965,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             && cur_top.is_file()
             && cur_top != *dst_top
         {
-            if let Some(p) = dst_top.parent()
-                && !p.as_os_str().is_empty()
-            {
-                fs::create_dir_all(p).map_err(|e| e.to_string())?;
-                copy_itps(&init_top, p)?;
+            let dst_parent = dst_top
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            if dst_parent != Path::new(".") {
+                fs::create_dir_all(dst_parent).map_err(|e| e.to_string())?;
             }
-            fs::copy(&cur_top, dst_top).map_err(|e| e.to_string())?;
+            copy_itps(&init_top, dst_parent)?;
+            crate::run::copy_top_with_rewritten_includes(&cur_top, dst_top)?;
         }
     }
 

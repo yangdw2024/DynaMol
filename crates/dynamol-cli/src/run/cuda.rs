@@ -179,6 +179,28 @@ fn rewrite_include_line(line: &str, orig_dir: &Path, out_dir: &Path) -> String {
     )
 }
 
+pub(crate) fn copy_top_with_rewritten_includes(
+    src_top: &Path,
+    dst_top: &Path,
+) -> Result<(), String> {
+    let bytes = fs::read(src_top).map_err(|e| format!("read {}: {e}", src_top.display()))?;
+    let raw = String::from_utf8_lossy(&bytes);
+    let orig_dir = src_top
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let out_dir = dst_top
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        out.push_str(&rewrite_include_line(line, orig_dir, out_dir));
+        out.push('\n');
+    }
+    fs::write(dst_top, out).map_err(|e| format!("write {}: {e}", dst_top.display()))
+}
+
 pub(super) fn write_updated_top(
     orig_top: &Path,
     out_top: &Path,

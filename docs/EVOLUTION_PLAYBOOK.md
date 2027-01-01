@@ -234,6 +234,23 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 16)**: Audit `crates/dynamol-cli/src/workflow.rs` for multi-stage `--top-out` / evaporated checkpoint chaining edge cases and add targeted workflow integration regression tests (Priority 2), or evaluate `crates/dynamol-cli/src/run/cuda.rs` modularization opportunities.
 
+### Round 16 — Workflow Recursive `#include` Staging, `--final-top-out` Include Rewriting & Chaining/Resume E2E Tests (2027-01-01)
+- **Diagnosis**: Verified Round 15 commit `a95c95d` turned GitHub Actions CI Run `53114896855` (`5m37s`) and Deploy GitHub Pages Run `53114896924` (`1m3s`) 100% green on `main`, with a clean working tree and 0 active heavy tasks. Auditing `crates/dynamol-cli/src/workflow.rs` uncovered three real edge-case defects in multi-stage topology staging and `--final-top-out` export: (1) `copy_itps` only parsed top-level `#include` lines in `src_top`, omitting nested `#include` files referenced inside `.itp` files (e.g., `ff/forcefield.itp` -> `params/donor.itp`); (2) `--final-top-out` used raw `fs::copy(&cur_top, dst_top)`, breaking parent-relative `#include` paths (e.g., `../shared/acceptor.itp`) that stage runs had rewritten relative to `work_dir` when exported into a different directory; (3) bare `--final-top-out final.top` (empty parent path) skipped `copy_itps`.
+- **Decision & Execution Mode**: Priority 2 bug fix + end-to-end workflow integration regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/run/cuda.rs` & `crates/dynamol-cli/src/run/mod.rs`: exposed `pub(crate) fn copy_top_with_rewritten_includes(src_top, dst_top)` reusing `rewrite_include_line` so exported `.top` files preserve already-staged local includes while cleanly rewriting out-of-tree relative includes to the destination directory.
+  - `crates/dynamol-cli/src/workflow.rs`: upgraded `copy_itps` with cycle-safe recursive `copy_portable_includes_recursive` across nested `.itp` includes; updated `--final-top-out` export to default empty parent paths to `.`, run `copy_itps`, and emit via `copy_top_with_rewritten_includes`.
+  - `crates/dynamol-cli/tests/workflow_chaining.rs` (added): end-to-end 2-stage (`minimize` -> `nvt`) `dynamol workflow` integration test combining nested `#include "ff/forcefield.itp"` -> `"params/donor.itp"` and parent-relative `#include "../shared/acceptor.itp"`, verifying `--final-top-out` loadability in a deep export subdir via `dynamol inspect` and idempotent `--resume` stage skipping (`skipped_resumed == true`).
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 16 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `3.58s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `2.69s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`113 passed; 0 failed; 0 ignored`**, `29.69s`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.594s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 17)**: Add workflow integration coverage for evaporation-stage `workflow --resume` (`evaporation_events > 0` clearing `cur_cpt` / `active_plan_ref_gro`) or audit `crates/dynamol-cli/src/run/mod.rs` / `cuda.rs` modularization & error-path coverage (Priority 2/3).
+
 
 
 

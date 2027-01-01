@@ -50,6 +50,7 @@ pub(crate) use self::setup::*;
 
 mod cuda;
 use self::cuda::*;
+pub(crate) use self::cuda::copy_top_with_rewritten_includes;
 
 pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
     if args
