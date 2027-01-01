@@ -215,5 +215,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 15)**: Add unit tests in `crates/dynamol-io/src/lib.rs` for `load_from_checkpoint_with_options` covering evaporated `surviving_mol_ids` subset reconstruction and atom-count mismatch fail-closed paths (Priority 2), or audit `crates/dynamol-cli/src/workflow.rs` for multi-stage `--top-out` chaining edge cases.
 
+### Round 15 — IO Checkpoint & Evaporation Subset Unit Regression Coverage (2027-01-01)
+- **Diagnosis**: Verified Round 14 commit `90939f8` turned GitHub Actions CI Run `53107968792` (`5m42s`) and Deploy GitHub Pages Run `53107968697` (`23s`) 100% green on `main`, with a clean working tree and 0 active tasks in `dynamol`. While Round 14 covered CLI end-to-end gro-less `resume`, `dynamol_io::load_from_checkpoint_with_options` lacked direct unit tests for post-evaporation `surviving_mol_ids` subset mapping and its fail-closed atom/velocity mismatch guards.
+- **Decision & Execution Mode**: Priority 2 IO unit regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-io/src/lib.rs`: added `#[cfg(test)] mod tests` with 4 unit tests using RAII temporary `.top` fixtures:
+    - `load_from_checkpoint_direct_match_preserves_state_and_metadata`: validates full-system checkpoint loading (`(from checkpoint)` title, cell, velocities, 1-based `display_id`/`residue_number`, mass, charge, and bond term counts).
+    - `load_from_checkpoint_evaporated_subset_maps_surviving_mols_and_zero_pads_removed`: validates post-evaporation subset reconstruction (`surviving_mol_ids = &[1, 3]` on a 3-molecule system), ensuring surviving molecules receive exact checkpoint state while removed molecule 2 is zero-padded for downstream topology slicing.
+    - `load_from_checkpoint_rejects_mismatched_counts_without_surviving_ids`: asserts fail-closed error when atom count mismatches with empty `surviving_mol_ids`.
+    - `load_from_checkpoint_rejects_inconsistent_surviving_mol_ids`: asserts fail-closed errors for surviving-ID overflow, surviving-ID underflow, and truncated velocity slices.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 15 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `6.77s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `5.53s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`112 passed; 0 failed; 0 ignored`**, `dynamol-io` `27 -> 31`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.647s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 16)**: Audit `crates/dynamol-cli/src/workflow.rs` for multi-stage `--top-out` / evaporated checkpoint chaining edge cases and add targeted workflow integration regression tests (Priority 2), or evaluate `crates/dynamol-cli/src/run/cuda.rs` modularization opportunities.
+
+
 
 
