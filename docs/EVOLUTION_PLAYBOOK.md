@@ -251,6 +251,21 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 17)**: Add workflow integration coverage for evaporation-stage `workflow --resume` (`evaporation_events > 0` clearing `cur_cpt` / `active_plan_ref_gro`) or audit `crates/dynamol-cli/src/run/mod.rs` / `cuda.rs` modularization & error-path coverage (Priority 2/3).
 
+### Round 17 — Evaporation-Stage Workflow Chaining & Partial-Resume E2E Regression Coverage (2027-01-01)
+- **Diagnosis**: Verified Round 16 commit `4ff610b` turned GitHub Actions CI Run `53126171511` (`5m46s`) and Deploy GitHub Pages Run `53126171510` (`25s`) 100% green on `main`, with a clean working tree and 0 active heavy tasks. While Round 16 covered standard `minimize -> nvt` chaining and full-workflow `--resume`, the evaporation-stage chaining path (`evaporation_events > 0` dropping removed solvent molecules from `[ molecules ]`, shrinking atom count, clearing `cur_cpt` for downstream stages, and resuming cleanly when interrupted mid-workflow after evaporation) had no end-to-end CLI integration test.
+- **Decision & Execution Mode**: Priority 2 end-to-end workflow evaporation & partial crash-resume regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/tests/workflow_chaining.rs`: added `workflow_evaporation_stage_updates_topology_and_partial_resumes_next_stage_cleanly`, exercising a 2-stage (`evaporation -> nvt`) `dynamol workflow` on a 2-molecule (`DON` + `SOL`) system with both nested and parent-relative `#include`s: verifies `evaporation_events == 1`, atom-count transition `4 -> 2`, downstream `nvt` receiving `2` atoms, `dynamol inspect` loadability of `--final-top-out`, and simulated mid-workflow crash recovery (removing `stage_01_nvt.done.json` and re-running `--resume` so stage 0 skips with `skipped_resumed == true` while stage 1 cleanly re-executes on the evaporated 2-atom topology).
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 17 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.09s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `0.25s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`114 passed; 0 failed; 0 ignored`**, `11.50s`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.040s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 18)**: Add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases or audit `crates/dynamol-cli/src/workflow.rs` annealing multi-segment (`segments`) chaining & `--max-stage-steps` capping behavior (Priority 2).
+
 
 
 
