@@ -197,4 +197,23 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 14)**: Add Rust CLI/IO integration regression tests in `crates/dynamol-cli/tests/` for `--top-out` relative `#include` rewriting and gro-less `dynamol resume --checkpoint-in` (Priority 2), protecting the `v2.0.1` user-facing fixes with automated end-to-end coverage.
 
+### Round 14 — CLI Integration Regression Coverage for `--top-out` Include Rewriting & Gro-Less `resume` (2026-12-31)
+- **Diagnosis**: Verified Round 13 commit `28154be` turned GitHub Actions CI Run `53102899676` (`5m7s`) and Deploy GitHub Pages Run `53102899442` (`43s`) 100% green on `main`, with clean working tree and 1/2 heavy task slots available. The `v2.0.1` user-facing fixes (`--top-out` relative `#include` rewriting into nested output directories and `dynamol resume --checkpoint-in` without `--gro`) lacked dedicated end-to-end Rust CLI integration tests.
+- **Decision & Execution Mode**: Priority 2 regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/tests/run_resume_top_out.rs` (added): 3 end-to-end CLI integration tests:
+    - `top_out_in_nested_subdir_rewrites_relative_includes_and_stays_loadable`: runs `dynamol run --device cpu` writing `--top-out` into `outputs/nested/final.top`, asserts `#include "../../itp/donor.itp"` and `[ molecules ]` preservation, and confirms `dynamol inspect` loads the rewritten topology cleanly (`atom_count == 4`).
+    - `resume_from_checkpoint_without_gro_succeeds_and_advances_steps`: runs stage 1 to write `stage1.cpt`, then executes `dynamol resume --checkpoint-in stage1.cpt --top system.top` with no `--gro`, verifying `resumed.gro` + `stage2.cpt` output and `dynamol inspect` parity (`atom_count == 4`).
+    - `run_without_gro_and_resume_without_checkpoint_fail_closed`: verifies fail-closed diagnostics when `run` omits `--gro` or `resume` omits `--checkpoint-in`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 14 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `4.91s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `1.13s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`108 passed; 0 failed; 0 ignored`**, `22.68s`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `1.095s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-staging (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 15)**: Add unit tests in `crates/dynamol-io/src/lib.rs` for `load_from_checkpoint_with_options` covering evaporated `surviving_mol_ids` subset reconstruction and atom-count mismatch fail-closed paths (Priority 2), or audit `crates/dynamol-cli/src/workflow.rs` for multi-stage `--top-out` chaining edge cases.
+
+
 
