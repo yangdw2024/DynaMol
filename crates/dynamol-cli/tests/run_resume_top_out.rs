@@ -232,3 +232,83 @@ fn run_without_gro_and_resume_without_checkpoint_fail_closed() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cpu_run_supports_temp_end_annealing_and_rejects_nonpositive_temp_end() {
+    let dir = make_scratch_dir("cpu_temp_end");
+    let (gro_path, top_path) = write_minimal_inputs(&dir);
+
+    let bad = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args(["run", "--device", "cpu", "--gro"])
+        .arg(&gro_path)
+        .arg("--top")
+        .arg(&top_path)
+        .args([
+            "--steps",
+            "4",
+            "--dt",
+            "0.001",
+            "--cutoff",
+            "1.0",
+            "--temp",
+            "300",
+            "--temp-end",
+            "-5",
+        ])
+        .output()
+        .expect("execute dynamol run with invalid --temp-end");
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("temp_end_k"),
+        "expected temp_end_k diagnostic, got: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+
+    let ok_ramp = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args(["run", "--device", "cpu", "--gro"])
+        .arg(&gro_path)
+        .arg("--top")
+        .arg(&top_path)
+        .args([
+            "--steps",
+            "200",
+            "--stride",
+            "20",
+            "--dt",
+            "0.001",
+            "--cutoff",
+            "1.0",
+            "--temp",
+            "100",
+            "--temp-end",
+            "800",
+            "--tau-t",
+            "0.005",
+            "--seed",
+            "42",
+        ])
+        .output()
+        .expect("execute dynamol run with valid CPU --temp-end");
+    assert!(
+        ok_ramp.status.success(),
+        "CPU --temp-end run failed: stderr={}",
+        String::from_utf8_lossy(&ok_ramp.stderr)
+    );
+    let out_json: serde_json::Value =
+        serde_json::from_slice(&ok_ramp.stdout).expect("parse cpu annealing json");
+    let traj = out_json["trajectory"]
+        .as_array()
+        .expect("trajectory array");
+    let tail_start = traj.len().saturating_sub(4);
+    let tail_t: f64 = traj[tail_start..]
+        .iter()
+        .map(|r| r["temperature_k"].as_f64().unwrap_or(0.0))
+        .sum::<f64>()
+        / ((traj.len() - tail_start) as f64);
+    assert!(
+        tail_t > 300.0,
+        "expected CPU linear annealing 100 K -> 800 K to raise late-window temperature > 300 K, got {tail_t:.1} K"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

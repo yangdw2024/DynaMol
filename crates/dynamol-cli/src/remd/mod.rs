@@ -642,6 +642,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             lincs_order: p.lincs_order,
             lincs_iter: p.lincs_iter,
             temp_ref_k: Some(temps[s]),
+            temp_end_k: None,
             tau_t_ps: p.tau_t_ps,
             pressure_bar: None,
             barostat_mode: p.baro_mode,

@@ -1013,6 +1013,7 @@ pub fn run_cli(is_resume: bool, args: &[String]) -> Result<(), String> {
         lincs_order,
         lincs_iter,
         temp_ref_k: p.temp_ref_k,
+        temp_end_k,
         tau_t_ps: p.tau_t_ps,
         pressure_bar: p.pressure_bar,
         barostat_mode: p.baro_mode,

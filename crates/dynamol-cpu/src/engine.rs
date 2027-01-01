@@ -542,6 +542,7 @@ pub struct RunConfig {
     pub lincs_order: usize,
     pub lincs_iter: usize,
     pub temp_ref_k: Option<f64>,
+    pub temp_end_k: Option<f64>,
     pub tau_t_ps: f64,
     pub pressure_bar: Option<f64>,
     pub barostat_mode: BarostatMode,
@@ -1312,6 +1313,11 @@ pub fn run_md(
         .saturating_sub(lincs.dof_removed() + settle.dof_removed() + com_dof)
         .max(1);
 
+    if let Some(t_end) = cfg.temp_end_k
+        && (!t_end.is_finite() || t_end <= 0.0)
+    {
+        return Err("V-rescale temp_end_k must be > 0".into());
+    }
     let mut thermo = match cfg.temp_ref_k {
         Some(t_ref) => {
             let mut vr = VRescale::new(t_ref, cfg.tau_t_ps, dof)?;
@@ -1320,7 +1326,7 @@ pub fn run_md(
         }
         None => None,
     };
-    let baro = cfg.pressure_bar.map(|p_ref| CRescale {
+    let mut baro = cfg.pressure_bar.map(|p_ref| CRescale {
         mode: cfg.barostat_mode,
         p_ref_bar: p_ref,
         tau_p_ps: cfg.tau_p_ps,
@@ -1383,7 +1389,18 @@ pub fn run_md(
             let mut total_vir = cur_eval.virial;
             add_virial(&mut total_vir, &vir_constr);
 
+            let cur_temp_ref = cfg.temp_ref_k.map(|t0| {
+                if let Some(t1) = cfg.temp_end_k {
+                    let frac = (s as f64) / (cfg.steps.max(1) as f64);
+                    t0 + (t1 - t0) * frac
+                } else {
+                    t0
+                }
+            });
             if let Some(ref mut vr) = thermo {
+                if let Some(t_cur) = cur_temp_ref {
+                    vr.temp_ref_k = t_cur;
+                }
                 vr.apply(&mut velocities, &active_topo.masses, cfg.dt_ps, &mut rng);
                 e_kin = ke_of(&velocities, &active_topo.masses);
             }
@@ -1393,7 +1410,10 @@ pub fn run_md(
             }
             let p_tensor =
                 CRescale::pressure_tensor_bar(cell, &velocities, &active_topo.masses, total_vir);
-            if let Some(ref br) = baro {
+            if let Some(ref mut br) = baro {
+                if let Some(t_cur) = cur_temp_ref {
+                    br.temp_ref_k = t_cur;
+                }
                 let vel_opt = if cfg.barostat_scale_vel {
                     Some(velocities.as_mut_slice())
                 } else {
@@ -1842,5 +1862,138 @@ mod tests {
                 v[2][2]
             );
         }
+    }
+
+    #[test]
+    fn cpu_linear_annealing_ramps_temperature_and_rejects_invalid_temp_end() {
+        let n = 8usize;
+        let cell = Cell {
+            diagonal: [6.0, 6.0, 6.0],
+            tilt: [0.0; 3],
+        };
+        let positions: Vec<Vec3> = (0..n)
+            .map(|i| {
+                let ix = (i & 1) as f64;
+                let iy = ((i >> 1) & 1) as f64;
+                let iz = ((i >> 2) & 1) as f64;
+                [1.0 + 2.0 * ix, 1.0 + 2.0 * iy, 1.0 + 2.0 * iz]
+            })
+            .collect();
+        let velocities: Vec<Vec3> = (0..n)
+            .map(|i| {
+                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                [0.25 * sign, -0.15 * sign, 0.20 * sign]
+            })
+            .collect();
+        let topo = FullTopology {
+            atom_types: vec![AtomType {
+                sigma: 0.34,
+                epsilon: 0.10,
+            }],
+            atom_type_ids: vec![0; n],
+            masses: vec![12.0; n],
+            charges: vec![0.0; n],
+            exclusions: (0..n).map(|i| vec![i]).collect(),
+            excl_set: HashSet::new(),
+            lj_pairs: Vec::new(),
+            lj_pair_matrix: vec![[0.0, 0.0]],
+            lj_pair_14_c6_c12: Vec::new(),
+            coul_14_scales: HashMap::new(),
+            bonded: Vec::new(),
+            constraints: Vec::new(),
+            explicit_constraints: Vec::new(),
+            settles: Vec::new(),
+            vsites: Vec::new(),
+            posres: Vec::new(),
+            cmaps: Vec::new(),
+            cmap_grids: Vec::new(),
+            umbrella: None,
+            metad: None,
+            metad2d: None,
+            alchemical: None,
+            external_forces: Vec::new(),
+            wall_params: Vec::new(),
+            comb_rule: 2,
+        };
+
+        let make_cfg = |t0: f64, t1: Option<f64>| RunConfig {
+            dt_ps: 0.001,
+            steps: 300,
+            stride: 10,
+            lj_cutoff_nm: 1.0,
+            lj_modifier: Modifier::Plain,
+            disp_corr: DispCorr::None,
+            spme: None,
+            spme_zero_net_force: false,
+            ewald_zfac: 1.0,
+            enable_3dc: false,
+            z_walls: None,
+            use_lincs: false,
+            lincs_order: 4,
+            lincs_iter: 1,
+            temp_ref_k: Some(t0),
+            temp_end_k: t1,
+            tau_t_ps: 0.005,
+            pressure_bar: None,
+            barostat_mode: BarostatMode::Isotropic,
+            barostat_scale_vel: false,
+            tau_p_ps: 1.0,
+            compressibility_bar_inv: 4.5e-5,
+            rng_seed: 20270101,
+        };
+
+        // Invalid temp_end_k must fail closed before stepping.
+        for bad_t in [0.0, -50.0, f64::NAN] {
+            let err = run_md(
+                cell,
+                positions.clone(),
+                velocities.clone(),
+                &topo,
+                &make_cfg(300.0, Some(bad_t)),
+                None,
+                None,
+                None,
+            )
+            .expect_err("non-positive or NaN temp_end_k must be rejected");
+            assert!(
+                err.contains("temp_end_k"),
+                "unexpected error for bad temp_end_k={bad_t}: {err}"
+            );
+        }
+
+        // Heating ramp 100 K -> 600 K vs cooling ramp 600 K -> 100 K.
+        let heat = run_md(
+            cell,
+            positions.clone(),
+            velocities.clone(),
+            &topo,
+            &make_cfg(100.0, Some(600.0)),
+            None,
+            None,
+            None,
+        )
+        .expect("heating ramp run_md");
+        let cool = run_md(
+            cell,
+            positions,
+            velocities,
+            &topo,
+            &make_cfg(600.0, Some(100.0)),
+            None,
+            None,
+            None,
+        )
+        .expect("cooling ramp run_md");
+
+        let tail_avg = |recs: &[StepRecord]| -> f64 {
+            let tail = &recs[recs.len().saturating_sub(6)..];
+            tail.iter().map(|r| r.temperature_k).sum::<f64>() / (tail.len() as f64)
+        };
+        let t_heat = tail_avg(&heat.trajectory);
+        let t_cool = tail_avg(&cool.trajectory);
+        assert!(
+            t_heat > 350.0 && t_cool < 250.0 && t_heat > t_cool + 200.0,
+            "CPU annealing ramp did not separate heating/cooling temperatures: heat={t_heat:.1} K, cool={t_cool:.1} K"
+        );
     }
 }

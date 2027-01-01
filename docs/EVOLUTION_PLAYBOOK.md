@@ -282,6 +282,23 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 19)**: Audit `crates/dynamol-cli/src/run/mod.rs` CPU branch linear temperature annealing (`--temp-end`, currently ignored on CPU in favor of CUDA-only support) or add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases (Priority 2).
 
+### Round 19 — CPU Linear Temperature Annealing (`--temp-end`) Parity & Fail-Closed Guard (2027-01-01)
+- **Diagnosis**: Verified Round 18 commit `cf6ee87` passed GitHub Actions CI Run `53137362018` (`5m54s`) and Deploy GitHub Pages Run `53137362030` (`22s`) on `main` with a clean working tree and 0 active heavy tasks. Auditing `crates/dynamol-cli/src/run/mod.rs` and `crates/dynamol-cpu/src/engine.rs` confirmed a genuine CPU/CUDA feature-parity defect: `--temp-end` was parsed by the CLI and forwarded to CUDA annealing runs (`cuda.rs`), but completely discarded on the CPU path (`let _ = (..., temp_end_k, ...)`), so `dynamol run --device cpu --temp 300 --temp-end 600` and CPU `workflow` annealing stages silently held temperature flat at `temp_ref_k` instead of linearly ramping to `temp_end_k`.
+- **Decision & Execution Mode**: Priority 2 scientific/CLI parity fix + unit and CLI integration tests executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cpu/src/engine.rs`: added `pub temp_end_k: Option<f64>` to `RunConfig`, added fail-closed validation rejecting non-positive or non-finite `temp_end_k` before stepping, linearly interpolated `cur_temp_ref = t0 + (t1 - t0) * (s / steps)` per step for both `VRescale` thermostat and `CRescale` barostat, and added unit test `cpu_linear_annealing_ramps_temperature_and_rejects_invalid_temp_end` (heating 100 K -> 600 K vs cooling 600 K -> 100 K separation + invalid `0.0 / -50.0 / NaN` guards).
+  - `crates/dynamol-cli/src/run/mod.rs`, `crates/dynamol-cli/src/remd/mod.rs`, `crates/dynamol-cli/src/rerun.rs`: wired `temp_end_k` into `RunConfig` for `run`/`resume` (and `None` for REMD/rerun).
+  - `crates/dynamol-cli/tests/run_resume_top_out.rs`: added CLI integration test `cpu_run_supports_temp_end_annealing_and_rejects_nonpositive_temp_end` verifying both fail-closed rejection of `--temp-end -5` and live CPU temperature ramp (`100 K -> 800 K`).
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 19 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.89s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `1.70s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`117 passed; 0 failed; 0 ignored`**, `32.34s` incl. check+clippy).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.481s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 20)**: Add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases (e.g., `make-ndx`, `analyze --thermo` sidecar, `rerun` frame/topology mismatch fail-closed) (Priority 2).
+
 
 
 
