@@ -407,3 +407,207 @@ DynaMol Workflow Evaporation Resume Regression
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn workflow_annealing_segments_cap_steps_and_export_telemetry_xvg_molnova_across_resume() {
+    let dir = make_scratch_dir("annealing_exports_resume");
+    let _ = write_workflow_fixture(&dir);
+
+    let plan = serde_json::json!({
+        "name": "workflow_annealing_exports_regression",
+        "gro": "inputs/frame.gro",
+        "top": "inputs/system.top",
+        "work_dir": "work_anneal",
+        "device": "cpu",
+        "cutoff_nm": 1.0,
+        "stages": [
+            {
+                "name": "anneal",
+                "kind": "annealing",
+                "dt_ps": 0.001,
+                "segments": [
+                    { "temp_start_k": 300.0, "temp_end_k": 400.0, "steps": 10 },
+                    { "temp_start_k": 400.0, "temp_end_k": 300.0, "steps": 10 }
+                ]
+            }
+        ]
+    });
+    let plan_path = dir.join("plan_anneal.json");
+    fs::write(
+        &plan_path,
+        serde_json::to_string_pretty(&plan).expect("serialize plan_anneal"),
+    )
+    .expect("write plan_anneal.json");
+
+    let telemetry_path = dir.join("out").join("telemetry.jsonl");
+    let xvg_run1 = dir.join("out").join("xvg_run1");
+    let scene_run1 = dir.join("out").join("scene_run1.json");
+    let final_gro = dir.join("out").join("final.gro");
+    let final_top = dir.join("out").join("final.top");
+
+    let run1 = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args(["workflow"])
+        .arg(&plan_path)
+        .args([
+            "--device",
+            "cpu",
+            "--max-stage-steps",
+            "3",
+            "--stride",
+            "1",
+            "--telemetry-jsonl",
+        ])
+        .arg(&telemetry_path)
+        .arg("--xvg-out")
+        .arg(&xvg_run1)
+        .arg("--molnova-scene")
+        .arg(&scene_run1)
+        .arg("--final-gro-out")
+        .arg(&final_gro)
+        .arg("--final-top-out")
+        .arg(&final_top)
+        .output()
+        .expect("execute dynamol workflow annealing run1");
+    assert!(
+        run1.status.success(),
+        "workflow annealing run1 failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&run1.stdout),
+        String::from_utf8_lossy(&run1.stderr)
+    );
+
+    let report1: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("work_anneal").join("workflow_report.json"))
+            .expect("read workflow_report.json run1"),
+    )
+    .expect("parse workflow_report.json run1");
+    let stages1 = report1["stages"].as_array().expect("stages array run1");
+    assert_eq!(stages1.len(), 1);
+    assert_eq!(stages1[0]["name"], "anneal");
+    assert_eq!(stages1[0]["kind"], "annealing");
+    assert_eq!(stages1[0]["skipped_resumed"], false);
+    assert_eq!(
+        stages1[0]["steps"], 6,
+        "each 10-step annealing segment should be capped to 3 steps (3 + 3 = 6)"
+    );
+
+    let work_dir = dir.join("work_anneal");
+    assert!(work_dir.join("stage_00_anneal_seg0.cpt").is_file());
+    assert!(
+        work_dir
+            .join("stage_00_anneal_seg0.dmtj.thermo.json")
+            .is_file()
+    );
+    assert!(work_dir.join("stage_00_anneal.dmtj.thermo.json").is_file());
+
+    // Validate telemetry.jsonl frames across both segments.
+    let telemetry_raw = fs::read_to_string(&telemetry_path).expect("read telemetry.jsonl");
+    let telemetry_lines: Vec<serde_json::Value> = telemetry_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("parse telemetry JSONL line"))
+        .collect();
+    assert!(
+        telemetry_lines.len() >= 2,
+        "expected >= 2 telemetry JSONL lines across 2 annealing segments, got {}",
+        telemetry_lines.len()
+    );
+    for entry in &telemetry_lines {
+        assert_eq!(entry["schema"], "dynamol.telemetry.v1");
+        assert_eq!(entry["stage"], "anneal");
+    }
+
+    // Validate full 8-file XVG suite export on initial run.
+    let xvg_names = [
+        "potential.xvg",
+        "kinetic.xvg",
+        "total_energy.xvg",
+        "temperature.xvg",
+        "pressure.xvg",
+        "volume.xvg",
+        "density.xvg",
+        "energy_summary.xvg",
+    ];
+    for fname in xvg_names {
+        assert!(
+            xvg_run1.join(fname).is_file(),
+            "missing exported XVG file on run1: {fname}"
+        );
+    }
+    let temp_xvg_run1 =
+        fs::read_to_string(xvg_run1.join("temperature.xvg")).expect("read run1 temperature.xvg");
+    let temp_data_lines: Vec<&str> = temp_xvg_run1
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with('@') && !l.trim().is_empty())
+        .collect();
+    assert!(
+        temp_data_lines.len() >= 6,
+        "expected >= 6 data rows in temperature.xvg across 2 segments, got {}",
+        temp_data_lines.len()
+    );
+
+    // Validate molnova.scene.v1 JSON schema and portable relative paths.
+    let scene1: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&scene_run1).expect("read scene_run1.json"))
+            .expect("parse scene_run1.json");
+    assert_eq!(scene1["schema"], "molnova.scene.v1");
+    let struct_rel = scene1["inputs"]["structure"].as_str().unwrap_or("");
+    let traj_rel = scene1["inputs"]["trajectory"].as_str().unwrap_or("");
+    let top_rel = scene1["inputs"]["topology"].as_str().unwrap_or("");
+    assert!(!struct_rel.is_empty() && !struct_rel.contains(':'));
+    assert!(!traj_rel.is_empty() && !traj_rel.contains(':'));
+    assert!(!top_rel.is_empty() && !top_rel.contains(':'));
+
+    // Re-run with --resume and verify XVG export reloads saved segment/stage thermo sidecars.
+    let xvg_resume = dir.join("out").join("xvg_resume");
+    let scene_resume = dir.join("out").join("scene_resume.json");
+    let run2 = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args(["workflow"])
+        .arg(&plan_path)
+        .args([
+            "--resume",
+            "--device",
+            "cpu",
+            "--max-stage-steps",
+            "3",
+            "--stride",
+            "1",
+            "--xvg-out",
+        ])
+        .arg(&xvg_resume)
+        .arg("--molnova-scene")
+        .arg(&scene_resume)
+        .output()
+        .expect("execute dynamol workflow annealing --resume");
+    assert!(
+        run2.status.success(),
+        "workflow annealing --resume failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&run2.stdout),
+        String::from_utf8_lossy(&run2.stderr)
+    );
+
+    let report2: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("work_anneal").join("workflow_report.json"))
+            .expect("read workflow_report.json run2"),
+    )
+    .expect("parse workflow_report.json run2");
+    assert_eq!(report2["stages"][0]["skipped_resumed"], true);
+    for fname in xvg_names {
+        assert!(
+            xvg_resume.join(fname).is_file(),
+            "missing exported XVG file after --resume: {fname}"
+        );
+    }
+    let temp_xvg_resume = fs::read_to_string(xvg_resume.join("temperature.xvg"))
+        .expect("read resume temperature.xvg");
+    assert_eq!(
+        temp_xvg_resume, temp_xvg_run1,
+        "resumed temperature.xvg should match initial run byte-for-byte via sidecar reload"
+    );
+
+    let scene2: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&scene_resume).expect("read scene_resume.json"))
+            .expect("parse scene_resume.json");
+    assert_eq!(scene2["schema"], "molnova.scene.v1");
+
+    let _ = fs::remove_dir_all(&dir);
+}

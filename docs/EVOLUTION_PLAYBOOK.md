@@ -266,6 +266,22 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 18)**: Add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases or audit `crates/dynamol-cli/src/workflow.rs` annealing multi-segment (`segments`) chaining & `--max-stage-steps` capping behavior (Priority 2).
 
+### Round 18 — Multi-Segment Annealing `--resume` Thermo Sidecar Reload & Workflow Export E2E Coverage (2027-01-01)
+- **Diagnosis**: Verified Round 17 commit `526d878` passed GitHub Actions CI Run `53127456732` (`5m45s`) and Deploy GitHub Pages Run `53127456729` (`22s`) on `main` with a clean working tree and 0 active heavy tasks. Auditing `crates/dynamol-cli/src/workflow.rs` around multi-segment `annealing` (`segments`), `--max-stage-steps`, and artifact exports (`--telemetry-jsonl`, `--xvg-out`, `--molnova-scene`) uncovered a real defect: when `--resume` skips completed stages (`skipped_resumed = true`), `combined_records` was never reloaded from the persisted `{tag}_seg*.thermo.json` and `{rep.trajectory}.thermo.json` sidecars, causing `--resume --xvg-out <dir>` to silently drop thermodynamic curves for all resumed stages (emitting zero `.xvg` files on a fully resumed run).
+- **Decision & Execution Mode**: Priority 2 workflow correctness fix + end-to-end annealing/export/resume regression test executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/workflow.rs`: added `load_thermo_sidecar` helper and updated the `resume_mode` stage-skip branch to reload intermediate annealing segment sidecars (`{tag}_seg{k}.{traj_ext}.thermo.json`) and final stage sidecars (`{rep.trajectory}.thermo.json`) into `combined_records` while preserving exact `cum_steps` and `cum_time_ps` offsets.
+  - `crates/dynamol-cli/tests/workflow_chaining.rs`: added `workflow_annealing_segments_cap_steps_and_export_telemetry_xvg_molnova_across_resume`, verifying a 2-segment `annealing` workflow with `--max-stage-steps 3 --stride 1 --telemetry-jsonl --xvg-out --molnova-scene`: asserts `3 + 3 = 6` capped total steps, intermediate segment checkpoint/sidecar persistence, `dynamol.telemetry.v1` JSONL validity across segments, full 8-file `.xvg` export, portable `molnova.scene.v1` relative paths under `inputs`, and byte-for-byte identical `temperature.xvg` regeneration on `--resume --xvg-out`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 18 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.10s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `0.27s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`115 passed; 0 failed; 0 ignored`**, `19.15s` incl. check+clippy).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.338s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 19)**: Audit `crates/dynamol-cli/src/run/mod.rs` CPU branch linear temperature annealing (`--temp-end`, currently ignored on CPU in favor of CUDA-only support) or add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases (Priority 2).
+
 
 
 

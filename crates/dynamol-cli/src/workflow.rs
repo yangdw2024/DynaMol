@@ -361,6 +361,19 @@ fn parse_step_records_from_json(
     out
 }
 
+fn load_thermo_sidecar(path: &Path, time_offset_ps: f64, step_offset: u64) -> Vec<StepRecord> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    val.get("trajectory")
+        .and_then(Value::as_array)
+        .map(|tarr| parse_step_records_from_json(tarr, time_offset_ps, step_offset))
+        .unwrap_or_default()
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let usage = "usage: dynamol workflow <plan.json> [--resume] [--device cpu|cuda] [--fast|--deterministic] [--max-stage-steps <N>] [--stride <N>] [--telemetry-jsonl <path>] [--xvg-out <dir>] [--molnova-scene <out.json>] [--final-traj-out <path>] [--final-gro-out <path>] [--final-top-out <path>]";
     if args.is_empty()
@@ -557,6 +570,38 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut rep: StageReport = serde_json::from_str(&prev_raw)
                 .map_err(|e| format!("parse {tag}.done.json: {e}"))?;
             rep.skipped_resumed = true;
+            let stage_start_steps = cum_steps;
+            if st.kind != "minimize" {
+                let mut seg_has_cpt = cur_cpt.is_some();
+                if st.kind == "annealing" && st.segments.len() > 1 {
+                    for seg_idx in 0..(st.segments.len() - 1) {
+                        let seg_sidecar =
+                            work_dir.join(format!("{tag}_seg{seg_idx}.{traj_ext}.thermo.json"));
+                        let recs = load_thermo_sidecar(
+                            &seg_sidecar,
+                            if seg_has_cpt { 0.0 } else { cum_time_ps },
+                            if seg_has_cpt { 0 } else { cum_steps },
+                        );
+                        if let Some(last_r) = recs.last() {
+                            cum_time_ps = cum_time_ps.max(last_r.time_ps);
+                            cum_steps = cum_steps.max(last_r.step);
+                        }
+                        combined_records.extend(recs);
+                        seg_has_cpt = true;
+                    }
+                }
+                let final_sidecar = PathBuf::from(format!("{}.thermo.json", rep.trajectory));
+                let recs = load_thermo_sidecar(
+                    &final_sidecar,
+                    if seg_has_cpt { 0.0 } else { cum_time_ps },
+                    if seg_has_cpt { 0 } else { cum_steps },
+                );
+                if let Some(last_r) = recs.last() {
+                    cum_time_ps = cum_time_ps.max(last_r.time_ps);
+                    cum_steps = cum_steps.max(last_r.step);
+                }
+                combined_records.extend(recs);
+            }
             cur_gro = gro_out;
             cur_top = top_out;
             if rep.evaporation_events > 0 {
@@ -565,7 +610,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             } else {
                 cur_cpt = Some(cpt_out);
             }
-            cum_steps += rep.steps;
+            cum_steps = cum_steps.max(stage_start_steps + rep.steps);
             cum_time_ps = cum_time_ps.max(rep.final_time_ps);
             reports.push(rep);
             continue;
