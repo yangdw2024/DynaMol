@@ -9,6 +9,8 @@ Validates:
   5. `docs/VALIDATION.md` aligns macOS CI runner name with `macos-15-intel` (no `macos-latest`).
   6. `verification/run_opv_binary_vs_ternary_benchmark.py` docstring states `3,512` and `59` atoms.
   7. Root `FAILURE_LEDGER.md` quick index table matches all `[FL-XXX]` detail sections.
+  8. Cross-ecosystem version & distro recipe parity (`Cargo.toml`, `crates/*/Cargo.toml`,
+     `packaging/pypi/*`, `npm/*`, `CITATION.cff`, `docs/index.html`, conda-forge, Homebrew).
 """
 from __future__ import annotations
 
@@ -25,6 +27,61 @@ def _parse_node_major(engine_spec: str) -> int:
     if not m:
         raise AssertionError(f"Unrecognized engines.node spec: {engine_spec!r}")
     return int(m.group(1))
+
+
+def check_version_manifest_parity(repo_root: pathlib.Path = REPO_ROOT) -> tuple[str, list[str]]:
+    """Verify workspace Cargo.toml version matches all SDK, docs, crate & distro manifests."""
+    errors: list[str] = []
+    cargo_txt = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
+    m_cargo = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt)
+    if not m_cargo:
+        return ("", ["Cargo.toml: could not extract workspace version"])
+    expected = m_cargo.group(1)
+
+    regex_checks = [
+        ("packaging/pypi/pyproject.toml", r'(?m)^version\s*=\s*"([^"]+)"'),
+        ("packaging/pypi/src/dynamol/__init__.py", r'(?m)^__version__\s*=\s*"([^"]+)"'),
+        ("packaging/pypi/src/dynamol/cli.py", r'(?m)^VERSION\s*=\s*"([^"]+)"'),
+        ("npm/index.js", r"VERSION\s*=\s*'([^']+)'"),
+        ("CITATION.cff", r'(?m)^version:\s*"([^"]+)"'),
+        ("docs/index.html", r'"ver":\s*"v([^"]+)"'),
+        ("packaging/conda-forge/recipe.yaml", r'(?m)^\s*version:\s*"([^"]+)"'),
+        ("packaging/homebrew/dynamol.rb", r'(?m)^\s*version\s+"([^"]+)"'),
+    ]
+    for rel, pat in regex_checks:
+        p = repo_root / rel
+        if not p.is_file():
+            errors.append(f"Missing versioned manifest: {rel}")
+            continue
+        m = re.search(pat, p.read_text(encoding="utf-8"))
+        found = m.group(1) if m else None
+        if found != expected:
+            errors.append(f"{rel}: version={found!r} != {expected!r}")
+
+    npm_pkg_path = repo_root / "npm" / "package.json"
+    if not npm_pkg_path.is_file():
+        errors.append("Missing versioned manifest: npm/package.json")
+    else:
+        npm_ver = json.loads(npm_pkg_path.read_text(encoding="utf-8")).get("version")
+        if npm_ver != expected:
+            errors.append(f"npm/package.json: version={npm_ver!r} != {expected!r}")
+
+    hb_path = repo_root / "packaging" / "homebrew" / "dynamol.rb"
+    if hb_path.is_file():
+        hb_txt = hb_path.read_text(encoding="utf-8")
+        if f"/releases/download/v{expected}/" not in hb_txt:
+            errors.append(f"packaging/homebrew/dynamol.rb: release URLs not aligned to v{expected}")
+
+    crates_dir = repo_root / "crates"
+    if crates_dir.is_dir():
+        for crate_toml in sorted(crates_dir.glob("*/Cargo.toml")):
+            txt = crate_toml.read_text(encoding="utf-8")
+            for m in re.finditer(r'dynamol-[a-z]+\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"', txt):
+                if m.group(1) != expected:
+                    rel = crate_toml.relative_to(repo_root).as_posix()
+                    errors.append(f"{rel}: stale internal dep version {m.group(0)} (expected {expected})")
+
+    return expected, errors
 
 
 def main() -> int:
@@ -109,6 +166,10 @@ def main() -> int:
         if missing_in_detail:
             errors.append(f"FAILURE_LEDGER.md quick index entries missing from details: {missing_in_detail}")
 
+    # 8. Cross-ecosystem version & distro recipe parity
+    canonical_ver, ver_errors = check_version_manifest_parity(REPO_ROOT)
+    errors.extend(ver_errors)
+
     if errors:
         print("GOVERNANCE DRIFT CHECK FAILED:", file=sys.stderr)
         for err in errors:
@@ -117,7 +178,7 @@ def main() -> int:
 
     print(
         f"GOVERNANCE_DRIFT_CHECK_PASS "
-        f"(paper_words={word_count}/1750, citations={len(cited_keys)}/{len(bib_keys)}, node={node_spec})"
+        f"(version=v{canonical_ver}, paper_words={word_count}/1750, citations={len(cited_keys)}/{len(bib_keys)}, node={node_spec})"
     )
     return 0
 

@@ -182,3 +182,19 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 13)**: Confirm GitHub Actions CI green on the pushed commit; then either extend `verification/check_governance_drift.py` to also assert `scripts/sync_distro_recipes.py --check` + npm/PyPI/docs version parity locally (preventing future release-bump drift) or add targeted CLI/IO regression tests for `--top-out` include rewriting and gro-less `resume`.
 
+### Round 13 — Cross-Ecosystem Version Parity Gate & Governance Drift Regression Suite (2026-12-31)
+- **Diagnosis**: Verified Round 12 commit `d6ce7c1` turned GitHub Actions CI Run `53096596498` (`5m53s`, all 5 active jobs) and Deploy GitHub Pages Run `53096596527` (`21s`) 100% green on `main`. To permanently prevent the `v2.0.1` version-manifest drift pattern from recurring before push, local `verification/check_governance_drift.py` needed an automated cross-ecosystem version & distro recipe parity check backed by unit tests.
+- **Decision & Execution Mode**: Priority 2 + Priority 4 governance & verification hardening executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `verification/check_governance_drift.py`: added Check #8 (`check_version_manifest_parity`) validating `Cargo.toml` version alignment across `crates/*/Cargo.toml`, `packaging/pypi/pyproject.toml`, `packaging/pypi/src/dynamol/__init__.py`, `packaging/pypi/src/dynamol/cli.py`, `npm/package.json`, `npm/index.js`, `CITATION.cff`, `docs/index.html`, `packaging/conda-forge/recipe.yaml`, and `packaging/homebrew/dynamol.rb` (including `/releases/download/v<ver>/` URL alignment).
+  - `verification/tests/test_governance_drift.py` (added): 3 unit tests covering live-repo pass, synthetic npm/PyPI/Homebrew version+URL drift detection, and stale internal crate dependency detection.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 13 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `1.88s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`105 passed; 0 failed; 0 ignored`**, `11.7s`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**, `0.499s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 14)**: Add Rust CLI/IO integration regression tests in `crates/dynamol-cli/tests/` for `--top-out` relative `#include` rewriting and gro-less `dynamol resume --checkpoint-in` (Priority 2), protecting the `v2.0.1` user-facing fixes with automated end-to-end coverage.
+
+
