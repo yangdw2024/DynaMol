@@ -37,7 +37,7 @@ from dynamol.workflows import (
     telemetry_to_dataframe,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 __all__ = [
     "AseCalculatorAdapter",
     "DynaMolEngine",

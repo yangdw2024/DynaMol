@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.0.1';
 const REPO = 'yangdw2024/DynaMol';
 
 const __filename = fileURLToPath(import.meta.url);

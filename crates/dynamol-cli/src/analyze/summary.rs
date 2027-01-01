@@ -31,6 +31,8 @@ pub(crate) struct AnalyzeSummary {
     pub(crate) component_dist_json: serde_json::Map<String, serde_json::Value>,
 }
 
+pub(crate) type MsdTrackEntry = (String, [f64; 3], [f64; 3], Vec<[f64; 3]>);
+
 pub(crate) struct SummaryInputs<'a> {
     pub(crate) last_lz: f64,
     pub(crate) z_bins: usize,
@@ -54,7 +56,7 @@ pub(crate) struct SummaryInputs<'a> {
     pub(crate) fvr_spacing: f64,
     pub(crate) fvr_probe_nm: f64,
     pub(crate) msd_times: &'a [f64],
-    pub(crate) msd_tracks: &'a BTreeMap<u64, (String, [f64; 3], [f64; 3], Vec<[f64; 3]>)>,
+    pub(crate) msd_tracks: &'a BTreeMap<u64, MsdTrackEntry>,
     pub(crate) z_by_tmpl: &'a BTreeMap<String, Vec<f64>>,
     pub(crate) inter_contacts: &'a BTreeMap<String, u64>,
     pub(crate) orient_acc: &'a BTreeMap<String, (u64, u64, u64, f64, u64)>,

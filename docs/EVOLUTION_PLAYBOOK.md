@@ -163,3 +163,22 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Model / cost**: Direct orchestrator execution via Local Agent Bridge (0 external CLI quota consumed).
 - **Modified files**: `crates/dynamol-cli/src/run/cuda.rs`, `crates/dynamol-io/src/lib.rs`, `crates/dynamol-cli/src/run/mod.rs`, `docs/demo.html`, `Cargo.toml`, `crates/*/Cargo.toml`, `Cargo.lock`, `npm/package.json`, `packaging/pypi/pyproject.toml`, `CITATION.cff`, `CHANGELOG.md`.
 - **Gates**: Verified pre-bump gates (`cargo check --workspace --exclude dynamol-cuda --locked` 0 warnings, `cargo test --release --workspace --exclude dynamol-cuda --locked` 0 failed, `verification/tests` 3/3 OK, `check_governance_drift.py` PASS, `repo_redlines_audit.py . --strict` `ERRORS=0 | WARNS=0`). Post-bump `cargo check` / `cargo test` executed before tagging `v2.0.1`.
+
+### Round 12 — Post-v2.0.1 CI Repair: `clippy::type_complexity` & Distro/Manifest Version Sync (2026-12-31)
+- **Diagnosis**: GitHub Actions CI run `53012667272` on `main` (`f168dac`) failed across all 5 active jobs for two deterministic reasons: (1) `clippy::type_complexity` (`-D warnings`) on `SummaryInputs::msd_tracks` in `crates/dynamol-cli/src/analyze/summary.rs:57` broke all 4 Rust/Clippy matrix & CUDA compile jobs; (2) `scripts/sync_distro_recipes.py --check` failed in `Scientific L1, Packaging & Governance Gate` because `packaging/conda-forge/recipe.yaml`, `packaging/homebrew/dynamol.rb`, `npm/index.js`, `packaging/pypi/src/dynamol/__init__.py`, `packaging/pypi/src/dynamol/cli.py`, and `docs/index.html` were still at `2.0.0` after the `v2.0.1` bump. (Note: Release run `53012676191` succeeded on Linux/Windows CPU+CUDA and failed only on `macos-15` due to a transient `static.rust-lang.org` DNS lookup error.)
+- **Decision & Execution Mode**: Priority 1 CI repair executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/analyze/summary.rs`: factored `pub(crate) type MsdTrackEntry = (String, [f64; 3], [f64; 3], Vec<[f64; 3]>);` and updated `SummaryInputs::msd_tracks`.
+  - `packaging/conda-forge/recipe.yaml`, `packaging/homebrew/dynamol.rb`: synced to `2.0.1` and `/releases/download/v2.0.1/` via `scripts/sync_distro_recipes.py --sync`.
+  - `npm/index.js`, `packaging/pypi/src/dynamol/__init__.py`, `packaging/pypi/src/dynamol/cli.py`, `docs/index.html`: aligned version constants and landing page metadata to `2.0.1`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 12 entry.
+- **Gates**:
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `1.64s`).
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `3.92s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`105 passed; 0 failed; 0 ignored`**).
+  - `python -X utf8 -B scripts/sync_distro_recipes.py --check` + 8-manifest version sync check: PASS (all synced at `2.0.1`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`3 passed; 0 failed`**, `0.353s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 13)**: Confirm GitHub Actions CI green on the pushed commit; then either extend `verification/check_governance_drift.py` to also assert `scripts/sync_distro_recipes.py --check` + npm/PyPI/docs version parity locally (preventing future release-bump drift) or add targeted CLI/IO regression tests for `--top-out` include rewriting and gro-less `resume`.
+
