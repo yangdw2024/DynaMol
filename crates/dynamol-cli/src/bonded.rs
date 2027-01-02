@@ -189,7 +189,8 @@ impl<'a> BondedPlan<'a> {
                         })?;
                     if let Some(map) = components.as_deref_mut() {
                         accumulate(
-                            map.get_mut(label).expect("known bonded component"),
+                            map.entry(label)
+                                .or_insert_with(|| SinglePoint::zeros(positions.len())),
                             &local,
                             indices.clone(),
                         );

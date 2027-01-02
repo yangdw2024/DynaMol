@@ -451,6 +451,21 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: When splitting a Rust module that hosts `#[cfg(test)] mod tests` referencing internal helpers (`sha256_file_hex`, `validate_bundle_rel_path`), run `cargo clippy --all-targets` immediately after `cargo check` so test-only visibility gaps surface before the release test run; on Windows, keep `local_edit_file` anchors single-line to avoid CRLF/LF mismatch.
 - **Next Milestone Candidate (Round 28)**: Deepen Priority 2 boundary/E2E tests for `point`/`bonded-point`/`nve` diagnostic CLI commands, or execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`).
 
+### Round 28 — 2027-01-02 (Priority 2: Fix `bonded-point` Urey-Bradley Panic & Add `point`/`bonded-point`/`nve` E2E Tests)
+- **Baseline & CI Diagnosis**: `git status -sb` clean on `main` (`699265a`), `0/2` active heavy background tasks, GitHub Actions CI (`53293159389`, `6m23s`) and GitHub Pages (`53293159390`, `23s`) both green (zero P1 failures). Auditing the remaining untested diagnostic CLI commands (`point`, `bonded-point`, `nve`) revealed a real runtime panic bug in `crates/dynamol-cli/src/bonded.rs`: `potential()` maps CHARMM Urey-Bradley angles (`angles` funct 5) to label `"U-B"`, while `empty_components()` only pre-populated `["Bond", "Angle", "Proper-Dih.", "Per.-Imp.-Dih."]`, causing `map.get_mut(label).expect("known bonded component")` to panic on any topology with Urey-Bradley angles.
+- **Changes**:
+  - `crates/dynamol-cli/src/bonded.rs`: Replaced `map.get_mut(label).expect("known bonded component")` with `map.entry(label).or_insert_with(|| SinglePoint::zeros(positions.len()))` so Urey-Bradley `"U-B"` terms accumulate cleanly without panicking and without changing the default 4-key schema for non-UB topologies.
+  - `crates/dynamol-cli/tests/diagnostic_cli.rs`: Added 3 end-to-end integration tests covering `dynamol point` (CPU vs oracle `<1e-12` agreement + fail-closed invalid backend/args/LJ file), `dynamol bonded-point` (Bond + Angle + Urey-Bradley funct 5 + Proper/Improper dihedrals, component energy sum == total, net force == 0, + fail-closed flags), and `dynamol nve` (CPU energy/momentum conservation, `thermo.tsv`/`frames.tsv`/`complete.txt`, + 7 fail-closed cases verifying no partial output directory creation).
+- **Full Gate Verification**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`3.16s`, 0 warnings).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`2.43s`, 0 warnings).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`139 passed; 0 failed; 0 ignored`, +3 new E2E tests).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`6 passed; 0 failed`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS`.
+  - `repo_redlines_audit.py . --strict`: `ERRORS=0 | WARNS=0`.
+- **Pattern Learned**: Pre-populated `BTreeMap<&'static str, _>` accumulators paired with `.expect(...)` silently drift whenever a new force-field term label (like `"U-B"`) is added to the term dispatcher; using `.entry(label).or_insert_with(...)` preserves backward-compatible output keys while preventing runtime panics on optional interaction classes.
+- **Next Milestone Candidate (Round 29)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
+
 
 
 
