@@ -18,14 +18,14 @@ name = "dynamol"
 path = "src/main.rs"
 
 [dependencies]
-dynamol-io = { version = "2.0.1", path = "../dynamol-io" }
-dynamol-sampling = { version = "2.0.1", path = "../dynamol-sampling" }
-dynamol-transport = { version = "2.0.1", path = "../dynamol-transport" }
+dynamol-io = { version = "2.0.2", path = "../dynamol-io" }
+dynamol-sampling = { version = "2.0.2", path = "../dynamol-sampling" }
+dynamol-transport = { version = "2.0.2", path = "../dynamol-transport" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-dynamol-core = { version = "2.0.1", path = "../dynamol-core" }
-dynamol-cpu = { version = "2.0.1", path = "../dynamol-cpu" }
-dynamol-oracle = { version = "2.0.1", path = "../dynamol-oracle" }
-dynamol-cuda = { version = "2.0.1", path = "../dynamol-cuda", optional = true }
+dynamol-core = { version = "2.0.2", path = "../dynamol-core" }
+dynamol-cpu = { version = "2.0.2", path = "../dynamol-cpu" }
+dynamol-oracle = { version = "2.0.2", path = "../dynamol-oracle" }
+dynamol-cuda = { version = "2.0.2", path = "../dynamol-cuda", optional = true }
 rayon = "1"

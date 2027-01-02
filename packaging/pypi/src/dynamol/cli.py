@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 REPO = "yangdw2024/DynaMol"
 
 

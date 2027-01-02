@@ -2,7 +2,23 @@
 
 All notable changes to **DynaMol** are documented in this file.
 
-## [2.0.1] - 2026-12-31
+## [2.0.2] - 2027-01-02
+
+Consolidated patch release shipping all `v2.0.1` fixes (whose GitHub Release was skipped due to a transient `macos-15-intel` DNS failure in `Set up Rust`) plus 17 follow-up reliability, CPU annealing parity, fail-closed CLI hardening, modularization, and E2E regression-testing commits.
+
+### Added
+- **Linear `--temp-end` Annealing Parity on CPU (`dynamol-cpu`, `dynamol-cli`)**: Added full linear temperature annealing support and fail-closed validation on the CPU integrator (`91c5f67`).
+- **Comprehensive End-to-End CLI Regression Coverage**: Added E2E suites covering all 4 `remd` modes (`T-REMD`, `HREX`, `REST2`, `REUS -> WHAM`), `doctor`/`init`/`demo`, `analyze`/`transport`, `mbar`/`wham`, `export`, `convert`/`rerun`, `bonded-point` diagnostics, evaporation-stage chaining & partial resume, nested `#include` staging, and `load_from_checkpoint_with_options`.
+
+### Fixed
+- **`bonded-point` Urey–Bradley Panic (`crates/dynamol-cli`)**: Prevented panic on topologies containing Urey–Bradley terms (`90d0ff5`).
+- **Workflow Staging, `--resume` & Export Robustness**: Reload thermo sidecars on `--resume`, recursively stage nested `#include`s and rewrite `--final-top-out` includes, support `.gro`-only metadata and reject zero stride in `export`, auto-create nested output directories in `convert`/`rerun`, and harden fail-closed parameter guards across `doctor`/`init`/`demo`/`remd`/`analyze`/`transport`/`mbar`/`wham`.
+
+### Changed & Governance
+- **Modularized `ecosystem.rs`**: Split `crates/dynamol-cli/src/ecosystem.rs` into `bundle`, `telemetry`, and `outputs` submodules (`699265a`).
+- **Cross-Ecosystem Version Parity**: Enforced version parity checks across governance drift checks and unit suites (`28154be`), and resolved clippy `type_complexity` warnings (`d6ce7c1`).
+
+## [2.0.1] - 2026-12-31 (superseded by 2.0.2; macOS runner DNS failure during release)
 
 Patch release resolving three CLI and documentation ergonomics defects and concluding the v2.0.x self-evolving governance cycle.
 
