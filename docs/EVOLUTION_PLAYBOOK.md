@@ -395,6 +395,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=465 | ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 25)**: Add CLI integration regression tests & boundary hardening for `dynamol doctor` / `dynamol init` / `dynamol demo` onboarding flows and `dynamol remd` `reus`/`rest2` CPU paths (Priority 2), or split oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) / `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`) into focused submodules without behavior change (Priority 3).
 
+### Round 25 — `dynamol doctor` / `init` / `demo` Fail-Closed Hardening & Onboarding E2E CLI Suite (2027-01-02)
+- **Diagnosis**: Verified Round 24 commit `e969611` passed GitHub Actions CI Run `53278006207` (`7m6s`) and Deploy GitHub Pages Run `53278006183` (`24s`) on `main`, with a clean working tree (`0` active tasks in `dynamol`). Auditing `crates/dynamol-cli/src/onboarding.rs` revealed zero CLI integration tests for `doctor` / `init` / `demo` and three real fail-closed bugs: (1) `run_doctor` silently ignored unknown flags (`args.iter().any(|a| a == "--json")`); (2) `run_init` created `out_dir` on disk before validating `--kit` or locating the bundled `opv_pm6_y6_fullatom` kit, leaving stray empty directories on failure; (3) `run_demo` created `out_dir/inputs` & `out_dir/csv` and wrote starter files before validating `--device`, leaving partial output artifacts when an invalid `--device` was supplied.
+- **Decision & Execution Mode**: Priority 2 onboarding fail-closed hardening + end-to-end `doctor`/`init`/`demo` CLI regression suite executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/onboarding.rs`: rejected unknown flags in `run_doctor`; moved `--kit` validation and `opv_pm6_y6_fullatom` kit lookup ahead of directory creation in `run_init`; validated `--device` (`auto|cpu|cuda`) ahead of directory/file creation in `run_demo`.
+  - `crates/dynamol-cli/tests/onboarding_cli.rs` (added): 3 end-to-end CLI integration tests:
+    - `doctor_json_self_test_passes_and_rejects_unknown_flags`: runs `dynamol doctor --json` (`DYNAMOL_VARIANT=cpu`), asserts `status == "PASS"`, dual-oracle `max_df <= 1e-12`, SPME MD + checkpoint + analyze CSV checks pass, and unknown flags fail closed.
+    - `init_quickstart_creates_valid_workspace_enforces_nonempty_guard_and_fails_cleanly`: verifies invalid `--kit` fails closed without creating the target directory, valid `init` generates all 5 starter files that pass `dynamol inspect`, and non-empty directory re-init requires `--force`.
+    - `demo_cpu_runs_end_to_end_and_rejects_invalid_device_without_side_effects`: verifies invalid `--device` fails closed without creating `--out-dir`, and CPU `dynamol demo` emits `demo_traj.xtc`, `final_300k.gro`, `restart.cpt`, `xvg/`, and `csv/rho_z.csv`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 25 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `4.70s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `3.28s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`134 passed; 0 failed; 0 ignored`**, `39.32s` incl. check+clippy+release build).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=466 | ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 26)**: Add CLI integration regression tests for `dynamol remd` `reus`/`rest2` CPU paths and `dynamol benchmark` / `dynamol single-point` boundary guards (Priority 2), or split oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules without behavior change (Priority 3).
+
 
 
 

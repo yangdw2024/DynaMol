@@ -252,7 +252,13 @@ and executes a 3-stage self-contained physics & trajectory smoke test (zero file
         );
         return Ok(());
     }
-    let want_json = args.iter().any(|a| a == "--json");
+    let mut want_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => want_json = true,
+            other => return Err(format!("unknown flag for `dynamol doctor`: {other}")),
+        }
+    }
 
     let exe_path = env::current_exe()
         .map(|p| p.display().to_string())
@@ -530,6 +536,27 @@ KITS:
         }
     });
 
+    match kit.as_str() {
+        "quickstart" | "basic" => {}
+        "opv-fullatom" | "opv" => {
+            let Some(ex_dir) = find_bundled_examples_dir() else {
+                return Err(
+                    "Bundled `examples/opv_pm6_y6_fullatom` was not found next to the binary. Run `dynamol --download-only` via pip/npx or use `--kit quickstart`."
+                        .into(),
+                );
+            };
+            let src_kit = ex_dir.join("opv_pm6_y6_fullatom");
+            if !src_kit.join("wet_film.gro").is_file() {
+                return Err(format!("missing kit files in {}", src_kit.display()));
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown --kit '{other}' (expected `quickstart` or `opv-fullatom`)"
+            ));
+        }
+    }
+
     if out_dir.exists() && !force {
         let non_empty = fs::read_dir(&out_dir)
             .ok()
@@ -631,6 +658,12 @@ streaming trajectory analysis, and prints a human-readable summary of every outp
             }
             other => return Err(format!("unknown flag for `dynamol demo`: {other}")),
         }
+    }
+
+    if !matches!(device.as_str(), "auto" | "cpu" | "cuda") {
+        return Err(format!(
+            "unknown --device '{device}' (expected auto|cpu|cuda)"
+        ));
     }
 
     let resolved = if device == "auto" {
