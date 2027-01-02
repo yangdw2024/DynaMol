@@ -288,6 +288,12 @@ fn remd_cli_rejects_invalid_parameters_fail_closed() {
         (&["--mode", "tremd", "--temps", "300"], "at least 2"),
         (&["--mode", "tremd", "--temps", "-10,300"], "--temps"),
         (&["--mode", "hrex", "--lambdas", "0.0,1.5", "--alchemical-resname", "SOL"], "--lambdas"),
+        (&["--mode", "rest2", "--temps", "300,450"], "--solute-group"),
+        (&["--mode", "rest2", "--temps", "300,450", "--solute-group", "NO_SUCH"], "matched 0 atoms"),
+        (&["--mode", "reus", "--umbrella-group", "SOL"], "--umbrella-centers"),
+        (&["--mode", "reus", "--umbrella-centers", "0.45,0.55", "--umbrella-k", "-10"], "--umbrella-k"),
+        (&["--mode", "reus", "--umbrella-centers", "0.45,0.55", "--umbrella-group", "NO_SUCH"], "matched 0 atoms"),
+        (&["--mode", "reus", "--umbrella-centers", "0.45,0.55", "--umbrella-ref", "NO_SUCH"], "matched 0 atoms"),
         (&["--mode", "bogus", "--temps", "300,320"], "unknown --mode"),
     ];
 
@@ -315,4 +321,141 @@ fn remd_cli_rejects_invalid_parameters_fail_closed() {
             "expected stderr to mention '{needle}' for {extra:?}, got: {stderr}"
         );
     }
+}
+
+#[test]
+fn remd_rest2_cpu_scales_solute_and_emits_summary() {
+    let scratch = ScratchDir::new("rest2");
+    let (gro_path, top_path) = write_minimal_lj_inputs(scratch.path());
+    let json_out = scratch.path().join("nested/rest2/summary.json");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args([
+            "remd",
+            "--mode",
+            "rest2",
+            "--gro",
+            gro_path.to_str().unwrap(),
+            "--top",
+            top_path.to_str().unwrap(),
+            "--temps",
+            "300,450,600",
+            "--solute-group",
+            "SOL",
+            "--steps",
+            "8",
+            "--exchange-every",
+            "2",
+            "--dt",
+            "0.001",
+            "--cutoff",
+            "0.9",
+            "--no-spme",
+            "--device",
+            "cpu",
+            "--seed",
+            "77",
+            "--json-out",
+            json_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run dynamol remd rest2");
+    assert!(
+        out.status.success(),
+        "dynamol remd rest2 failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(json_out.is_file());
+    let summary: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).expect("parse rest2 json");
+    assert_eq!(summary["mode"], "rest2");
+    assert_eq!(summary["device"], "cpu");
+    assert_eq!(summary["n_replicas"], 3);
+    assert_eq!(summary["completed_rounds"], 4);
+    assert_eq!(summary["total_steps_per_replica"], 8);
+}
+
+#[test]
+fn remd_reus_cpu_exports_windows_json_consumable_by_wham() {
+    let scratch = ScratchDir::new("reus_wham");
+    let (gro_path, top_path) = write_minimal_lj_inputs(scratch.path());
+    let reus_dir = scratch.path().join("nested/reus");
+    let json_out = reus_dir.join("summary.json");
+
+    let reus_out = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args([
+            "remd",
+            "--mode",
+            "reus",
+            "--gro",
+            gro_path.to_str().unwrap(),
+            "--top",
+            top_path.to_str().unwrap(),
+            "--umbrella-centers",
+            "0.45,0.50,0.55",
+            "--umbrella-k",
+            "500",
+            "--umbrella-group",
+            "SOL",
+            "--steps",
+            "20",
+            "--exchange-every",
+            "2",
+            "--dt",
+            "0.001",
+            "--cutoff",
+            "0.9",
+            "--no-spme",
+            "--device",
+            "cpu",
+            "--seed",
+            "123",
+            "--out-dir",
+            reus_dir.to_str().unwrap(),
+            "--json-out",
+            json_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run dynamol remd reus");
+    assert!(
+        reus_out.status.success(),
+        "dynamol remd reus failed: {}",
+        String::from_utf8_lossy(&reus_out.stderr)
+    );
+
+    let windows_json = reus_dir.join("windows.json");
+    assert!(windows_json.is_file(), "REUS must emit windows.json");
+    for s in 0..3 {
+        assert!(
+            reus_dir.join(format!("pmf_win_{s:02}.csv")).is_file(),
+            "missing pmf_win_{s:02}.csv"
+        );
+    }
+
+    // Pipe REUS windows.json directly into `dynamol wham`
+    let pmf_csv = scratch.path().join("nested/wham/pmf.csv");
+    let wham_out = Command::new(env!("CARGO_BIN_EXE_dynamol"))
+        .args([
+            "wham",
+            "--inputs",
+            windows_json.to_str().unwrap(),
+            "--bins",
+            "6",
+            "--boot",
+            "0",
+            "--out",
+            pmf_csv.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run dynamol wham on reus windows.json");
+    assert!(
+        wham_out.status.success(),
+        "dynamol wham on reus windows.json failed: {}",
+        String::from_utf8_lossy(&wham_out.stderr)
+    );
+    let wham_val: serde_json::Value =
+        serde_json::from_slice(&wham_out.stdout).expect("parse wham json");
+    assert_eq!(wham_val["converged"], true);
+    assert_eq!(wham_val["num_windows"], 3);
+    assert!(pmf_csv.is_file(), "WHAM must emit pmf.csv");
 }

@@ -414,6 +414,24 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=466 | ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 26)**: Add CLI integration regression tests for `dynamol remd` `reus`/`rest2` CPU paths and `dynamol benchmark` / `dynamol single-point` boundary guards (Priority 2), or split oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules without behavior change (Priority 3).
 
+### Round 26 — Complete 4-Mode `dynamol remd` CLI Coverage (`REST2` + `REUS` → `WHAM` E2E Pipeline) (2027-01-02)
+- **Diagnosis**: Verified Round 25 commit `36abbbf` passed GitHub Actions CI Run `53283804374` (`5m47s`) and Deploy GitHub Pages Run `53283804309` (`20s`) on `main`, with a clean working tree and `0/2` active heavy tasks globally. While Round 24 covered `tremd` and `hrex` -> `mbar`, the remaining two `dynamol remd` modes (`rest2` solute tempering and `reus` replica-exchange umbrella sampling -> `windows.json` -> `dynamol wham`) lacked end-to-end CLI integration tests and mode-specific fail-closed assertions.
+- **Decision & Execution Mode**: Priority 2 end-to-end `REST2` & `REUS -> WHAM` CLI regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/tests/remd_cli.rs`: expanded from 3 to 5 E2E integration tests (completing 4/4 REMD mode coverage):
+    - `remd_rest2_cpu_scales_solute_and_emits_summary`: runs CPU `rest2` (`--temps 300,450,600 --solute-group SOL`, 8 steps, `--exchange-every 2`) and verifies nested `summary.json` (`mode == "rest2"`, `n_replicas == 3`, `completed_rounds == 4`, `total_steps_per_replica == 8`).
+    - `remd_reus_cpu_exports_windows_json_consumable_by_wham`: runs CPU `reus` (`--umbrella-centers 0.45,0.50,0.55 --umbrella-k 500 --umbrella-group SOL`) emitting `pmf_win_00..02.csv` + `windows.json`, pipes `windows.json` directly into `dynamol wham --bins 6 --boot 0 --out nested/wham/pmf.csv`, and verifies `converged == true`, `num_windows == 3`, and `pmf.csv` emission.
+    - `remd_cli_rejects_invalid_parameters_fail_closed`: expanded from 13 to 19 fail-closed cases by adding `rest2` missing/unmatched `--solute-group` and `reus` missing `--umbrella-centers`, negative `--umbrella-k`, and unmatched `--umbrella-group`/`--umbrella-ref`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 26 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `1.43s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `1.70s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`136 passed; 0 failed; 0 ignored`**, `30.99s` incl. check+clippy+release build).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=467 | ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 27)**: Shift to Priority 3 side-effect-free modularization of oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (`bundle`, `telemetry`, `xvg`, `molnova_scene`), or add `point`/`bonded-point`/`nve` diagnostic CLI boundary tests (Priority 2).
+
 
 
 
