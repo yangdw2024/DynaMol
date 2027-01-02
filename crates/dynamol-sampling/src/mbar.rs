@@ -583,6 +583,17 @@ pub fn solve_free_energy(ds: &MultiStateDataset, cfg: &MbarConfig) -> Result<Mba
     if !(cfg.temperature_k.is_finite() && cfg.temperature_k > 0.0) {
         return Err("temperature_k must be finite and > 0".into());
     }
+    if !(cfg.tol.is_finite() && cfg.tol > 0.0) {
+        return Err("tol must be finite and > 0".into());
+    }
+    if cfg.max_iter == 0 {
+        return Err("max_iter must be >= 1".into());
+    }
+    if !(cfg.overlap_warn_threshold.is_finite()
+        && (0.0..=1.0).contains(&cfg.overlap_warn_threshold))
+    {
+        return Err("overlap_warn_threshold must be finite and in [0.0, 1.0]".into());
+    }
     let beta = 1.0 / (KB * cfg.temperature_k);
     let inv_beta = KB * cfg.temperature_k;
 
@@ -868,6 +879,12 @@ pub fn load_unk_json(path: &Path, default_temp_k: f64, discard_frac: f64) -> Res
         .get("temperature_k")
         .and_then(|v| v.as_f64())
         .unwrap_or(default_temp_k);
+    if !(temp_k.is_finite() && temp_k > 0.0) {
+        return Err(format!("{}: temperature_k must be finite and > 0", path.display()));
+    }
+    if !(discard_frac.is_finite() && (0.0..1.0).contains(&discard_frac)) {
+        return Err("discard_frac must be finite and in [0.0, 1.0)".into());
+    }
     let beta = 1.0 / (KB * temp_k);
 
     let n_k: Vec<usize> = val
@@ -981,6 +998,12 @@ pub fn load_dhdl_csvs(
 ) -> Result<MultiStateDataset, String> {
     if paths.len() < 2 {
         return Err("at least 2 window CSV files are required".into());
+    }
+    if !(temperature_k.is_finite() && temperature_k > 0.0) {
+        return Err("temperature_k must be finite and > 0".into());
+    }
+    if !(discard_frac.is_finite() && (0.0..1.0).contains(&discard_frac)) {
+        return Err("discard_frac must be finite and in [0.0, 1.0)".into());
     }
     let beta = 1.0 / (KB * temperature_k);
     let mut states = Vec::with_capacity(paths.len());
@@ -1121,6 +1144,7 @@ OPTIONS:
 
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut cfg = MbarConfig::default();
+    let mut temp_explicit = false;
     let mut out_csv: Option<PathBuf> = None;
     let mut out_json: Option<PathBuf> = None;
 
@@ -1156,6 +1180,7 @@ OPTIONS:
             }
             "--temp" => {
                 cfg.temperature_k = next(i)?.parse().map_err(|_| "bad --temp")?;
+                temp_explicit = true;
                 i += 2;
             }
             "--tol" => {
@@ -1197,6 +1222,23 @@ OPTIONS:
     if inputs.is_empty() {
         return Err("dynamol mbar requires --inputs <paths> or --input <path>".into());
     }
+    if !(cfg.temperature_k.is_finite() && cfg.temperature_k > 0.0) {
+        return Err("dynamol mbar: --temp must be finite and > 0".into());
+    }
+    if !(cfg.tol.is_finite() && cfg.tol > 0.0) {
+        return Err("dynamol mbar: --tol must be finite and > 0".into());
+    }
+    if cfg.max_iter == 0 {
+        return Err("dynamol mbar: --max-iter must be >= 1".into());
+    }
+    if !(cfg.discard_frac.is_finite() && (0.0..1.0).contains(&cfg.discard_frac)) {
+        return Err("dynamol mbar: --discard-frac must be finite and in [0.0, 1.0)".into());
+    }
+    if !(cfg.overlap_warn_threshold.is_finite()
+        && (0.0..=1.0).contains(&cfg.overlap_warn_threshold))
+    {
+        return Err("dynamol mbar: --overlap-warn must be finite and in [0.0, 1.0]".into());
+    }
 
     let ds = if inputs.len() == 1
         && inputs[0]
@@ -1207,7 +1249,9 @@ OPTIONS:
     } else {
         load_dhdl_csvs(&inputs, cfg.temperature_k, cfg.discard_frac)?
     };
-    cfg.temperature_k = ds.temperature_k;
+    if !temp_explicit {
+        cfg.temperature_k = ds.temperature_k;
+    }
 
     if matches!(cfg.method, FreeEnergyMethod::Mbar | FreeEnergyMethod::Bar) && ds.u_nk.is_empty() {
         return Err(

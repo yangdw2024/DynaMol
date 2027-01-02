@@ -338,6 +338,26 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 22)**: Add CLI integration regression tests for `dynamol mbar` and `dynamol wham` entrypoints (including JSON/CSV output, nested output dir creation, and malformed/empty input fail-closed guards) (Priority 2), or split `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (Priority 3).
 
+### Round 22 — `dynamol mbar` / `dynamol wham` Fail-Closed Guards, Explicit `--temp` Override, Flush Safety & E2E Sampling CLI Suite (2027-01-01)
+- **Diagnosis**: Verified Round 21 commit `f4671bf` passed GitHub Actions CI Run `53258082942` (`5m55s`) and Deploy GitHub Pages Run `53258082915` (`23s`) on `main`, with a clean working tree and 1 active heavy task in another workspace (1 heavy slot free). Auditing `crates/dynamol-sampling/src/mbar.rs` and `crates/dynamol-sampling/src/wham.rs` revealed missing CLI integration tests and concrete boundary defects: (1) `mbar` silently clamped invalid `--discard-frac` (`< 0`, `>= 1`, `NaN`), accepted non-positive `--tol`, `--max-iter 0`, and out-of-range `--overlap-warn`, computed `1.0 / (KB * temp_k)` before validating `temperature_k > 0`, and let `u_nk.json`'s `temperature_k` overwrite an explicit CLI `--temp`; (2) `wham` silently clamped invalid `--discard`, accepted `--tol <= 0`, `--max-iter 0`, and negative `--k`, and dropped `BufWriter` without an explicit `flush()` error check on PMF CSV output.
+- **Decision & Execution Mode**: Priority 2 sampling boundary hardening + end-to-end `mbar`/`wham` CLI regression suite executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-sampling/src/mbar.rs`: added fail-closed validation for `tol > 0`, `max_iter >= 1`, `discard_frac in [0, 1)`, `overlap_warn_threshold in [0, 1]`, and `temperature_k > 0` before computing `beta`; tracked `temp_explicit` in `run()` so explicit CLI `--temp` overrides `u_nk.json`.
+  - `crates/dynamol-sampling/src/wham.rs`: added fail-closed validation for `tol_kj_mol > 0`, `max_iter >= 1`, `discard_frac in [0, 1)`, and `default_k >= 0`; added explicit `w.flush()` error handling when writing the PMF CSV.
+  - `crates/dynamol-cli/tests/mbar_wham_cli.rs` (added): 3 end-to-end CLI integration tests:
+    - `mbar_cli_unk_json_and_nested_outputs_recover_analytic_dg`: verifies `dynamol mbar` MBAR & BAR against analytic shifted/scaled harmonic oscillator free energies, nested `--out-csv`/`--out-json` emission, bootstrap uncertainty, and explicit `--temp 400.0` override.
+    - `mbar_cli_dhdl_csv_ti_and_fail_closed_validation`: verifies `dynamol mbar --method ti` on multi-window `dhdl_*.csv` files against exact trapezoidal integral (`20.0 kJ/mol`) plus fail-closed diagnostics for invalid `--discard-frac`, `--tol`, `--max-iter`, `--temp`, and `--overlap-warn`.
+    - `wham_cli_windows_json_and_fail_closed_validation`: verifies `dynamol wham` on 5-window harmonic umbrella `windows.json` with nested `--out` CSV + JSON output and PMF minimum accuracy, plus fail-closed diagnostics for invalid `--discard`, `--tol`, `--max-iter`, `--k`, and `--bins`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 22 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `6.34s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `6.43s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`126 passed; 0 failed; 0 ignored`**, `53.96s` incl. check+clippy+release build).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=463 | ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 23)**: Add CLI integration regression tests & boundary hardening for `dynamol transport` / `dynamol remd` entrypoints (Priority 2), or refactor oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) / `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) into focused submodules without behavior change (Priority 3).
+
 
 
 

@@ -255,6 +255,15 @@ pub fn solve_wham(windows: &[UmbrellaWindow], cfg: &WhamConfig) -> Result<WhamRe
     if cfg.bins < 2 {
         return Err("WHAM --bins must be >= 2".into());
     }
+    if !(cfg.tol_kj_mol.is_finite() && cfg.tol_kj_mol > 0.0) {
+        return Err("WHAM --tol must be finite and > 0".into());
+    }
+    if cfg.max_iter == 0 {
+        return Err("WHAM --max-iter must be >= 1".into());
+    }
+    if !(cfg.discard_frac.is_finite() && (0.0..1.0).contains(&cfg.discard_frac)) {
+        return Err("WHAM --discard must be finite and in [0.0, 1.0)".into());
+    }
     if let Some(p) = cfg.periodic
         && !(p.is_finite() && p > 0.0)
     {
@@ -791,6 +800,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if input_specs.is_empty() {
         return Err("missing --inputs <windows.json|pmf_*.csv>".into());
     }
+    if let Some(k) = default_k
+        && !(k.is_finite() && k >= 0.0)
+    {
+        return Err("WHAM --k must be finite and >= 0".into());
+    }
 
     let mut windows = Vec::new();
     for spec in &input_specs {
@@ -836,6 +850,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             writeln!(w, "{:.8},{},{},{:.10e},{}", b.center, pmf_str, err_str, b.prob, b.count)
                 .map_err(|e| format!("write error: {e}"))?;
         }
+        w.flush().map_err(|e| format!("write error: {e}"))?;
     }
 
     let bins_json: Vec<Value> = res
