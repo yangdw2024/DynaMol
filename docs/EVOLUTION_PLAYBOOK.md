@@ -504,6 +504,21 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: Both `mbar/` and `wham/` inside `dynamol-sampling` now share the identical 4-file architecture (`mod.rs`, `solver.rs`, `io.rs`, `cli.rs`), keeping every sampling solver file under 520 lines while preserving the `.github/workflows/ci.yml` rule that scientific solvers stay out of `crates/dynamol-cli/src/`.
 - **Next Milestone Candidate (Round 31)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
 
+### Round 31 (2027-01-02 — Priority 2: Deepen `verification/tests/` Scientific Oracle & E2E CLI Consistency Suite)
+- **Diagnosis**: `yangdw2024/DynaMol` CI on `4b601a8` was fully green (`CI` Run `53317265772`, `Deploy GitHub Pages` Run `53317265698`), leaving zero Priority 1 failures. However, `verification/tests/` (the default Python `unittest` regression suite discovered by Gate 4) contained only 6 governance/input-audit tests and did not execute any scientific oracle or compiled-CLI physics regression checks; meanwhile `verification/verify_m3_ewald_reference.py` used a script-local `from m3_ewald_oracle import solve` import that failed under package import (`verification.verify_m3_ewald_reference`).
+- **Changes**:
+  - Updated `verification/verify_m3_ewald_reference.py` to use a package-safe fallback import (`verification.m3_ewald_oracle` -> `m3_ewald_oracle`) so it works both standalone and as a Python module.
+  - Added pure-stdlib `verification/tests/test_scientific_consistency.py` (+6 tests, total `6 -> 12`), covering: (1) M3 direct cubic Ewald oracle vs frozen GROMACS 2026.3 double-precision reference (SHA-256 input/output integrity, potential `< 1e-6 kJ/mol`, force/virial `< 1e-5`, Newton's 3rd law & virial symmetry `< 1e-11`), (2) analytic vs central finite-difference force & isotropic virial-trace consistency (`< 1e-7`), (3) exact Coulomb 1-4 excluded/scaled pair energy algebra (`< 1e-11 kJ/mol`), (4) M3 Ewald input/boundary guards (non-neutrality, cutoff `>= L/2`, overlapping sites, invalid excluded/scaled pairs), (5) compiled `dynamol bonded-point` vs all frozen GROMACS 2026.3 double-precision bonded fixtures (`<= 1e-9`), and (6) end-to-end 8-repo OPV ecosystem contract verification (`verify_ecosystem_e2e_contracts.py`).
+- **Gate Results**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`0.65s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`0.56s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`139 passed; 0 failed; 0 ignored`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`12 passed; 0 failed` in `3.055s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`version=v2.0.2, paper_words=858/1750, citations=16/16, node=>=20`).
+  - `python -X utf8 -B .../repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=488 | ERRORS=0 | WARNS=0`).
+- **Pattern Learned**: Wrapping standalone verification scripts with package-safe imports and surfacing fast, stdlib-only scientific oracle + compiled-CLI contract checks inside `verification/tests/` doubles regression coverage in ~3s without adding third-party Python dependencies or GPU CI risk.
+- **Next Milestone Candidate (Round 32)**: Audit and harden `crates/dynamol-cli/src/ecosystem/bundle.rs` (e.g., verify `run-bundle` JSON `stages` reporting noticed in `verify_ecosystem_e2e_contracts.py`) or execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only CLI config/parsing & unit tests while leaving `#[cfg(feature = "cuda")]` execution untouched).
+
 
 
 

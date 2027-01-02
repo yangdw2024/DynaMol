@@ -4,7 +4,10 @@ import json
 import math
 from pathlib import Path
 
-from m3_ewald_oracle import solve
+try:
+    from verification.m3_ewald_oracle import solve
+except ImportError:
+    from m3_ewald_oracle import solve
 
 
 FIXTURE = Path(__file__).parent / "fixtures/m3-ewald/cubic-neutral"
