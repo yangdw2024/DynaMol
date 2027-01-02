@@ -485,6 +485,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: Always `git grep` for the target filename before splitting a module to confirm CI hygiene gates (e.g., `.github/workflows/ci.yml` checking that scientific solvers stay out of `crates/dynamol-cli/src/`); and split cold-start `cargo test --release` into its own MCP command after a crate version bump so compilation + test execution never collides with remote bridge timeouts.
 - **Next Milestone Candidate (Round 30)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/wham.rs` (`34 KB`, 1,048 lines) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
 
+### Round 30 — 2027-01-02 (Priority 3: Side-Effect-Free Modularization of `crates/dynamol-sampling/src/wham.rs`)
+- **Baseline & CI Diagnosis**: `git status -sb` clean on `main` (`ce6fe0e`), `1/2` active heavy background tasks (1 free slot), GitHub Actions `CI` (`53313527277`, `5m30s`) and `Deploy GitHub Pages` (`53313527274`, `22s`) both green (zero P1 failures). `crates/dynamol-sampling/src/wham.rs` had grown to 1,048 lines (`34,379 B`), mixing WHAM fixed-point numerical kernels/periodic wrapping, glob/CSV/JSON input parsers, CLI entry point/output writers, and public data structures in a single file.
+- **Changes**:
+  - Losslessly split `crates/dynamol-sampling/src/wham.rs` into four cohesive submodules under `crates/dynamol-sampling/src/wham/` (matching the `mbar/` layout established in Round 29) with zero public API, CLI, or numerical behavior changes:
+    - `mod.rs` (443 lines, `14,570 B`): public types (`UmbrellaWindow`, `WhamConfig`, `WhamBin`, `WhamResult`), `solve_wham`, `pub use cli::run`, and unit tests.
+    - `io.rs` (262 lines, `9,042 B`): `simple_glob_match`, `expand_input_spec`, `load_pmf_csv`, and `load_windows_json`.
+    - `cli.rs` (185 lines, `6,557 B`): `dynamol wham` CLI entry point and CSV/JSON output writers.
+    - `solver.rs` (176 lines, `4,886 B`): `min_image_delta`, `wrap_coord`, `log_sum_exp`, `SplitMix64`, `WhamCoreOutput`, and `solve_wham_core`.
+  - Deleted the legacy monolithic `crates/dynamol-sampling/src/wham.rs`.
+- **Full Gate Verification**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`5.64s`, 0 warnings).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`6.45s`, 0 warnings).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`139 passed; 0 failed; 0 ignored`, including `wham::tests`, `mbar_wham_cli`, and `remd_cli` REUS->WHAM).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`6 passed; 0 failed`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS`.
+  - `repo_redlines_audit.py . --strict`: `ERRORS=0 | WARNS=0`.
+- **Pattern Learned**: Both `mbar/` and `wham/` inside `dynamol-sampling` now share the identical 4-file architecture (`mod.rs`, `solver.rs`, `io.rs`, `cli.rs`), keeping every sampling solver file under 520 lines while preserving the `.github/workflows/ci.yml` rule that scientific solvers stay out of `crates/dynamol-cli/src/`.
+- **Next Milestone Candidate (Round 31)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
+
 
 
 
