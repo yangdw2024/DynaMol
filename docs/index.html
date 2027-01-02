@@ -13,11 +13,11 @@
   <meta property="og:title" content="DynaMol v2.0.2 · Clean-Room Rust + CUDA MD &amp; OPV Transport" />
   <meta property="og:description" content="1.79 MB pure-Rust CPU binary or self-contained CUDA 12 bundle. Verified against GROMACS 2026.3 and ORCA 6.1.1. Ready in 30 seconds via pip, npx, or portable download." />
   <meta property="og:url" content="https://yangdw2024.github.io/DynaMol/" />
-  <meta property="og:image" content="https://yangdw2024.github.io/DynaMol/images/v2_0_0_binary_vs_ternary_opv.png" />
+  <meta property="og:image" content="https://yangdw2024.github.io/DynaMol/assets/og-image.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="DynaMol v2.0.2 · Rust + CUDA Molecular Dynamics" />
   <meta name="twitter:description" content="GROMACS-compatible, dual-oracle verified, live solvent evaporation, REMD/MBAR, ONNX PME-ML/MM &amp; KPM-TLT." />
-  <meta name="twitter:image" content="https://yangdw2024.github.io/DynaMol/images/v2_0_0_binary_vs_ternary_opv.png" />
+  <meta name="twitter:image" content="https://yangdw2024.github.io/DynaMol/assets/og-image.png" />
 
   <style>
     :root {
@@ -222,6 +222,24 @@
     .status-pill.ext { border-color: rgba(56, 189, 248, 0.35); color: var(--cyan); background: rgba(56, 189, 248, 0.10); }
     .status-pill.pre { border-color: rgba(251, 191, 36, 0.35); color: var(--amber); background: rgba(251, 191, 36, 0.10); }
 
+    /* Live OOTB Demo Cards */
+    .demo-frame {
+      max-width: 960px; margin: 0 auto 22px; border-radius: 16px; overflow: hidden;
+      border: 1px solid var(--border); box-shadow: var(--shadow); background: #050912;
+      cursor: zoom-in;
+    }
+    .demo-frame img { width: 100%; height: auto; display: block; }
+    .ootb-card {
+      display: flex; flex-direction: column;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; transition: border-color .18s, transform .16s;
+    }
+    .ootb-card:hover { border-color: var(--border-hi); transform: translateY(-2px); }
+    .ootb-card img { width: 100%; height: 260px; object-fit: cover; object-position: top; display: block; background: #070b14; }
+    .ootb-meta { padding: 14px 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+    .ootb-meta strong { font-size: 14.5px; color: var(--text); display: flex; justify-content: space-between; align-items: center; }
+    .ootb-meta span { font-size: 12.8px; color: var(--text-muted); }
+
     /* Figure Gallery */
     .fig-card {
       background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
@@ -375,6 +393,38 @@
         <!-- Adaptive Architecture Diagram -->
         <div class="svg-frame">
           <img id="hero-arch-img" src="./assets/hero-dark.svg" alt="DynaMol v2.0.2 Architecture Diagram" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Out-of-the-Box Showcase -->
+    <section id="live-demo">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="kicker" data-i18n="demo_k">OUT-OF-THE-BOX EXPERIENCE</span>
+          <h2 class="sec-title" data-i18n="demo_h2">Empty Folder to First MD &amp; 9 CSVs in Seconds</h2>
+          <p class="sec-sub" data-i18n="demo_p">Real v2.0.2 terminal capture (`doctor` → `demo`), zero-install interactive OPV sandbox, and offline 12-chapter manual bundled in every Release.</p>
+        </div>
+
+        <div class="demo-frame" id="demo-gif-card" data-full="./media/demo.gif">
+          <img src="./media/demo.gif" alt="DynaMol v2.0.2 Real Live Demo: doctor, demo, OPV sandbox, manual, and 600 DPI figure" />
+        </div>
+
+        <div class="grid-2" style="max-width:960px;margin:0 auto;">
+          <a class="ootb-card" href="./demo.html">
+            <img src="./media/sandbox_demo.png" alt="DynaMol Live 2D OPV Evaporation Sandbox Screenshot" loading="lazy" />
+            <div class="ootb-meta">
+              <strong><span data-i18n="ootb1_t">Live 2D OPV Evaporation Sandbox</span><span style="color:var(--cyan);" data-i18n="open_lbl">Open ↗</span></strong>
+              <span data-i18n="ootb1_d">Visualize Lz, --evap-z, and 3dc Z-walls live with zero-error command &amp; Python SDK generation.</span>
+            </div>
+          </a>
+          <a class="ootb-card" href="./manual.html">
+            <img src="./media/manual_preview.png" alt="DynaMol Searchable 12-Chapter Offline User Manual Screenshot" loading="lazy" />
+            <div class="ootb-meta">
+              <strong><span data-i18n="ootb2_t">12-Chapter Searchable Manual (中文)</span><span style="color:var(--cyan);" data-i18n="open_lbl">Open ↗</span></strong>
+              <span data-i18n="ootb2_d">Bundled offline in every ZIP/tarball: molecule prep, CSV dictionary, REMD/MBAR, and Top 12 fixes.</span>
+            </div>
+          </a>
         </div>
       </div>
     </section>
@@ -549,6 +599,10 @@
     const I18N = {
       en: {
         nav_demo: "Live Sandbox ▶", nav_install: "Install", nav_bench: "Benchmarks", nav_caps: "Capabilities", nav_eco: "Ecosystem", nav_manual: "Manual", nav_hub: "28 Sites ↗",
+        demo_k: "OUT-OF-THE-BOX EXPERIENCE", demo_h2: "Empty Folder to First MD & 9 CSVs in Seconds", demo_p: "Real v2.0.2 terminal capture (doctor → demo), zero-install interactive OPV sandbox, and offline 12-chapter manual bundled in every Release.",
+        ootb1_t: "Live 2D OPV Evaporation Sandbox", ootb2_t: "12-Chapter Searchable Manual (中文)", open_lbl: "Open ↗",
+        ootb1_d: "Visualize Lz, --evap-z, and 3dc Z-walls live with zero-error CLI command & Python SDK generation.",
+        ootb2_d: "Bundled offline in every Release archive: molecule prep, CSV dictionary, REMD/MBAR, and Top 12 fixes.",
         cta_demo: "▶ Live OPV Sandbox & Builder", cta_manual: "Manual (中文)", cta_colab: "Colab Free T4 GPU", cta_repo: "GitHub ↗",
         kpi1: "Pure-Rust CPU Binary", kpi2: "Dual-Oracle f64 Force Diff", kpi3: "100k LJ · RTX 5060 Ti", kpi4: "TIP3P NPT vs GMX 2026.3",
         bench_k: "VERIFIED BENCHMARKS", bench_h2: "Three-Tier Parity & GPU Throughput", bench_p: "Every number comes from reproducible on-disk logs (NVIDIA RTX 5060 Ti sm_120, GROMACS 2026.3 gmx_d, ORCA 6.1.1).",
@@ -561,6 +615,10 @@
       },
       zh: {
         nav_demo: "在线交互沙盒 ▶", nav_install: "快速安装", nav_bench: "基准验证", nav_caps: "核心能力", nav_eco: "生态协同", nav_manual: "中文说明书", nav_hub: "28 站点总览 ↗",
+        demo_k: "开箱即用实拍体验", demo_h2: "空文件夹数秒跑通首个 MD 与 9 张 CSV", demo_p: "真实 v2.0.2 终端实录（doctor → demo）、免安装在线 OPV 挥发沙盒，以及随每个发行包离线附带的 12 章中文说明书。",
+        ootb1_t: "在线 2D OPV 挥发交互沙盒", ootb2_t: "12 章可检索中文说明书", open_lbl: "打开 ↗",
+        ootb1_d: "浏览器实时拖动 Lz 与 --evap-z 观察溶剂挥发与 Z-墙防呆校验，点选生成零报错 CLI 与 Python SDK。",
+        ootb2_d: "随每个发行压缩包离线附带：自有分子建模、CSV 绘图词典、REMD/MBAR 与新手 Top 12 排错。",
         cta_demo: "▶ 在线 OPV 挥发沙盒与命令生成器", cta_manual: "中文详细说明书", cta_colab: "Colab 免费 T4 体验", cta_repo: "GitHub 源码 ↗",
         kpi1: "纯 Rust CPU 单文件体积", kpi2: "双神谕 f64 最大力差", kpi3: "10 万原子 LJ · RTX 5060 Ti", kpi4: "TIP3P 密度对比 GMX 2026.3",
         bench_k: "可复现基准验证", bench_h2: "三层精度对齐与 GPU 吞吐", bench_p: "所有数值均来自可复现落盘日志（RTX 5060 Ti sm_120、双精度 GROMACS 2026.3 gmx_d 与 ORCA 6.1.1）。",
@@ -676,6 +734,13 @@
     wireCopy("copy-bib", "bib-text");
 
     const lb = document.getElementById("lightbox");
+    const demoCard = document.getElementById("demo-gif-card");
+    if (demoCard) {
+      demoCard.addEventListener("click", () => {
+        document.getElementById("lightbox-img").src = demoCard.dataset.full;
+        lb.classList.add("open");
+      });
+    }
     document.getElementById("lightbox-close").addEventListener("click", () => lb.classList.remove("open"));
     lb.addEventListener("click", (e) => { if (e.target === lb) lb.classList.remove("open"); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") lb.classList.remove("open"); });

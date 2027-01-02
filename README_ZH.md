@@ -37,6 +37,21 @@
 
 ---
 
+## 开箱即用实拍演示（真实 `v2.0.2` 终端与界面）
+
+无需 `.tpr` 预处理、无需安装 CUDA Toolkit、无需自备输入文件：Windows 双击解压包内的 `DynaMol_QuickStart.bat`，或在任意空文件夹执行 `dynamol doctor && dynamol demo` 即可跑通完整科学自检并导出 9 张 Origin 绘图 CSV。
+
+<p align="center">
+  <img src="./docs/media/demo.gif" width="900" alt="DynaMol v2.0.2 开箱即用实拍演示：空目录体检、demo 生成 9 张 CSV、交互挥发沙盒、离线中文手册与 600 DPI 图表" />
+</p>
+
+| 在线 2D OPV 挥发交互沙盒 | 12 章可检索中文说明书（随包离线附带） | 双主题中英双语官网门户 |
+| :---: | :---: | :---: |
+| [![在线 OPV 挥发交互沙盒](./docs/media/sandbox_demo.png)](https://yangdw2024.github.io/DynaMol/demo.html) | [![中文详细说明书](./docs/media/manual_preview.png)](https://yangdw2024.github.io/DynaMol/manual.html) | [![DynaMol 官网门户](./docs/media/portal_preview.png)](https://yangdw2024.github.io/DynaMol/) |
+| [免安装打开沙盒 →](https://yangdw2024.github.io/DynaMol/demo.html) · 直观校验 `--evap-z` 与 `3dc` | [打开中文说明书 →](https://yangdw2024.github.io/DynaMol/manual.html) · 已内置于每个发行包 | [访问官网 →](https://yangdw2024.github.io/DynaMol/) · 交互安装器与 600 DPI 图库 |
+
+---
+
 ## 30 秒极速安装
 
 ### Python (`pip`) · Node.js (`npx`) · Homebrew · 源码 (`cargo`)

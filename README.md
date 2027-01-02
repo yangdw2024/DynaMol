@@ -37,6 +37,21 @@
 
 ---
 
+## Out-of-the-Box in 10 Seconds (Real `v2.0.2` Capture)
+
+No `.tpr` compiler, no CUDA Toolkit install, no sample files required. Double-click `DynaMol_QuickStart.bat` (Windows) or run `dynamol doctor && dynamol demo` in any empty folder:
+
+<p align="center">
+  <img src="./docs/media/demo.gif" width="900" alt="DynaMol v2.0.2 Live Demo: empty-folder doctor, demo CSV export, interactive OPV sandbox, offline manual, and 600 DPI figure" />
+</p>
+
+| Live 2D OPV Evaporation Sandbox | 12-Chapter Searchable Manual (Offline) | Dark/Light Bilingual Portal |
+| :---: | :---: | :---: |
+| [![Interactive OPV Sandbox](./docs/media/sandbox_demo.png)](https://yangdw2024.github.io/DynaMol/demo.html) | [![Offline 12-Chapter User Manual](./docs/media/manual_preview.png)](https://yangdw2024.github.io/DynaMol/manual.html) | [![DynaMol Website Portal](./docs/media/portal_preview.png)](https://yangdw2024.github.io/DynaMol/) |
+| [Try in browser →](https://yangdw2024.github.io/DynaMol/demo.html) · visual `--evap-z` / `3dc` geometry guard & command builder | [Open manual →](https://yangdw2024.github.io/DynaMol/manual.html) · bundled in every Release ZIP/tarball | [Visit portal →](https://yangdw2024.github.io/DynaMol/) · interactive installer & 600 DPI gallery |
+
+---
+
 ## Install in 30 Seconds
 
 ### Python (`pip`) · Node.js (`npx`) · Homebrew · Source (`cargo`)
