@@ -39,7 +39,7 @@ Options:
   --max-frames <N>             Stop after evaluating N frames
   --thermo [<out.thermo.json>] Write .thermo.json compatible with `dynamol analyze --thermo`
   --print-forces               Include per-atom forces per frame in JSON output
-  --csv-dir <dir>              Write `rerun_energies.csv` (and `rerun_virials.csv`)";
+  --csv-dir <dir>              Write `rerun_energies.csv` (energies + virials per frame)";
 
 fn energy_json(e: &EnergyBreakdown) -> serde_json::Value {
     json!({
@@ -492,6 +492,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     if let Some(ref tp) = thermo_out {
+        if let Some(parent) = tp.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         let payload = serde_json::to_string_pretty(&json!({
             "source": "dynamol rerun",
             "trajectory_file": traj_path.display().to_string(),

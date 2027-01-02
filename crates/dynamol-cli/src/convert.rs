@@ -85,6 +85,11 @@ EXAMPLES:
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
     match out_ext.as_str() {
         "gro" => gro::write_gro(&out_path, &structure)?,
         "pdb" => pdb::write_pdb(&out_path, &structure)?,

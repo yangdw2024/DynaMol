@@ -299,6 +299,26 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: verified post-edit (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 20)**: Add CLI integration regression tests for `dynamol analyze` / `dynamol convert` / `dynamol rerun` edge cases (e.g., `make-ndx`, `analyze --thermo` sidecar, `rerun` frame/topology mismatch fail-closed) (Priority 2).
 
+### Round 20 — Nested Output Dir Hardening for `convert`/`rerun --thermo` & End-to-End `convert` / `make-ndx` / `rerun` -> `analyze --thermo` Regression Suite (2027-01-01)
+- **Diagnosis**: Verified Round 19 commit `91c5f67` passed GitHub Actions CI Run `53139047505` (`5m28s`) and Deploy GitHub Pages Run `53139047592` (`24s`) on `main`, with a clean working tree and 0 active heavy tasks. Auditing `crates/dynamol-cli/src/convert.rs` and `crates/dynamol-cli/src/rerun.rs` revealed two real UX/boundary gaps plus zero CLI integration coverage across `convert`, `make-ndx`, `rerun`, and `analyze --thermo`: (1) `dynamol convert` and `dynamol rerun --thermo <out.json>` failed when writing into a non-existent nested parent directory (unlike `make-ndx` and `rerun --csv-dir`, which auto-create parent directories); (2) `rerun` usage text still referenced a non-existent `rerun_virials.csv` even though virial columns are emitted inside `rerun_energies.csv`.
+- **Decision & Execution Mode**: Priority 2 boundary hardening + end-to-end CLI integration regression coverage executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/convert.rs`: auto-create missing parent directories before writing converted `.gro`/`.pdb`/`.xyz` files.
+  - `crates/dynamol-cli/src/rerun.rs`: auto-create missing parent directories before writing `--thermo <out.json>` sidecars, and clarify `USAGE` text for `rerun_energies.csv` (energies + virials per frame).
+  - `crates/dynamol-cli/tests/convert_rerun_analyze.rs` (added): 3 end-to-end CLI integration tests:
+    - `convert_and_make_ndx_roundtrip_into_nested_output_dirs_and_fail_closed`: verifies `.gro -> .pdb -> .gro` and `.gro -> .xyz` roundtrip into nested dirs, box diagonal preservation, custom `make-ndx --group Active=DON,SOL` counts, and fail-closed errors on unsupported `.mol2` output or zero-match custom groups.
+    - `rerun_thermo_sidecar_feeds_analyze_and_writes_csv_end_to_end`: runs CPU `dynamol run` -> `dynamol rerun --thermo --csv-dir --print-forces` -> `dynamol analyze --ndx --thermo --csv-dir`, verifying `rerun_energies.csv`, per-atom force output, finite `block_statistics.surface_tension_mn_m.mean`, exact mean potential parity (`< 1e-6 kJ/mol`) between `rerun` and `analyze --thermo`, and `block_statistics.csv` / `time_series.csv` emission.
+    - `rerun_rejects_topology_and_ref_gro_atom_count_mismatch_fail_closed`: verifies fail-closed diagnostics when trajectory frame atom count mismatches `--top`/`--gro` or `--ref-gro` mismatches `--gro`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 20 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.07s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `0.22s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`120 passed; 0 failed; 0 ignored`**, `14.90s` incl. check+clippy).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 21)**: Add CLI integration regression tests for `dynamol export` (`.dmtj` -> `.gro`/`.pdb`/`.xtc` roundtrip, `--stride`/`--max-frames`, and fail-closed on unsupported format/empty selection) and `dynamol mbar` / `dynamol wham` CLI entrypoints (Priority 2), or audit `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) for clean modularization opportunities (Priority 3).
+
 
 
 
