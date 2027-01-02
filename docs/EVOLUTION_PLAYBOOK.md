@@ -376,6 +376,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=464 | ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 24)**: Add CLI integration regression tests & boundary hardening for `dynamol remd` (`tremd`/`hrex`/`reus` CPU paths, `--exchange-every`, `--temps`/`--lambdas` fail-closed guards) and `dynamol doctor`/`init`/`demo` onboarding flows (Priority 2), or split `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (Priority 3).
 
+### Round 24 — `dynamol remd` Fail-Closed Parameter Guards & E2E T-REMD/HREX→MBAR CLI Suite (2027-01-02)
+- **Diagnosis**: Verified Round 23 commit `3b4cf33` passed GitHub Actions CI Run `53267482341` (`4m14s`) and Deploy GitHub Pages Run `53267482475` (`31s`) on `main`, with a clean working tree and `0/2` active heavy tasks. Auditing `crates/dynamol-cli/src/remd/mod.rs` and `crates/dynamol-cli/tests/` revealed zero CLI integration test coverage for `dynamol remd` and multiple silent-clamp/unvalidated numeric CLI flags (`--nstcouple 0` silently clamped via `.max(1)`, `--steps 0` silently ran `exchange_every` steps, and `--dt`, `--temp`, `--tau-t`, `--cutoff`, `--sc-alpha`, `--sc-sigma`, `--sc-power`, and `T-REMD` non-finite `--temps` lacked fail-closed validation).
+- **Decision & Execution Mode**: Priority 2 `remd` CLI boundary hardening + end-to-end T-REMD checkpoint-resume & HREX→MBAR regression suite executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/remd/mod.rs`: removed silent `.max(1)` clamping on `--nstcouple`; added fail-closed finiteness and domain checks for `--nstcouple`, `--steps`, `--dt`, `--temp`, `--tau-t`, `--cutoff`, `--sc-alpha`, `--sc-sigma`, `--sc-power` (`1 | 2`), and `T-REMD` `--temps`.
+  - `crates/dynamol-cli/tests/remd_cli.rs` (added): 3 end-to-end CLI integration tests:
+    - `remd_tremd_cpu_emits_artifacts_and_resumes_from_checkpoint`: runs CPU `tremd` (`280,320,360`, 6 steps, `--exchange-every 2`) writing nested `summary.json`, `remd.ckpt`, `telemetry.jsonl`, `xvg/remd_state_potential.xvg`, and `scene.json`, then resumes via `--checkpoint-in` for 4 additional steps and verifies `cumulative_steps_per_replica == 10`.
+    - `remd_hrex_cpu_exports_unk_json_consumable_by_mbar`: runs CPU `hrex` (`0.0,0.5,1.0`, `--alchemical-resname SOL --vdw-only`) exporting `u_nk.json`/`u_nk.csv`, pipes `u_nk.json` directly into `dynamol mbar --method mbar --boot 0`, and verifies convergence (`n_states == 3`) and finite `total_dg_kj_mol`.
+    - `remd_cli_rejects_invalid_parameters_fail_closed`: verifies fail-closed non-zero exit and targeted stderr diagnostics across 13 invalid `remd` flag cases.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 24 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.68s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `1.19s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`131 passed; 0 failed; 0 ignored`**, `29.20s` incl. release build).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=465 | ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 25)**: Add CLI integration regression tests & boundary hardening for `dynamol doctor` / `dynamol init` / `dynamol demo` onboarding flows and `dynamol remd` `reus`/`rest2` CPU paths (Priority 2), or split oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) / `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`) into focused submodules without behavior change (Priority 3).
+
 
 
 

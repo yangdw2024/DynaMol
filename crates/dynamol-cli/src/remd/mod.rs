@@ -245,8 +245,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--nstcouple" => {
                 nstcouple = next_val(&mut i, "--nstcouple")?
                     .parse::<usize>()
-                    .map_err(|_| "bad --nstcouple")?
-                    .max(1);
+                    .map_err(|_| "bad --nstcouple")?;
+                // validated fail-closed below
             }
             "--seed" => {
                 seed = next_val(&mut i, "--seed")?
@@ -295,6 +295,42 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mode = mode.ok_or("missing required --mode tremd|hrex|reus|rest2")?;
     if exchange_every == 0 {
         return Err("--exchange-every must be > 0".into());
+    }
+
+    if nstcouple == 0 {
+        return Err("--nstcouple must be > 0".into());
+    }
+    if steps_opt == Some(0) {
+        return Err("--steps must be > 0".into());
+    }
+    if let Some(dt) = dt_opt
+        && !(dt.is_finite() && dt > 0.0)
+    {
+        return Err(format!("--dt must be finite and > 0 (got {dt})"));
+    }
+    if let Some(t) = temp_opt
+        && !(t.is_finite() && t > 0.0)
+    {
+        return Err(format!("--temp must be finite and > 0 (got {t})"));
+    }
+    if let Some(tau) = tau_t_opt
+        && !(tau.is_finite() && tau > 0.0)
+    {
+        return Err(format!("--tau-t must be finite and > 0 (got {tau})"));
+    }
+    if let Some(rc) = cutoff_opt
+        && !(rc.is_finite() && rc > 0.0)
+    {
+        return Err(format!("--cutoff must be finite and > 0 (got {rc})"));
+    }
+    if !(sc_alpha.is_finite() && sc_alpha >= 0.0) {
+        return Err(format!("--sc-alpha must be finite and >= 0 (got {sc_alpha})"));
+    }
+    if !(sc_sigma.is_finite() && sc_sigma > 0.0) {
+        return Err(format!("--sc-sigma must be finite and > 0 (got {sc_sigma})"));
+    }
+    if sc_power != 1 && sc_power != 2 {
+        return Err(format!("--sc-power must be 1 or 2 (got {sc_power})"));
     }
 
     let mut p = CommonSimParams::default();
@@ -383,7 +419,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 "--temps",
             )?;
             for &t in &ts {
-                if t <= 0.0 {
+                if !(t.is_finite() && t > 0.0) {
                     return Err(format!("all temperatures in --temps must be > 0 (got {t})"));
                 }
             }
