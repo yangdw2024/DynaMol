@@ -466,6 +466,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: Pre-populated `BTreeMap<&'static str, _>` accumulators paired with `.expect(...)` silently drift whenever a new force-field term label (like `"U-B"`) is added to the term dispatcher; using `.entry(label).or_insert_with(...)` preserves backward-compatible output keys while preventing runtime panics on optional interaction classes.
 - **Next Milestone Candidate (Round 29)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
 
+### Round 29 — 2027-01-02 (Priority 3: Side-Effect-Free Modularization of `crates/dynamol-sampling/src/mbar.rs`)
+- **Baseline & CI Diagnosis**: `git status -sb` clean on `main` (`f1b1176`, post-`v2.0.2` release), `0/2` active heavy background tasks, GitHub Actions `CI` (`53306081723`, `6m15s`), `Release` (`53305133171`, `7m44s`), and `Deploy GitHub Pages` (`53305122105`, `24s`) all green (zero P1 failures). `crates/dynamol-sampling/src/mbar.rs` had grown to 1,427 lines (`52,973 B`), combining numerical solvers (MBAR/BAR/Jacobi eigendecomposition/overlap covariance), JSON/CSV dataset parsers, CLI argument parsing/output writers, and public data structures in one monolithic file.
+- **Changes**:
+  - Losslessly split `crates/dynamol-sampling/src/mbar.rs` into four focused submodules under `crates/dynamol-sampling/src/mbar/` with zero public API, CLI, or numerical behavior changes:
+    - `mod.rs` (515 lines, `21,267 B`): public data types (`FreeEnergyMethod`, `StateMetadata`, `MultiStateDataset`, `MbarConfig`, `MbarResult`), `solve_free_energy`, public re-exports, and unit tests.
+    - `solver.rs` (458 lines, `14,568 B`): `log_sum_exp`, `SplitMix64`, `jacobi_symmetric_eigen`, `solve_bar_pair`, `solve_mbar_core`, and `compute_mbar_overlap_and_cov`.
+    - `io.rs` (257 lines, `9,366 B`): `load_unk_json` and `load_dhdl_csvs`.
+    - `cli.rs` (224 lines, `8,547 B`): `dynamol mbar` CLI entry point and CSV/JSON output writers.
+  - Deleted the legacy monolithic `crates/dynamol-sampling/src/mbar.rs`.
+- **Full Gate Verification**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`0.28s`, 0 warnings).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`0.43s`, 0 warnings).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`139 passed; 0 failed; 0 ignored`, including `mbar::tests`, `mbar_wham_cli`, and `remd_cli` HREX->MBAR).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`6 passed; 0 failed`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS`.
+  - `repo_redlines_audit.py . --strict`: `ERRORS=0 | WARNS=0`.
+- **Pattern Learned**: Always `git grep` for the target filename before splitting a module to confirm CI hygiene gates (e.g., `.github/workflows/ci.yml` checking that scientific solvers stay out of `crates/dynamol-cli/src/`); and split cold-start `cargo test --release` into its own MCP command after a crate version bump so compilation + test execution never collides with remote bridge timeouts.
+- **Next Milestone Candidate (Round 30)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/wham.rs` (`34 KB`, 1,048 lines) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`), or deepen `verification/` Python scientific-consistency regression tests (Priority 2).
+
 
 
 
