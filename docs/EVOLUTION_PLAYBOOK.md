@@ -432,6 +432,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=467 | ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 27)**: Shift to Priority 3 side-effect-free modularization of oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (`bundle`, `telemetry`, `xvg`, `molnova_scene`), or add `point`/`bonded-point`/`nve` diagnostic CLI boundary tests (Priority 2).
 
+### Round 27 — 2027-01-02 (Priority 3: Side-Effect-Free Modularization of `crates/dynamol-cli/src/ecosystem.rs`)
+- **Baseline & CI Diagnosis**: `git status -sb` clean on `main` (`7c91f88`), `0/2` active heavy background tasks, GitHub Actions CI (`53290206866`, `5m37s`) and GitHub Pages (`53290206836`, `36s`) both green (zero P1 failures). `crates/dynamol-cli/src/ecosystem.rs` had grown to 1,398 lines (`50 KB`), mixing bundle manifest parsing/security validation, JSONL telemetry emission, XVG/MolNova output exporters, and stage orchestration in a single monolithic file.
+- **Changes**:
+  - Losslessly split `crates/dynamol-cli/src/ecosystem.rs` into four cohesive submodules under `crates/dynamol-cli/src/ecosystem/` with zero public API or behavioral changes:
+    - `mod.rs` (560 lines, `21,503` bytes): bundle execution orchestration, re-exports (including `#[cfg(test)]` helpers), and unit tests.
+    - `bundle.rs` (459 lines, `15,320` bytes): MolForge / GROMACS-Studio manifest loading, SHA-256 verification, and relative-path / `.top` `#include` traversal guards.
+    - `outputs.rs` (291 lines, `11,481` bytes): XVG thermo export, MolNova scene JSON export, and bundle result serialization.
+    - `telemetry.rs` (117 lines, `4,305` bytes): structured JSONL telemetry writer and step metrics.
+  - Deleted the legacy monolithic `crates/dynamol-cli/src/ecosystem.rs`.
+- **Full Gate Verification**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`0.56s`, 0 warnings).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`3.02s`, 0 warnings).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`136 passed; 0 failed; 0 ignored`, including `ecosystem::tests` and `tests/ecosystem_bundle.rs`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`6 passed; 0 failed`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: `GOVERNANCE_DRIFT_CHECK_PASS`.
+  - `repo_redlines_audit.py . --strict`: `ERRORS=0 | WARNS=0`.
+- **Pattern Learned**: When splitting a Rust module that hosts `#[cfg(test)] mod tests` referencing internal helpers (`sha256_file_hex`, `validate_bundle_rel_path`), run `cargo clippy --all-targets` immediately after `cargo check` so test-only visibility gaps surface before the release test run; on Windows, keep `local_edit_file` anchors single-line to avoid CRLF/LF mismatch.
+- **Next Milestone Candidate (Round 28)**: Deepen Priority 2 boundary/E2E tests for `point`/`bonded-point`/`nve` diagnostic CLI commands, or execute Priority 3 side-effect-free modularization of `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) or `crates/dynamol-cli/src/remd/mod.rs` (`104 KB`).
+
 
 
 
