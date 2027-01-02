@@ -535,6 +535,21 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: Silent `.get("stages", [])` fallbacks in E2E contract scripts hide real JSON schema path mismatches; always assert both the nested contract path (`engine_result.stages`) and the expected stage count in Rust and Python tests.
 - **Next Milestone Candidate (Round 33)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only CLI config/parsing & `mod tests` into submodules while leaving `#[cfg(feature = "cuda")]` execution untouched), or audit `crates/dynamol-cli/src/ecosystem/bundle.rs` edge cases (e.g., symlink/duplicate-key or missing optional ITP hash verification).
 
+### Round 33 (2027-01-02): Side-Effect-Free Modularization of `remd` CLI Config Parser & Unit Tests
+- **Baseline & Target**: Starting from clean `main` (`438a595`, GitHub Actions `CI` Run `53329571115` and `Deploy GitHub Pages` Run `53329571207` both green; `0/2` active heavy tasks), locked Priority 3 side-effect-free refactoring of oversized `crates/dynamol-cli/src/remd/mod.rs` (`2,387` lines) without touching any `#[cfg(feature = "cuda")]` kernel or GPU execution path.
+- **Root Cause & Fix**:
+  - Extracted the entire CPU-only CLI argument parsing and fail-closed parameter validation block from `crates/dynamol-cli/src/remd/mod.rs` into `crates/dynamol-cli/src/remd/config.rs` (`RemdCliConfig` + `RemdCliConfig::parse`, zero `.unwrap()`).
+  - Extracted `#[cfg(test)] mod tests` into `crates/dynamol-cli/src/remd/tests.rs` and added regression test `remd_cli_config_parses_aliases_and_rejects_invalid_values` covering flag aliases (`-s`, `-f`, `-p`, `--dt`, `--n-replicas`, `--t-min`, `--t-max`, `--exchange-interval`, `--steps-per-exchange`, `--output-dir`, `--seed`, `--no-cuda`, `--thermostat`, `--barostat`, `--target-p`, `--tau-p`, `--compressibility`, `--rcut`, `--neighbor-skin`, `--shake`, `--ewald-alpha`, `--kmax`, `--pme-grid`, `--wall-time-sec`, `--checkpoint-interval`, `--resume`) and fail-closed rejection of invalid/missing values.
+  - Reduced `crates/dynamol-cli/src/remd/mod.rs` from `2,387` to `1,827` lines (`-560` lines) while preserving every local variable binding and leaving `#[cfg(feature = "cuda")]` blocks completely untouched.
+- **Verification Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`5.84s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`4.87s`, 0 warnings).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`140 passed; 0 failed; 0 ignored`; `dynamol-cli` lib tests `8 -> 9`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`12 passed; 0 failed`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`version=v2.0.2, paper_words=858/1750, citations=16/16, node=>=20`).
+  - `python -X utf8 -B C:\Users\Administrator\.agents\skills\oss-engineering-redlines\scripts\repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 34)**: Deepen Priority 2 boundary/regression guards in `crates/dynamol-cli/src/ecosystem/bundle.rs` (missing optional ITP / hash-mismatch / path-traversal edge cases) or continue Priority 3 side-effect-free split of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only replica-exchange summary/checkpoint I/O helpers without touching `#[cfg(feature = "cuda")]`).
+
 
 
 
