@@ -417,6 +417,114 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Option<AnalyzeArgs>, String>
         }
     }
 
+    if z_bins == 0 {
+        return Err("--z-bins must be >= 1".into());
+    }
+    if rdf_bins == 0 {
+        return Err("--rdf-bins must be >= 1".into());
+    }
+    if !(rdf_rmax.is_finite() && rdf_rmax > 0.0) {
+        return Err(format!("--rdf-rmax must be finite and > 0, got {rdf_rmax}"));
+    }
+    if !(ie_cutoff.is_finite() && ie_cutoff > 0.0) {
+        return Err(format!("--ie-cutoff must be finite and > 0, got {ie_cutoff}"));
+    }
+    if !(fvr_spacing.is_finite() && fvr_spacing > 0.0) {
+        return Err(format!("--fvr-spacing must be finite and > 0, got {fvr_spacing}"));
+    }
+    if !(fvr_probe_nm.is_finite() && fvr_probe_nm >= 0.0) {
+        return Err(format!("--fvr-probe-nm must be finite and >= 0, got {fvr_probe_nm}"));
+    }
+    if frame_stride == 0 {
+        return Err("--frame-stride must be >= 1".into());
+    }
+    if max_frames == Some(0) {
+        return Err("--max-frames must be >= 1".into());
+    }
+    if req_blocks == Some(0) {
+        return Err("--blocks must be >= 1".into());
+    }
+    if !(morph_cfg.voxel_nm.is_finite() && morph_cfg.voxel_nm > 0.0) {
+        return Err(format!("--voxel-nm must be finite and > 0, got {}", morph_cfg.voxel_nm));
+    }
+    if !(morph_cfg.perc_cutoff_nm.is_finite() && morph_cfg.perc_cutoff_nm > 0.0) {
+        return Err(format!(
+            "--perc-cutoff must be finite and > 0, got {}",
+            morph_cfg.perc_cutoff_nm
+        ));
+    }
+    if !(morph_cfg.perc_cos_min.is_finite() && (0.0..=1.0).contains(&morph_cfg.perc_cos_min)) {
+        return Err(format!(
+            "--perc-cos-min must be finite and in [0.0, 1.0], got {}",
+            morph_cfg.perc_cos_min
+        ));
+    }
+    if !(morph_cfg.lambda_hole_ev.is_finite() && morph_cfg.lambda_hole_ev > 0.0) {
+        return Err(format!(
+            "--lambda-hole must be finite and > 0, got {}",
+            morph_cfg.lambda_hole_ev
+        ));
+    }
+    if !(morph_cfg.lambda_elec_ev.is_finite() && morph_cfg.lambda_elec_ev > 0.0) {
+        return Err(format!(
+            "--lambda-elec must be finite and > 0, got {}",
+            morph_cfg.lambda_elec_ev
+        ));
+    }
+    if !(morph_cfg.v0_ev.is_finite() && morph_cfg.v0_ev >= 0.0) {
+        return Err(format!("--v0 must be finite and >= 0, got {}", morph_cfg.v0_ev));
+    }
+    if !(morph_cfg.beta_nm_inv.is_finite() && morph_cfg.beta_nm_inv >= 0.0) {
+        return Err(format!("--beta must be finite and >= 0, got {}", morph_cfg.beta_nm_inv));
+    }
+    if morph_cfg.kmc_steps == 0 {
+        return Err("--kmc-steps must be >= 1".into());
+    }
+    if morph_cfg.kmc_carriers == 0 {
+        return Err("--kmc-carriers must be >= 1".into());
+    }
+    if !(morph_cfg.elec_cutoff_nm.is_finite() && morph_cfg.elec_cutoff_nm > 0.0) {
+        return Err(format!(
+            "--elec-cutoff must be finite and > 0, got {}",
+            morph_cfg.elec_cutoff_nm
+        ));
+    }
+    if !(morph_cfg.pol_alpha_heavy_nm3.is_finite() && morph_cfg.pol_alpha_heavy_nm3 >= 0.0) {
+        return Err(format!(
+            "--pol-alpha-heavy must be finite and >= 0, got {}",
+            morph_cfg.pol_alpha_heavy_nm3
+        ));
+    }
+    if !(morph_cfg.thole_a.is_finite() && morph_cfg.thole_a > 0.0) {
+        return Err(format!("--thole-a must be finite and > 0, got {}", morph_cfg.thole_a));
+    }
+    if !(morph_cfg.langevin_zeta.is_finite() && morph_cfg.langevin_zeta >= 0.0) {
+        return Err(format!(
+            "--langevin-zeta must be finite and >= 0, got {}",
+            morph_cfg.langevin_zeta
+        ));
+    }
+    if morph_cfg.tlt_kpm_order < 2 {
+        return Err(format!(
+            "--tlt-kpm-order must be >= 2, got {}",
+            morph_cfg.tlt_kpm_order
+        ));
+    }
+    if morph_cfg.tlt_kpm_vectors == 0 {
+        return Err("--tlt-kpm-vectors must be >= 1".into());
+    }
+    if !(morph_cfg.forster_r0_nm.is_finite() && morph_cfg.forster_r0_nm >= 0.0) {
+        return Err(format!(
+            "--forster-r0 must be finite and >= 0, got {}",
+            morph_cfg.forster_r0_nm
+        ));
+    }
+    if !(morph_cfg.exciton_tau_ps.is_finite() && morph_cfg.exciton_tau_ps > 0.0) {
+        return Err(format!(
+            "--exciton-tau-ps must be finite and > 0, got {}",
+            morph_cfg.exciton_tau_ps
+        ));
+    }
     if !(morph_cfg.temp_k.is_finite() && morph_cfg.temp_k > 1.0) {
         return Err(format!("--temp must be finite and > 1 K, got {}", morph_cfg.temp_k));
     }

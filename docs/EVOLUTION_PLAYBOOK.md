@@ -358,6 +358,24 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=463 | ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 23)**: Add CLI integration regression tests & boundary hardening for `dynamol transport` / `dynamol remd` entrypoints (Priority 2), or refactor oversized `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) / `crates/dynamol-sampling/src/mbar.rs` (`52 KB`) into focused submodules without behavior change (Priority 3).
 
+### Round 23 — `dynamol analyze` / `dynamol transport` Fail-Closed Parameter Guards & E2E OPV Transport CLI Suite (2027-01-01)
+- **Diagnosis**: Verified Round 22 commit `d0c016c` passed GitHub Actions CI Run `53261233996` (`5m54s`) and Deploy GitHub Pages Run `53261233914` (`22s`) on `main`, with a clean working tree and `0/2` active heavy tasks. Auditing `crates/dynamol-cli/src/analyze/args.rs` and `crates/dynamol-cli/tests/` revealed zero CLI integration test coverage for `dynamol transport` and unvalidated numeric CLI flags across both `analyze` and `transport` (`--z-bins 0`, `--rdf-bins 0`, `--rdf-rmax <= 0`, `--ie-cutoff <= 0`, `--fvr-spacing <= 0`, `--fvr-probe-nm < 0`, `--frame-stride 0`, `--max-frames 0`, `--blocks 0`, `--voxel-nm <= 0`, `--perc-cutoff <= 0`, `--perc-cos-min` outside `[0, 1]`, `--lambda-hole`/`--lambda-elec <= 0`, `--v0 < 0`, `--beta < 0`, `--kmc-steps 0`, `--kmc-carriers 0`, `--elec-cutoff <= 0`, `--pol-alpha-heavy < 0`, `--thole-a <= 0`, `--langevin-zeta < 0`, `--tlt-kpm-order < 2`, `--tlt-kpm-vectors 0`, `--forster-r0 < 0`, `--exciton-tau-ps <= 0`).
+- **Decision & Execution Mode**: Priority 2 `analyze`/`transport` CLI boundary hardening + end-to-end OPV transport regression suite executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/analyze/args.rs`: added fail-closed finiteness and domain checks for all 26 core `analyze` and OPV `transport` numeric CLI flags before trajectory I/O.
+  - `crates/dynamol-cli/tests/transport_cli.rs` (added): 2 end-to-end CLI integration tests:
+    - `transport_cli_computes_morphology_and_kmc_and_writes_nested_csv_dir`: generates a real CPU `.dmtj` trajectory for a 24-atom 2-component planar `DON`/`ACC` OPV blend, executes `dynamol transport --kmc-mode all --kmc-steps 40 --kmc-carriers 8 --tlt-temps 300 --csv-dir nested/transport_csv`, and verifies `frames >= 2`, non-null `morphology_adv` JSON payload, and nested `time_series.csv`/`block_statistics.csv` emission.
+    - `transport_and_analyze_reject_invalid_parameters_fail_closed`: verifies fail-closed non-zero exit and targeted stderr diagnostics across 23 invalid `transport`/`analyze` flag cases.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 23 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.07s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `0.20s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`128 passed; 0 failed; 0 ignored`**, `13.94s` incl. check+clippy+release build).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=464 | ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 24)**: Add CLI integration regression tests & boundary hardening for `dynamol remd` (`tremd`/`hrex`/`reus` CPU paths, `--exchange-every`, `--temps`/`--lambdas` fail-closed guards) and `dynamol doctor`/`init`/`demo` onboarding flows (Priority 2), or split `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (Priority 3).
+
 
 
 
