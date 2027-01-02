@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 310" width="920" height="310" role="img" aria-label="DynaMol v2.0.2 Three-Tier Verification Parity Matrix">
+  <defs>
+    <linearGradient id="bp-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#0a1620"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="310" rx="16" fill="url(#bp-bg)" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="32" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#f8fafc">Three-Tier Scientific Verification Matrix (L1 Calculus · L2 gmx_d · L3 Ensembles &amp; DFT)</text>
+  <text x="32" y="53" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8" fill="#94a3b8">Zero mocks  ·  Exact measured residuals &amp; Pearson correlations from docs/VALIDATION.md (v2.0.2)</text>
+
+  <!-- 3 Tier Cards -->
+  <!-- Tier L1 -->
+  <rect x="28" y="74" width="276" height="208" rx="12" fill="#0f1b2e" stroke="#1e3a5f"/>
+  <rect x="42" y="88" width="92" height="22" rx="6" fill="rgba(56,189,248,0.16)" stroke="rgba(56,189,248,0.45)"/>
+  <text x="88" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#38bdf8">TIER L1 · PASS</text>
+  <text x="42" y="130" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">Dual-Oracle &amp; Calculus</text>
+  <g font-family="JetBrains Mono, monospace" font-size="10.8" fill="#cbd5e1">
+    <text x="42" y="158">CPU vs O(N²) Oracle</text>
+    <text x="288" y="158" text-anchor="end" fill="#38bdf8" font-weight="700">4.66e-15</text>
+    <text x="42" y="182">Analytic Force FD</text>
+    <text x="288" y="182" text-anchor="end" fill="#38bdf8" font-weight="700">6.39e-12</text>
+    <text x="42" y="206">Triclinic Virial FD</text>
+    <text x="288" y="206" text-anchor="end" fill="#38bdf8" font-weight="700">&lt;2.6e-9</text>
+    <text x="42" y="230">NVE |ΔP| (500 step)</text>
+    <text x="288" y="230" text-anchor="end" fill="#38bdf8" font-weight="700">5.47e-14</text>
+    <text x="42" y="254">PME-ML/MM Δt² ratio</text>
+    <text x="288" y="254" text-anchor="end" fill="#34d399" font-weight="700">5.82× / 4.51×</text>
+  </g>
+  <text x="42" y="272" font-family="Inter, sans-serif" font-size="9.5" fill="#64748b">Units: kJ/(mol·nm), rel err, amu·nm/ps</text>
+
+  <!-- Tier L2 -->
+  <rect x="322" y="74" width="276" height="208" rx="12" fill="#0d1e29" stroke="#184e4a"/>
+  <rect x="336" y="88" width="92" height="22" rx="6" fill="rgba(16,185,129,0.16)" stroke="rgba(16,185,129,0.45)"/>
+  <text x="382" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#34d399">TIER L2 · PASS</text>
+  <text x="336" y="130" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">GROMACS 2026.3 (gmx_d)</text>
+  <g font-family="JetBrains Mono, monospace" font-size="10.8" fill="#cbd5e1">
+    <text x="336" y="158">LJ (plain/shift/fsw)</text>
+    <text x="582" y="158" text-anchor="end" fill="#34d399" font-weight="700">&lt;1e-10</text>
+    <text x="336" y="182">DispCorr EnerPres</text>
+    <text x="582" y="182" text-anchor="end" fill="#34d399" font-weight="700">&lt;1e-10</text>
+    <text x="336" y="206">1-4 Ewald + SPME</text>
+    <text x="582" y="206" text-anchor="end" fill="#34d399" font-weight="700">5.16e-10</text>
+    <text x="336" y="230">Soft-core FEP dH/dλ</text>
+    <text x="582" y="230" text-anchor="end" fill="#34d399" font-weight="700">&lt;6.4e-7</text>
+    <text x="336" y="254">BAR |ΔΔG| / WHAM</text>
+    <text x="582" y="254" text-anchor="end" fill="#34d399" font-weight="700">7.5e-7 / 5.4e-3</text>
+  </g>
+  <text x="336" y="272" font-family="Inter, sans-serif" font-size="9.5" fill="#64748b">Units: kJ/mol absolute delta vs gmx_d</text>
+
+  <!-- Tier L3 -->
+  <rect x="616" y="74" width="276" height="208" rx="12" fill="#17172d" stroke="#3b376e"/>
+  <rect x="630" y="88" width="92" height="22" rx="6" fill="rgba(167,139,250,0.16)" stroke="rgba(167,139,250,0.45)"/>
+  <text x="676" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700" fill="#c4b5fd">TIER L3 · PASS</text>
+  <text x="630" y="130" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">NPT · HREX · ORCA DFT</text>
+  <g font-family="JetBrains Mono, monospace" font-size="10.8" fill="#cbd5e1">
+    <text x="630" y="158">TIP3P NPT vs GMX</text>
+    <text x="876" y="158" text-anchor="end" fill="#c4b5fd" font-weight="700">0.90% Δρ</text>
+    <text x="630" y="182">CHCl₃ NPT vs GMX</text>
+    <text x="876" y="182" text-anchor="end" fill="#c4b5fd" font-weight="700">2.34% Δρ</text>
+    <text x="630" y="206">CH₄ HREX→MBAR ΔG</text>
+    <text x="876" y="206" text-anchor="end" fill="#fbbf24" font-weight="700">+10.7±0.9</text>
+    <text x="630" y="230">Ethene HOMO vs DFT</text>
+    <text x="876" y="230" text-anchor="end" fill="#34d399" font-weight="700">R = 0.9999</text>
+    <text x="630" y="254">Thiophene LUMO/node</text>
+    <text x="876" y="254" text-anchor="end" fill="#34d399" font-weight="700">0.9977 / 0 Å</text>
+  </g>
+  <text x="630" y="272" font-family="Inter, sans-serif" font-size="9.5" fill="#64748b">Exp CH₄ +8.4 kJ/mol  ·  ORCA 6.1.1 B3LYP</text>
+</svg>

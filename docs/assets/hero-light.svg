@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 276" width="920" height="276" role="img" aria-label="DynaMol v2.0.2 Clean-Room Architecture">
+  <defs>
+    <linearGradient id="hl-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef6ff"/>
+    </linearGradient>
+    <linearGradient id="hl-accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <marker id="hl-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0284c7"/>
+    </marker>
+    <marker id="hl-arr2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+  <rect width="920" height="276" rx="18" fill="url(#hl-bg)" stroke="#cbd5e1" stroke-width="1.5"/>
+  <!-- Subtle grid -->
+  <g stroke="rgba(15,23,42,0.045)" stroke-width="1">
+    <line x1="0" y1="69" x2="920" y2="69"/><line x1="0" y1="138" x2="920" y2="138"/><line x1="0" y1="207" x2="920" y2="207"/>
+    <line x1="230" y1="0" x2="230" y2="276"/><line x1="460" y1="0" x2="460" y2="276"/><line x1="690" y1="0" x2="690" y2="276"/>
+  </g>
+  <text x="460" y="29" text-anchor="middle" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700" letter-spacing="1.6" fill="#0284c7">DYNAMOL v2.0.2  ·  CLEAN-ROOM RUST + CUDA ARCHITECTURE  ·  MIT LICENSE</text>
+
+  <!-- Column 1: Inputs -->
+  <rect x="28" y="54" width="194" height="172" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="46" y="79" font-family="Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#475569">NATIVE INPUTS (ZERO .TPR)</text>
+  <g font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" fill="#0f172a">
+    <rect x="44" y="92" width="76" height="26" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="82" y="109" text-anchor="middle">.gro / .pdb</text>
+    <rect x="128" y="92" width="78" height="26" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="167" y="109" text-anchor="middle">.top / .itp</text>
+    <rect x="44" y="126" width="76" height="26" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="82" y="143" text-anchor="middle">.mdp / .ndx</text>
+    <rect x="128" y="126" width="78" height="26" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="167" y="143" text-anchor="middle">.xtc / .dmtj</text>
+  </g>
+  <text x="44" y="177" font-family="Inter, sans-serif" font-size="11" fill="#475569">C-preprocessor + $GMXLIB</text>
+  <text x="44" y="195" font-family="Inter, sans-serif" font-size="11" fill="#475569">Built-in doctor / demo / init</text>
+  <text x="44" y="213" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#059669">convert · make-ndx</text>
+
+  <line x1="224" y1="140" x2="262" y2="140" stroke="#0284c7" stroke-width="2" marker-end="url(#hl-arr)"/>
+
+  <!-- Column 2: Core Engine -->
+  <rect x="268" y="48" width="382" height="184" rx="15" fill="#ffffff" stroke="url(#hl-accent)" stroke-width="2"/>
+  <text x="459" y="75" text-anchor="middle" font-family="Inter, sans-serif" font-size="15.5" font-weight="800" fill="#0f172a">DynaMol Single-Binary Core</text>
+  <text x="459" y="94" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.8" fill="#0284c7">1.79 MB CPU  ·  Self-Contained CUDA 12  ·  RTX sm_80–sm_120</text>
+  <g font-family="Inter, sans-serif">
+    <rect x="286" y="108" width="166" height="50" rx="9" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="298" y="128" font-size="11.5" font-weight="700" fill="#0369a1">Dual-Oracle f64 Reference</text>
+    <text x="298" y="146" font-size="10.3" fill="#475569">AVX2/512 vs O(N²) · 4.66e-15</text>
+
+    <rect x="466" y="108" width="166" height="50" rx="9" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="478" y="128" font-size="11.5" font-weight="700" fill="#047857">CUDA Graph Engine</text>
+    <text x="478" y="146" font-size="10.3" fill="#475569">8×8 tile · cuFFT · 241 ns/d</text>
+
+    <rect x="286" y="168" width="166" height="50" rx="9" fill="#fffbeb" stroke="#fde68a"/>
+    <text x="298" y="188" font-size="11.0" font-weight="700" fill="#b45309">REMD · FEP · ML/MM</text>
+    <text x="298" y="206" font-size="10.3" fill="#475569">REST2/HREX/REUS · ONNX</text>
+
+    <rect x="466" y="168" width="166" height="50" rx="9" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="478" y="188" font-size="11.5" font-weight="700" fill="#6d28d9">OPV Transport Closure</text>
+    <text x="478" y="206" font-size="10.3" fill="#475569">evap-z · FMO · MLJ · KPM-TLT</text>
+  </g>
+
+  <line x1="652" y1="140" x2="690" y2="140" stroke="#059669" stroke-width="2" marker-end="url(#hl-arr2)"/>
+
+  <!-- Column 3: Entrypoints -->
+  <rect x="696" y="54" width="196" height="172" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="714" y="79" font-family="Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#475569">5 CHANNELS &amp; HANDOFF</text>
+  <g font-family="JetBrains Mono, monospace" font-size="11" fill="#0f172a">
+    <rect x="712" y="92" width="164" height="24" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="794" y="108" text-anchor="middle" fill="#047857">pip install dynamol</text>
+    <rect x="712" y="122" width="164" height="24" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="794" y="138" text-anchor="middle">npx @yangdw2024/dynamol</text>
+    <rect x="712" y="152" width="164" height="24" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="794" y="168" text-anchor="middle">cargo install dynamol-cli</text>
+  </g>
+  <text x="714" y="198" font-family="Inter, sans-serif" font-size="10.8" fill="#475569">CSV / XVG / JSONL / PDB</text>
+  <text x="714" y="214" font-family="JetBrains Mono, monospace" font-size="10.2" fill="#0284c7">molnova.scene.v1 · ecofig</text>
+
+  <text x="460" y="256" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#475569">
+    OPV 8-Repo Ecosystem:   MolForge  →  CalChem  →  WaveCraft  →  <tspan fill="#0284c7" font-weight="700">DynaMol</tspan>  →  MolNova  ·  GROMACS-Studio / GUI
+  </text>
+</svg>

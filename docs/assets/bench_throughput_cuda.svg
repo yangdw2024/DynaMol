@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 330" width="920" height="330" role="img" aria-label="DynaMol v2.0.2 RTX 5060 Ti CUDA Throughput and Speedups">
+  <defs>
+    <linearGradient id="bt-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#08141c"/>
+    </linearGradient>
+    <linearGradient id="bar-cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="bar-em" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="bar-ind" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="330" rx="16" fill="url(#bt-bg)" stroke="#1e293b" stroke-width="1.4"/>
+  <!-- Title -->
+  <text x="32" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="15.5" font-weight="800" fill="#f8fafc">RTX 5060 Ti (sm_120) CUDA Graph Throughput &amp; Key Speedups</text>
+  <text x="32" y="53" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8" fill="#94a3b8">Measured on-disk logs from docs/VALIDATION.md  ·  Single-GPU resident engine (ns/day, higher is better)</text>
+
+  <!-- Vertical grid lines (x=286 to x=676 -> 0 to 260 ns/day, 1.5 px per ns/day) -->
+  <g stroke="rgba(148,163,184,0.12)" stroke-width="1" stroke-dasharray="3 4">
+    <line x1="286" y1="74" x2="286" y2="290"/>
+    <line x1="361" y1="74" x2="361" y2="290"/>
+    <line x1="436" y1="74" x2="436" y2="290"/>
+    <line x1="511" y1="74" x2="511" y2="290"/>
+    <line x1="586" y1="74" x2="586" y2="290"/>
+    <line x1="661" y1="74" x2="661" y2="290"/>
+  </g>
+  <g font-family="JetBrains Mono, monospace" font-size="10" fill="#64748b" text-anchor="middle">
+    <text x="286" y="308">0</text><text x="361" y="308">50</text><text x="436" y="308">100</text>
+    <text x="511" y="308">150</text><text x="586" y="308">200</text><text x="661" y="308">250 ns/d</text>
+  </g>
+
+  <!-- Horizontal bars -->
+  <g font-family="Inter, sans-serif">
+    <!-- 1. 100k LJ -->
+    <text x="274" y="96" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">100k LJ Liquid (NVE, 192 MiB)</text>
+    <rect x="286" y="80" width="361.5" height="22" rx="5" fill="url(#bar-cyan)"/>
+    <text x="655" y="96" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#38bdf8">241.0 (+18–21.5% vs GMX)</text>
+
+    <!-- 2. Binary PM6:Y6 Evap -->
+    <text x="274" y="131" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">Binary PM6:Y6 Evap (3,512 at)</text>
+    <rect x="286" y="115" width="267.5" height="22" rx="5" fill="url(#bar-em)"/>
+    <text x="561" y="131" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#34d399">178.3 ns/d</text>
+
+    <!-- 3. Ternary PM6:Y6:L8-BO Evap -->
+    <text x="274" y="166" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">Ternary PM6:Y6:L8-BO Evap</text>
+    <rect x="286" y="150" width="251.0" height="22" rx="5" fill="url(#bar-em)"/>
+    <text x="545" y="166" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#34d399">167.3 ns/d</text>
+
+    <!-- 4. 83,930-atom OPV 4 fs HMR -->
+    <text x="274" y="201" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">84k OPV Blend (4 fs HMR + SPME)</text>
+    <rect x="286" y="185" width="218.6" height="22" rx="5" fill="url(#bar-ind)"/>
+    <text x="513" y="201" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#a5b4fc">145.7 ns/d</text>
+
+    <!-- 5. Binary 2D Anneal -->
+    <text x="274" y="236" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">Binary 2D XY Anneal (Lz lock)</text>
+    <rect x="286" y="220" width="173.9" height="22" rx="5" fill="url(#bar-cyan)" opacity="0.82"/>
+    <text x="468" y="236" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#7dd3fc">115.9 ns/d</text>
+
+    <!-- 6. Ternary 2D Anneal -->
+    <text x="274" y="271" text-anchor="end" font-size="11.8" font-weight="600" fill="#e2e8f0">Ternary 2D XY Anneal (Lz lock)</text>
+    <rect x="286" y="255" width="151.8" height="22" rx="5" fill="url(#bar-cyan)" opacity="0.68"/>
+    <text x="446" y="271" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#7dd3fc">101.2 ns/d</text>
+  </g>
+
+  <!-- Right-hand Speedup Callout Cards (moved cleanly to x=698..894) -->
+  <rect x="706" y="114" width="188" height="50" rx="10" fill="#101c2f" stroke="#28405c"/>
+  <text x="720" y="135" font-family="JetBrains Mono, monospace" font-size="15" font-weight="800" fill="#34d399">28× faster</text>
+  <text x="720" y="152" font-family="Inter, sans-serif" font-size="10.5" fill="#94a3b8">Parry2dLut kMC (136.8 → 4.9 s)</text>
+
+  <rect x="706" y="174" width="188" height="50" rx="10" fill="#101c2f" stroke="#28405c"/>
+  <text x="720" y="195" font-family="JetBrains Mono, monospace" font-size="15" font-weight="800" fill="#38bdf8">3.00× HREX</text>
+  <text x="720" y="212" font-family="Inter, sans-serif" font-size="10.5" fill="#94a3b8">--fast vs f64 (|ΔG| 0.026 kJ/mol)</text>
+
+  <rect x="706" y="234" width="188" height="50" rx="10" fill="#101c2f" stroke="#28405c"/>
+  <text x="720" y="255" font-family="JetBrains Mono, monospace" font-size="15" font-weight="800" fill="#fbbf24">1.50× ML/MM</text>
+  <text x="720" y="272" font-family="Inter, sans-serif" font-size="10.5" fill="#94a3b8">ONNX C-ABI vs SHM v3 (4k water)</text>
+</svg>
