@@ -547,7 +547,7 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`140 passed; 0 failed; 0 ignored`; `dynamol-cli` lib tests `8 -> 9`).
   - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`12 passed; 0 failed`).
   - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`version=v2.0.2, paper_words=858/1750, citations=16/16, node=>=20`).
-  - `python -X utf8 -B C:\Users\Administrator\.agents\skills\oss-engineering-redlines\scripts\repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+  - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 34)**: Deepen Priority 2 boundary/regression guards in `crates/dynamol-cli/src/ecosystem/bundle.rs` (missing optional ITP / hash-mismatch / path-traversal edge cases) or continue Priority 3 side-effect-free split of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only replica-exchange summary/checkpoint I/O helpers without touching `#[cfg(feature = "cuda")]`).
 
 
