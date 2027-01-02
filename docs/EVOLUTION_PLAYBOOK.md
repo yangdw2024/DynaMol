@@ -319,6 +319,25 @@ Append-only engineering record for scheduled self-evolving governance loops on t
   - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
 - **Next Milestone Candidate (Round 21)**: Add CLI integration regression tests for `dynamol export` (`.dmtj` -> `.gro`/`.pdb`/`.xtc` roundtrip, `--stride`/`--max-frames`, and fail-closed on unsupported format/empty selection) and `dynamol mbar` / `dynamol wham` CLI entrypoints (Priority 2), or audit `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) for clean modularization opportunities (Priority 3).
 
+### Round 21 — `dynamol export` `--gro`-Only Metadata, Multi-Version Suffix Strip, Zero-Stride Guard & E2E Trajectory Export Suite (2027-01-01)
+- **Diagnosis**: Verified Round 20 commit `287f81f` passed GitHub Actions CI Run `53248672450` (`5m49s`) and Deploy GitHub Pages Run `53248672499` (`24s`) on `main`, with a clean working tree and 0 active heavy tasks. Auditing `crates/dynamol-cli/src/export.rs` uncovered three concrete defects and zero CLI integration test coverage: (1) passing `--gro <frame.gro>` without `--top` fell through `load_atom_meta` returning an empty vec, silently degrading all exported atom/residue labels to `1 MOL C`; (2) `--frame-stride 0` was accepted without validation; (3) multi-version evaporation exports with an extension-bearing `--out prefix.gro --format gro` emitted double-extension filenames like `prefix.gro_v0.gro`.
+- **Decision & Execution Mode**: Priority 2 boundary hardening + end-to-end trajectory export regression suite executed directly by the orchestrator via Local Agent Bridge (0 external CLI / Doubao quota spent).
+- **Modified files**:
+  - `crates/dynamol-cli/src/export.rs`: added `--gro`-only metadata loading via `dynamol_io::gro::read_gro`, fail-closed validation rejecting `--frame-stride 0` (`--frame-stride must be >= 1`), and `.{format}` suffix stripping before appending `_v{ver}.{format}` on multi-topology-version exports.
+  - `crates/dynamol-cli/tests/export_trajectory.rs` (added): 3 end-to-end CLI integration tests:
+    - `export_dmtj_to_gro_pdb_xtc_preserves_gro_only_metadata_and_stride_limits`: exports a CPU `.dmtj` trajectory to `.gro` (with `--gro`-only metadata + `--frame-stride 2 --max-frames 2`), `.pdb` (3 models), and `.xtc`, then feeds the exported `.xtc` into `dynamol analyze` to verify 5-frame roundtrip parity.
+    - `export_variable_atom_evaporation_trajectory_splits_versions_without_double_extension`: runs a CPU evaporation trajectory (`--evap-template SOL --evap-z 2.0 --evap-every 2`, 4 -> 2 atoms), exports with `--out .../film.gro --format gro`, and verifies `topology_versions == 2`, clean `film_v0.gro` (4 atoms) / `film_v1.gro` (2 atoms), and absence of `film.gro_v0.gro`.
+    - `export_rejects_invalid_format_zero_stride_missing_out_and_zero_frames`: verifies fail-closed diagnostics for `--format dcd`, `--frame-stride 0`, missing `--out`, and `--max-frames 0`.
+  - `docs/EVOLUTION_PLAYBOOK.md`: appended Round 21 entry.
+- **Gates**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (0 warnings, `0.07s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (0 warnings, `0.20s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (**`123 passed; 0 failed; 0 ignored`**, `15.01s` incl. check+clippy).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (**`6 passed; 0 failed`**).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`GOVERNANCE_DRIFT_CHECK_PASS (version=v2.0.1, paper_words=858/1750, citations=16/16, node=>=20)`).
+  - `repo_redlines_audit.py . --strict`: PASS (`ERRORS=0 | WARNS=0`).
+- **Next Milestone Candidate (Round 22)**: Add CLI integration regression tests for `dynamol mbar` and `dynamol wham` entrypoints (including JSON/CSV output, nested output dir creation, and malformed/empty input fail-closed guards) (Priority 2), or split `crates/dynamol-cli/src/ecosystem.rs` (`50 KB`) into focused submodules (Priority 3).
+
 
 
 

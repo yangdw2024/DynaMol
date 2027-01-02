@@ -51,6 +51,19 @@ fn load_atom_meta(gro_path: Option<&Path>, top_path: Option<&Path>) -> Result<Ve
             })
             .collect());
     }
+    if let Some(g) = gro_path {
+        let gro = dynamol_io::gro::read_gro(g)?;
+        return Ok(gro
+            .atoms
+            .iter()
+            .map(|a| AtomMeta {
+                res_num: a.residue_number as usize,
+                res_name: a.residue_name.clone(),
+                atom_name: a.atom_name.clone(),
+                element: infer_element(&a.atom_name),
+            })
+            .collect());
+    }
     if let Some(t) = top_path {
         let top = dynamol_io::top::read_top(t)?;
         let mut meta = Vec::new();
@@ -232,6 +245,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gro" => { gro_path = Some(PathBuf::from(next(i)?)); i += 2; }
             "--frame-stride" => {
                 frame_stride = next(i)?.parse().map_err(|_| "bad --frame-stride")?;
+                if frame_stride == 0 {
+                    return Err("--frame-stride must be >= 1".into());
+                }
                 i += 2;
             }
             "--max-frames" => {
@@ -263,17 +279,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let multi_ver = by_ver.len() > 1;
     let mut exported = Vec::new();
+    let suffix = format!(".{format}");
     for (ver, vframes) in &by_ver {
+        let p_str = prefix.to_string_lossy();
         let file_path = if multi_ver {
-            PathBuf::from(format!("{}_v{ver}.{format}", prefix.display()))
+            let stem = p_str.strip_suffix(&suffix).unwrap_or(&p_str);
+            PathBuf::from(format!("{stem}_v{ver}.{format}"))
+        } else if p_str.ends_with(&suffix) {
+            prefix.clone()
         } else {
-            let p_str = prefix.to_string_lossy();
-            let suffix = format!(".{format}");
-            if p_str.ends_with(&suffix) {
-                prefix.clone()
-            } else {
-                PathBuf::from(format!("{p_str}.{format}"))
-            }
+            PathBuf::from(format!("{p_str}.{format}"))
         };
         if format == "gro" {
             write_gro_frames(&file_path, vframes, &meta)?;
