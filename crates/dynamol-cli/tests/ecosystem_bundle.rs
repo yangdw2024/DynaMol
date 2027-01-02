@@ -187,6 +187,14 @@ fn run_bundle_executes_molforge_flavor_end_to_end_and_verifies_sha256() {
     );
     let run_json: Value = serde_json::from_slice(&run_out.stdout).expect("parse run-bundle json");
     assert_eq!(run_json["status"], "completed");
+    assert_eq!(run_json["execution_mode"], "workflow");
+    assert_eq!(
+        run_json["engine_result"]["stages"]
+            .as_array()
+            .map(Vec::len),
+        Some(3),
+        "expected 3 workflow stages in engine_result.stages"
+    );
 
     // Verify outputs/telemetry.jsonl, outputs/traj.dmtj, outputs/xvg/potential.xvg, outputs/molnova_scene.json
     let telem_text =

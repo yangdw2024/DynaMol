@@ -128,6 +128,12 @@ def main() -> int:
         )
         run_json = json.loads(run_out)
         assert run_json.get("status") == "completed", f"run-bundle failed: {run_json}"
+        assert run_json.get("execution_mode") == "workflow", f"unexpected mode: {run_json.get('execution_mode')}"
+        engine_result = run_json.get("engine_result") or {}
+        stages = engine_result.get("stages") if isinstance(engine_result, dict) else None
+        assert isinstance(stages, list) and len(stages) == len(wf["stages"]), (
+            f"expected {len(wf['stages'])} workflow stages in engine_result.stages, got: {stages!r}"
+        )
         telem_path = bundle_dir / "outputs" / "telemetry.jsonl"
         scene_path = bundle_dir / "outputs" / "molnova_scene.json"
         xvg_dir = bundle_dir / "outputs" / "xvg"
@@ -180,7 +186,7 @@ def main() -> int:
                 "dynamol.python_workflows_sdk",
             ],
             "telemetry_records": len(telem_rows),
-            "run_bundle_stages": len(run_json.get("stages", [])),
+            "run_bundle_stages": len(stages),
             "status": "PASS",
         }
         print(json.dumps(summary, indent=2))

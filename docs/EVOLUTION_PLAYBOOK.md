@@ -519,6 +519,22 @@ Append-only engineering record for scheduled self-evolving governance loops on t
 - **Pattern Learned**: Wrapping standalone verification scripts with package-safe imports and surfacing fast, stdlib-only scientific oracle + compiled-CLI contract checks inside `verification/tests/` doubles regression coverage in ~3s without adding third-party Python dependencies or GPU CI risk.
 - **Next Milestone Candidate (Round 32)**: Audit and harden `crates/dynamol-cli/src/ecosystem/bundle.rs` (e.g., verify `run-bundle` JSON `stages` reporting noticed in `verify_ecosystem_e2e_contracts.py`) or execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only CLI config/parsing & unit tests while leaving `#[cfg(feature = "cuda")]` execution untouched).
 
+### Round 32 (2027-01-02 — Priority 2: Fix `run-bundle` Stage Contract Verification in Python E2E & Rust Integration Tests)
+- **Diagnosis**: `yangdw2024/DynaMol` CI on `cb58483` was fully green (`CI` Run `53320877419`, `Deploy GitHub Pages` Run `53320877421`), with zero Priority 1 failures and `0/2` active background heavy tasks. Following up on Round 31's finding, `verification/verify_ecosystem_e2e_contracts.py` read top-level `run_json.get("stages", [])` instead of `run_json["engine_result"]["stages"]`, silently reporting `"run_bundle_stages": 0` even when 2 workflow stages ran; likewise `crates/dynamol-cli/tests/ecosystem_bundle.rs` did not assert `execution_mode` or `engine_result.stages` length.
+- **Changes**:
+  - Updated `verification/verify_ecosystem_e2e_contracts.py` to assert `execution_mode == "workflow"`, extract `stages` from `run_json["engine_result"]["stages"]`, assert `len(stages) == len(wf["stages"])`, and report the true `"run_bundle_stages": 2`.
+  - Updated `crates/dynamol-cli/tests/ecosystem_bundle.rs` to assert `run_json["execution_mode"] == "workflow"` and `run_json["engine_result"]["stages"].as_array().map(Vec::len) == Some(3)`.
+- **Gate Results**:
+  - `cargo check --workspace --exclude dynamol-cuda --locked`: PASS (`0.40s`).
+  - `cargo clippy --workspace --exclude dynamol-cuda --all-targets --locked -- -D warnings`: PASS (`1.53s`).
+  - `cargo test --release --workspace --exclude dynamol-cuda --locked`: PASS (`139 passed; 0 failed; 0 ignored`).
+  - `python -X utf8 -B -m unittest discover -s verification/tests -p "test_*.py" -v`: PASS (`12 passed; 0 failed` in `2.098s`).
+  - `python -X utf8 -B verification/verify_ecosystem_e2e_contracts.py`: PASS (`"run_bundle_stages": 2`, `0.478s`).
+  - `python -X utf8 -B verification/check_governance_drift.py`: PASS (`version=v2.0.2, paper_words=858/1750, citations=16/16, node=>=20`).
+  - `python -X utf8 -B .../repo_redlines_audit.py . --strict`: PASS (`TrackedFiles=489 | ERRORS=0 | WARNS=0`).
+- **Pattern Learned**: Silent `.get("stages", [])` fallbacks in E2E contract scripts hide real JSON schema path mismatches; always assert both the nested contract path (`engine_result.stages`) and the expected stage count in Rust and Python tests.
+- **Next Milestone Candidate (Round 33)**: Execute Priority 3 side-effect-free modularization of `crates/dynamol-cli/src/remd/mod.rs` (extracting CPU-only CLI config/parsing & `mod tests` into submodules while leaving `#[cfg(feature = "cuda")]` execution untouched), or audit `crates/dynamol-cli/src/ecosystem/bundle.rs` edge cases (e.g., symlink/duplicate-key or missing optional ITP hash verification).
+
 
 
 
